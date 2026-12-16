@@ -428,7 +428,7 @@ export async function openStudio(options) {
           (prev.resumeProvider && prev.resumeProvider !== options.resumeProvider) ||
           prev.localOnly ||
           request.localOnly ||
-          prev.state !== 'failed' ||
+          !['paused','failed'].includes(prev.state) ||
           !prev.text ||
           prev.tools?.length ||
           !(
@@ -522,7 +522,11 @@ export async function openStudio(options) {
         signal.throwIfAborted()
         tools.splice(0, tools.length, ...fullCatalog)
         if (answer) tools.length = 0
-        const desired = Math.min(max, Math.max(64, Math.floor(ceiling / 2)))
+        // Manual limits may use more than half the context. Always leave
+        // room for the live request before allocating history or tool schemas.
+        const desired = Math.min(max, options.explicitMax
+          ? Math.max(64, ceiling - fixed - originalCost - 96)
+          : Math.max(64, Math.floor(ceiling / 2)))
         const tailRoom = Math.floor(
           Math.min(
             1200,
@@ -612,6 +616,7 @@ export async function openStudio(options) {
           type: 'agent:context',
           window: ceiling,
           estimate: estimated,
+          outputLimit: max,
           reserved: reserve,
           kept: fit.retained.length / 2,
           older: fit.older,
@@ -742,7 +747,7 @@ export async function openStudio(options) {
             ? '工具参数未生成完整，已停止，未执行该调用。请分步操作。'
             : '本次输出额度已用完，模型没有返回可续写的正文。请减少推理长度或调高服务端输出上限。')
         answer = (answer + segment).slice(-6000)
-        if (segments < 2 && i + 1 < budget && reply?.length !== 'short') {
+        if (options.autoContinue !== false && segments < 2 && i + 1 < budget && reply?.length !== 'short') {
           segments++
           notify({ type: 'agent:notice', text: '正在接着写…' })
           continue

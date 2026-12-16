@@ -49,7 +49,7 @@ const active = {
   context: 8192,
   kvRoot: workspace,
 }
-const run = async (q, queue, policy = 'chat', budget = 7, local = true) => {
+const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits = {}) => {
   calls = []
   replies = queue
   const message = { role: 'assistant', state: 'running', text: '' }
@@ -60,6 +60,7 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true) => {
     model: 'local',
     context: 8192,
     max: 2048,
+    ...limits,
   }
   const client = openUnified({
     runtime,
@@ -74,7 +75,7 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true) => {
     pool: [
       member(
         local
-          ? { id: 'local', active, sessionId: 'case' }
+          ? { id: 'local', active, limits, sessionId: 'case' }
           : { id: 'profile', key: '', profile },
       ),
     ],
@@ -99,6 +100,18 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true) => {
   return message
 }
 try {
+  for (const local of [true,false]) {
+    const saved = await run('写作请求', [['已完成的开头','length']], 'chat', 6, local,
+      {explicitMax:true,max:5120,autoContinue:false})
+    assert.equal(calls.length,1)
+    assert.equal(calls[0].max_tokens,5120)
+    assert.equal(saved.resumeText,true)
+    saved.state='paused'
+    const continued=await run('继续',[['，后文。','stop']], 'chat', 6, local)
+    assert.equal(continued.state,'completed')
+    assert.ok(JSON.stringify(calls[0]).includes('已完成的开头'))
+    history=[]
+  }
   const prefix = '正文第一句。abcdefghijklmno'
   const r = await run('山间记事', [
     [prefix, 'length'],

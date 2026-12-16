@@ -36,7 +36,8 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AscendCore, readModelProfile } from './engine.mjs'
+import { modelLimits } from './model-settings.mjs'
+import { AscendCore, readModelProfile, inspectModels, modelGroup, reconcileModels } from './engine.mjs'
 import { browserEntry, openCodex } from './adapters.mjs'
 import { inspectMcp, withMcp, searchRegistry } from './mcp.mjs'
 
@@ -441,6 +442,7 @@ async function openRun(session, question) {
           profile: await fitLocalProfile(profile),
           key: profile ? credential(profile, safeStorage) : '',
           active,
+          limits: active ? modelFor(active===engine.active ? data.selectedModel : data.helperId)?.limits : null,
           sessionId: session.id,
           preference: session.preferences?.[id],
         }),
@@ -493,6 +495,27 @@ const titleOverlay = (dark) => ({
   symbolColor: dark ? '#e4e6ef' : '#393e50',
   height: 52,
 })
+async function registerModels(paths) {
+  const {found, skipped} = await inspectModels(paths)
+  const imported = []
+  for (const {path,label,size,shards} of found) {
+    const key = modelGroup(path).key
+    let model = data.models.find(row=>{
+      try { return modelGroup(row.path).key===key }
+      catch { return false }
+    })
+    if (!model) {
+      model = {id:randomUUID(),label}
+      data.models.push(model)
+    }
+    Object.assign(model,{path,size,shards})
+    imported.push(model.id)
+  }
+  data.selectedModel ??= data.models[0]?.id ?? null
+  await save()
+  return {...snapshot(),imported,skipped:skipped.length}
+}
+
 const actions = {
   reloadLanguage() {
     setImmediate(() => win?.webContents.reload())
@@ -844,54 +867,44 @@ const actions = {
   devices: () => engine.devices(),
   async importModel() {
     const result = await dialog.showOpenDialog(win, {
-      properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'GGUF', extensions: ['gguf'] }],
+      properties: ['openFile','multiSelections'],
+      filters: [{name:'GGUF',extensions:['gguf']}],
     })
     if (result.canceled) return snapshot()
-    for (const path of result.filePaths) {
-      if (
-        data.models.some((model) => model.path === path) ||
-        /-(?!00001)\d{5}-of-\d{5}\.gguf$/i.test(path)
-      )
-        continue
-      const file = await readModelProfile(path)
-      data.models.push({
-        id: randomUUID(),
-        label: basename(path),
-        path,
-        size: file.size,
-      })
-    }
-    data.selectedModel ??= data.models[0]?.id ?? null
-    await save()
-    return snapshot()
+    return registerModels(result.filePaths)
   },
   async importDirectory() {
-    const result = await dialog.showOpenDialog(win, {
-      properties: ['openDirectory'],
-    })
+    const result = await dialog.showOpenDialog(win, {properties:['openDirectory']})
     if (result.canceled) return snapshot()
-    for (const entry of await readdir(result.filePaths[0], {
-      withFileTypes: true,
-    })) {
-      const path = join(result.filePaths[0], entry.name)
-      if (
-        !entry.isFile() ||
-        !/\.gguf$/i.test(entry.name) ||
-        /-(?!00001)\d{5}-of-\d{5}\.gguf$/i.test(entry.name) ||
-        data.models.some((x) => x.path === path)
-      )
-        continue
-      data.models.push({
-        id: randomUUID(),
-        label: entry.name,
-        path,
-        size: (await readModelProfile(path)).size,
-      })
+    const folder = result.filePaths[0]
+    const entries = await readdir(folder,{withFileTypes:true})
+    return registerModels(entries.filter(e=>e.isFile()).map(e=>join(folder,e.name)))
+  },
+  async saveLimits({id, local, context, max, autoContinue, effort}) {
+    idle()
+    const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
+    if (!row) throw Error('连接已移除。')
+    const runner = local && (data.selectedModel===id && engine.active ? engine :
+      data.helperId===id && helperEngine.active ? helperEngine : null)
+    operation = 'settings'
+    try {
+      const profile = local ? await readModelProfile(row.path) : null
+      const settings = modelLimits({context,max,autoContinue,effort},local,profile?.limit)
+      if (local) {
+        if (runner && context !== runner.active.context) {
+          broadcast({type:'studio:state',data:snapshot()})
+          await runner.switchModel(row,runner.active.backend,context,row)
+        }
+        row.limits=settings
+      } else {
+        Object.assign(row, settings)
+      }
+      await save()
+      return true
+    } finally {
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
     }
-    data.selectedModel ??= data.models[0]?.id ?? null
-    await save()
-    return snapshot()
   },
   async modelProfile({ id }) {
     const model = modelFor(id)
@@ -929,13 +942,14 @@ const actions = {
     ) {
       throw new Error('检查模型、后端或上下文配置。')
     }
+    context ??= model.limits?.context ?? null
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
       if (helper) {
         if (engine.active && data.selectedModel === id)
           throw Error('请选择另一份模型作为协作模型。')
-        await helperEngine.switchModel(model, backend, context ?? 8192, modelFor(data.helperId))
+        await helperEngine.switchModel(model, backend, context, modelFor(data.helperId))
         data.helperId = id
         await save()
         return snapshot()
@@ -1139,6 +1153,11 @@ const actions = {
         ? undefined
         : message.requestError || error.message
     } finally {
+      if (message.state === 'failed' && message.resumeText && message.text?.trim() && !message.requestError) {
+        message.state='paused'
+        if (message.flow) message.flow.phase='paused'
+        delete message.error
+      }
       for (const pending of approvals.values())
         if (pending.request.sessionId === session.id) pending.finish(false)
       message.duration = Date.now() - message.created
@@ -1345,15 +1364,7 @@ async function startDesktop() {
               t.status = 'interrupted'
         }
       }
-  // Older records stored the first shard length, sometimes just the metadata.
-  for (const model of data.models) {
-    if (!/-00001-of-\d{5}\.gguf$/i.test(model.path)) continue
-    try {
-      model.size = (await readModelProfile(model.path)).size
-    } catch {
-      model.size = null
-    }
-  }
+  await reconcileModels(data)
   engine = new AscendCore(runtime, statePath, broadcast)
   helperEngine = new AscendCore(runtime, join(statePath, 'helper'), (e) => {
     if (e.type === 'engine:stopped')

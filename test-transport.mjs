@@ -93,3 +93,29 @@ if(flags.includes('exec')){
   await rm(directory,{recursive:true,force:true})
 }
 console.log('PASS chat JSON, HTML, heartbeat, stalled stream and three offline CLI transports')
+
+// Inspect provider-specific options entirely offline.
+const originalFetch = globalThis.fetch
+try {
+  for (const effort of ['off','low','high','max']) {
+    let sent
+    const endpoint=normalize({base:'https://api.deepseek.com/v1',model:'test',protocol:'chat'})
+    const link=await apiRelay({...endpoint,effort},'')
+    try {
+      globalThis.fetch=async (url,init)=>{
+        assert.equal(String(url),'https://api.deepseek.com/v1/chat/completions')
+        sent=JSON.parse(init.body)
+        return Response.json({choices:[{message:{role:'assistant',content:'done'}}]})
+      }
+      const res=await originalFetch(link.url+'/chat/completions',{method:'POST',body:'{"stream":true,"max_tokens":512}'})
+      await res.text()
+      assert.equal(sent.thinking.type,effort==='off'?'disabled':'enabled')
+      assert.equal(sent.reasoning_effort,effort==='off'?undefined:effort)
+      assert.equal(sent.max_tokens,512)
+    } finally {
+      globalThis.fetch=originalFetch
+      await link.close()
+    }
+  }
+} finally { globalThis.fetch=originalFetch }
+console.log('PASS DeepSeek request settings (offline)')

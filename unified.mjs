@@ -10,7 +10,8 @@ import { openCodex, openDeepSeek } from './adapters.mjs'
 import { externalAcp, openCode } from './opencode.mjs'
 import { estimate, limitText, fitHistory, contextFailure } from './context.mjs'
 
-export function member({ id, profile, key, active, sessionId, preference }) {
+import {defaultTokens, outputBudget} from './model-settings.mjs'
+export function member({ id, profile, key, active, limits, sessionId, preference }) {
   if (!profile && !active) throw Error('没有可用的模型实例。')
   const context = profile?.context ?? active.context
   return {
@@ -18,7 +19,9 @@ export function member({ id, profile, key, active, sessionId, preference }) {
     context,
     preference,
     model: profile?.model ?? active.model,
-    max: profile?.max ?? Math.min(2048, Math.floor(context / 3)),
+    max: profile?.max ?? (limits?.explicitMax ? Math.min(limits.max,context-64) : defaultTokens(true,context)),
+    explicitMax: !!(profile ?? limits)?.explicitMax,
+    autoContinue: (profile ?? limits)?.autoContinue !== false,
     local: profile?.local ?? true,
     protocol: profile?.protocol ?? 'chat',
     builtin: !!active,
@@ -320,19 +323,9 @@ export function openUnified(o) {
         allowContinue: main && !native,
         resumeProvider: m.id,
         supplement: opts.supplement,
-        max:
-          phase === 'page'
-            ? Math.min(opts.max, m.builtin ? Math.floor(m.context / 2) : m.max)
-            : phase === 'memory'
-              ? Math.min(480, m.max)
-              : main && opts.mode === 'chat' && o.reply?.length === 'short'
-                ? Math.min(m.max, 512)
-                : main &&
-                    opts.mode === 'chat' &&
-                    m.builtin &&
-                    o.reply?.length === 'long'
-                  ? Math.min(4096, Math.floor(m.context / 2))
-                  : m.max,
+        max: outputBudget(m, phase, opts.mode, o.reply, opts.max),
+        explicitMax: m.explicitMax,
+        autoContinue: m.autoContinue,
         checkPage:
           main && o.testPreview && wantsPreview(o.question ?? input)
             ? (path, initial) =>

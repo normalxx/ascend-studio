@@ -55,6 +55,9 @@ export function normalize(raw, previous, storage, discover = false) {
     context: Number(raw.context ?? previous?.context ?? 32768),
     max: Number(raw.max ?? previous?.max ?? 4096),
     auth: raw.auth ?? 'none',
+    explicitMax: raw.max != null || previous?.explicitMax === true,
+    autoContinue: previous?.autoContinue !== false,
+    effort: previous?.effort ?? 'off',
   }
   if (
     !Number.isInteger(row.context) ||
@@ -298,8 +301,11 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
         if (body.reasoning?.effort === 'none') delete body.reasoning
       }
       if (row.protocol === 'chat') {
-        if (new URL(row.base).hostname === 'api.deepseek.com')
-          body.thinking = { type: 'disabled' }
+        if (new URL(row.base).hostname === 'api.deepseek.com') {
+          const think = ['low','high','max'].includes(row.effort)
+          body.thinking = { type: think ? 'enabled' : 'disabled' }
+          if (think) body.reasoning_effort = row.effort
+        }
         delete body.store
         body.max_tokens = capped(body.max_tokens ?? body.max_completion_tokens)
         delete body.max_completion_tokens
@@ -447,7 +453,7 @@ export async function fitLocalProfile(row) {
     const props = JSON.parse(Buffer.concat(parts).toString())
     const n = props.n_ctx_seq ?? props.default_generation_settings?.n_ctx
     if (Number.isSafeInteger(n) && n >= 2048 && n < row.context)
-      return { ...row, context:n, max:Math.min(row.max, Math.floor(n / 2)) }
+      return { ...row, context:n, max:Math.min(row.max, row.explicitMax ? n - 64 : Math.floor(n / 2)) }
   } catch { /* optional metadata */ }
   return row
 }

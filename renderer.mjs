@@ -1,5 +1,6 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
 initLocale()
+import {defaultTokens,maxWindow} from './model-settings.mjs'
 import {
   maskSecrets,
   displayText,
@@ -67,6 +68,7 @@ const outcomes = {
   completed: tr('已完成'),
   failed: tr('失败'),
   interrupted: tr('已停止'),
+  paused: tr('待续写'),
   inProgress: tr('执行中'),
 }
 const cacheOutcomes = {
@@ -577,6 +579,7 @@ function renderFlow(article, m, s) {
     merging: tr('核对与汇总'),
     completed: tr('协作完成'),
     interrupted: tr('协作停止'),
+    paused: tr('待续写'),
     failed: tr('未能完成'),
   }
   const status = { ...outcomes, waiting: tr('等待依赖'), skipped: tr('已跳过') }
@@ -850,6 +853,8 @@ function renderFlow(article, m, s) {
             ? usage.input + tr(' 输入 / ') + usage.output + tr(' 输出')
             : '',
           tr('输入占用约 ') + percent + '%',
+          ctx.reserved ? tr('单次上限')+' '+ctx.reserved+
+            (ctx.outputLimit>ctx.reserved ? ' / '+ctx.outputLimit : '')+' tokens' : '',
           ctx.older ? tr('已压缩 ') + ctx.older + tr(' 轮') : '',
         ]
           .filter(Boolean)
@@ -1006,6 +1011,90 @@ async function switchChoice(id, provider, localId) {
       toast(tr('下次发送前会请你确认远程访问范围。'))
   }
 }
+let editingLimits
+function refreshLimits() {
+  const {local,active}=editingLimits
+  const size=$('window-size').valueAsNumber
+  const output=$('output-limit')
+  const valid=Number.isSafeInteger(size) && $('window-size').validity.valid
+  output.max=valid ? size-1 : ''
+  output.placeholder=valid ? tr('自动')+' · '+defaultTokens(local,size) : tr('自动')
+  for (const btn of $('limits-presets').children) {
+    btn.disabled=!!btn.value && (!valid || Number(btn.value)>=size)
+    btn.setAttribute('aria-pressed',String(btn.value===output.value))
+  }
+  const restart=active && valid && active.context!==size
+  $('limits-warning').textContent=restart ? tr('将重新加载模型。增大上下文会占用更多内存。')
+    : local ? tr('应用于使用此模型的所有对话。') : tr('应用于使用此连接的所有对话。请按服务端实际容量填写。')
+  $('limits-save').textContent=restart ? tr('保存并重载') : tr('保存')
+}
+async function editLimits(id, local) {
+  closePicker()
+  if (state.running || state.loading) return
+  const row=(local ? state.models : state.connections).find(x=>x.id===id)
+  if (!row) return
+  const profile=local ? await invoke('modelProfile',{id}) : null
+  if (local && !profile) return
+  const active=local && (state.selectedModel===id && state.engine ||
+    state.helperId===id && state.helper)
+  const values=local ? row.limits : row
+  const initial=profile?.context ?? 32768
+  editingLimits={id,local,active,initial}
+  $('limits-model').textContent=diagnostic(row.label)
+  $('window-size').max=maxWindow(local,profile?.limit)
+  $('window-size').value=active?.context ?? values?.context ?? initial
+  const output=$('output-limit')
+  output.value=values?.explicitMax ? values.max : ''
+  $('auto-continue').checked=values?.autoContinue!==false
+  $('think-effort').value=values?.effort ?? 'off'
+  $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
+  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384].map(value=>{
+    const b=button(value ? value/1024+'K' : tr('自动'),()=>{
+      output.value=value
+      refreshLimits()
+    },'segment')
+    b.type='button'
+    b.value=String(value)
+    return b
+  }))
+  const modal=$('limits-dialog')
+  modal.querySelector('.modal-status')?.remove()
+  refreshLimits()
+  modal.showModal()
+  output.focus()
+  output.select()
+}
+const limitsButton=(id,local)=>ico('Settings2',tr('模型参数'),()=>editLimits(id,local))
+$('limits-form').oninput=refreshLimits
+$('limits-reset').onclick=()=>{
+  $('window-size').value=editingLimits.initial
+  $('output-limit').value=''
+  $('auto-continue').checked=true
+  $('think-effort').value='off'
+  refreshLimits()
+}
+$('limits-form').onsubmit=async e=>{
+  e.preventDefault()
+  const {id,local}=editingLimits
+  const field=$('output-limit')
+  const ok=await invoke('saveLimits',{id,local,
+    context:$('window-size').valueAsNumber,
+    max:field.value==='' ? null : field.valueAsNumber,
+    autoContinue:$('auto-continue').checked,
+    effort:$('think-effort').value,
+  },$('limits-save'))
+  if (ok) {
+    $('limits-dialog').close()
+    toast(tr('模型参数已保存。'))
+  }
+}
+
+async function importWeights(action,source) {
+  const result=await invoke(action,{},source)
+  if (result?.skipped) toast(tr('已跳过不完整或无效的模型。')+' × '+result.skipped,true)
+  return result
+}
+
 const defaults = { style: 'balanced', length: 'auto' }
 async function replyChange(update) {
   const s = current()
@@ -1085,6 +1174,8 @@ function drawPicker() {
       detach.title = local ? tr('释放模型内存，保留文件') : tr('仅断开当前对话，不删除配置')
       line.append(detach)
     }
+    if (local || !provider.startsWith('account-'))
+      line.append(limitsButton(local ? localId : provider,local))
     list.append(line)
   }
   for (const model of state.models) {
@@ -1138,9 +1229,9 @@ $('quick-import').onclick = async () => {
   const id = selected,
     ids = new Set(state.models.map((m) => m.id))
   closePicker()
-  const result = await invoke('importModel', {})
+  const result = await importWeights('importModel')
   if (!result || id !== selected) return
-  const added = result.models.filter((m) => !ids.has(m.id))
+  const added = result.models.filter((m) => result.imported?.includes(m.id) || !ids.has(m.id))
   if (added.length === 1) await switchChoice(id, 'local', added[0].id)
   else if (!$('quick-model').disabled) picker.showPopover()
 }
@@ -1391,11 +1482,11 @@ function enrich(article, m, s) {
     bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text)))
   if (m.state !== 'running')
     bar.append(ico('GitBranch', tr('从这里创建分支'), () => newSession(s, m.id)))
-  if (['failed', 'interrupted'].includes(m.state)) {
+  if (['paused', 'failed', 'interrupted'].includes(m.state)) {
     const prev = s.messages[s.messages.indexOf(m) - 1]
     if ((!m.resumeLocalId || m.resumeLocalId===s.localId) && m.resumeText && s.messages.at(-1) === m && (!m.resumeProvider || m.resumeProvider === s.provider))
       bar.append(button(tr('接着写'), () => insert(tr('继续'))))
-    if (prev?.role === 'user')
+    if (m.state!=='paused' && prev?.role === 'user')
       bar.append(button(tr('载入重试'), () => insert(prev.text)))
   }
   article.append(bar)
@@ -1457,6 +1548,7 @@ function renderApis() {
       '',
       [
         def,
+        limitsButton(c.id,false),
         button(tr('编辑'), () => apiEdit(c)),
         ico('Trash2', tr('移除连接'), () =>
           confirmAction(
@@ -1741,6 +1833,8 @@ function renderWork(session) {
           )
         article.append(details)
       }
+      if (message.state==='paused')
+        article.append(el('div','muted',tr('已到单次输出上限，已保留正文。')))
       if (message.error)
         article.append(el('div', 'error', diagnostic(statusText(message.error))))
       if (message.state === 'interrupted')
@@ -2064,9 +2158,11 @@ function renderModels() {
       remove.disabled = active || helping || state.loading
       const { row } = item(
         diagnostic(model.label) + (helping ? tr(' · 协作中') : ''),
-        model.size == null ? tr('分片不可用') : (model.size / 1024 ** 3).toFixed(2) + ' GiB',
+        model.size == null ? tr('分片不可用') :
+          (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
+          (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
         '',
-        [remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
+        [limitsButton(model.id,true), remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
       )
       return row
     }),
@@ -2731,8 +2827,8 @@ $('prompt').onkeydown = (e) => {
   if (!e.repeat && !$('send').disabled) $('chat-form').requestSubmit()
 }
 $('stop').onclick = (e) => invoke('cancel', {}, e.target)
-$('add-model').onclick = (e) => invoke('importModel', {}, e.target)
-$('add-model-dir').onclick = (e) => invoke('importDirectory', {}, e.target)
+$('add-model').onclick = (e) => importWeights('importModel', e.target)
+$('add-model-dir').onclick = (e) => importWeights('importDirectory', e.target)
 $('stop-model').onclick = async (e) => {
   await invoke('stopModel', {}, e.target)
   state = await root.invoke('state')

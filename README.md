@@ -28,7 +28,7 @@ Setup creates a Python environment and installs the locked dependencies for the 
 | Connection | What happens in the chat |
 | --- | --- |
 | Local or hosted API | The selected service receives model requests. **Disconnect** clears the selection and grants for this chat. Saved settings and the service remain available. |
-| GGUF with Ascend Core | Import one file or the first shard. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
+| GGUF with Ascend Core | Select any shard. Studio verifies the entire set and displays the combined size once. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
 | Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
 
 The screenshots show a Windows installation with optional CUDA and Vulkan runtimes. This repository includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
@@ -38,6 +38,18 @@ The screenshots show a Windows installation with optional CUDA and Vulkan runtim
 Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. The desktop application alone may not include the CLI.
 
 These adapters run a text task in a temporary directory. The client applies its own authentication, permissions and billing. A subscription does not give Studio an API key. Client availability means an executable was found. Check account access with the provider. Use a model API for structured MCP tool calls.
+
+## Model settings
+
+Click the sliders beside a GGUF model or API in the chat picker. Settings are saved per model or connection across chats. CLI clients control their own limits.
+
+![English model settings](docs/en/limits.png)
+
+- **Context window** includes input, history, tools and output. Increasing it uses more memory. An active GGUF model reloads when its window changes.
+- **Max output tokens** applies to each request. Leave it blank for automatic sizing or type a whole number from 32 up to one less than the window. Remaining context and provider limits can reduce the actual allowance. Changing only the output limit leaves the model loaded.
+- **Continue automatically** permits up to two additional requests for a partial text reply. Turn it off to pause at the first limit. You can resume with **Continue writing**. The official DeepSeek Chat Completions endpoint also offers reasoning effort controls.
+
+Keep all GGUF shards together. Reimporting another shard or scanning the same folder reuses the existing model. Different quantizations remain separate. No model files are concatenated or deleted.
 
 ## Try a small task
 

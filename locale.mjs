@@ -1,4 +1,6 @@
 const labels = {
+  "待续写": "Paused",
+  "已到单次输出上限，已保留正文。": "Output limit reached. Your partial answer is saved.",
   "工作区导航": "Workspace navigation",
   "新建任务": "New task",
   "工作台": "Workspace",
@@ -479,7 +481,32 @@ const labels = {
   "填入服务端的模型 ID。Gemini 请去掉 models/ 前缀。": "Enter a model ID. Omit models/ for Gemini.",
   "所选 CUDA/Vulkan 运行时或 GPU 不可用。": "The selected CUDA or Vulkan runtime or GPU is unavailable.",
   "请启动模型并等待当前操作结束。": "Start a model and wait for the current operation to finish.",
-  "请输入有效的任务。": "Enter a task."
+  "请输入有效的任务。": "Enter a task.",
+  "模型参数": "Model settings",
+  "上下文窗口": "Context window",
+  "单次输出上限": "Max output tokens",
+  "输出上限预设": "Output limit presets",
+  "单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。": "Both values are in tokens. Input, tools and output share the context window. The limit shrinks to fit the remaining space.",
+  "推理强度": "Reasoning effort",
+  "关闭思考": "Off",
+  "低": "Low",
+  "高": "High",
+  "最高": "Max",
+  "达到上限后自动续写": "Continue automatically at the output limit",
+  "有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。": "Up to two additional requests for partial text, subject to the turn budget. Extra charges may apply. Brief mode skips continuation.",
+  "将重新加载模型。增大上下文会占用更多内存。": "The model will reload. Larger context windows need more memory.",
+  "应用于使用此模型的所有对话。": "These settings apply to all chats using this model.",
+  "应用于使用此连接的所有对话。请按服务端实际容量填写。": "Applies to all chats using this connection. Use the limits supported by your service.",
+  "保存并重载": "Save and reload",
+  "保存": "Save",
+  "模型参数已保存。": "Model settings saved.",
+  "上下文窗口超出可用范围。": "The context window is outside the supported range.",
+  "单次输出上限须为至少 32 且小于上下文窗口的整数。": "Enter a whole number of at least 32, below the context window.",
+  "单次上限": "Per-request limit",
+  "已跳过不完整或无效的模型。": "Skipped incomplete or invalid models.",
+  "未找到可加载的 GGUF 主模型。": "No loadable GGUF model found.",
+  "分片": "shards",
+  "请确认文件完整。": "Check that all shards are present."
 }
 export const english = localStorage.getItem('locale') === 'en'
 
@@ -519,6 +546,8 @@ export function statusText(message) {
   return message.split('\n').map(line => {
     for (const [prefix, replacement] of prefixes)
       if (line.startsWith(prefix)) return replacement + line.slice(prefix.length)
+    const missing=line.match(/^无法打开模型分片 (\d+\/\d+)，请确认文件完整。$/)
+    if (missing) return 'Cannot read GGUF shard '+missing[1]+'. Check that all parts are present.'
     return tr(line).replace(/^按当前上下文筛选 MCP 工具。已启用 (.*) 项，模型可继续按需检索。$/, 'MCP tools enabled for this context: $1. More are available on demand.')
   }).join('\n')
 }

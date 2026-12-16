@@ -404,6 +404,31 @@
         aria-label="回答篇幅"
       ></div>
     </section>
+    <dialog id="limits-dialog" aria-labelledby="limits-title">
+      <form id="limits-form">
+        <header><h2 id="limits-title">模型参数</h2><p id="limits-model"></p></header>
+        <div class="pair">
+          <label>上下文窗口<input id="window-size" type="number" min="2048" required step="1" /></label>
+          <label>单次输出上限<input id="output-limit" type="number" min="32" step="1" aria-describedby="limits-help" /></label>
+        </div>
+        <div id="limits-presets" role="group" aria-label="输出上限预设"></div>
+        <p id="limits-help">单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。</p>
+        <label id="effort-field" hidden>推理强度<select id="think-effort">
+          <option value="off">关闭思考</option><option value="low">低</option>
+          <option value="high">高</option><option value="max">最高</option>
+        </select></label>
+        <div>
+          <label class="tick"><input id="auto-continue" type="checkbox" />达到上限后自动续写</label>
+          <p>有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。</p>
+        </div>
+        <p id="limits-warning" role="status"></p>
+        <div class="dialog-foot">
+          <button type="button" id="limits-reset">恢复默认</button>
+          <button type="button" data-close>取消</button>
+          <button type="submit" id="limits-save" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="session-dialog">
       <form method="dialog" id="session-form">
         <h2 id="create-title">新建任务</h2>

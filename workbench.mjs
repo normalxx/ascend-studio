@@ -432,7 +432,7 @@ for (const [name, desc, args, fn] of [
     return fn(a)
   })
 const server = new Server(
-  { name: 'Ascend Workspace', version: '0.10.0' },
+  { name: 'Ascend Workspace', version: '0.10.1' },
   { capabilities: { tools: {} } },
 )
 server.setRequestHandler(ListToolsRequestSchema, async () => ({

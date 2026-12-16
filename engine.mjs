@@ -50,13 +50,77 @@ function readHeader(bytes) {
   return { family, limit: values.get(arch + '.context_length') }
 }
 
+const splitName = /-(\d{5})-of-(\d{5})(\.gguf)$/i
+export function modelGroup(path) {
+  const parts = path.match(splitName)
+  if (parts && (+parts[1]<1 || +parts[1]>+parts[2] || +parts[2]>1024))
+    throw Error('GGUF 分片编号无效。')
+  const first = parts ? path.slice(0, -parts[0].length) + '-00001' + parts[0].slice(6) : path
+  const key = process.platform === 'win32' ? first.replaceAll('/','\\').toLowerCase() : first
+  return {first, key, shards:parts ? Number(parts[2]) : 1,
+    label:basename(first).replace(splitName,'').replace(/\.gguf$/i,'')}
+}
+
+export async function inspectModels(paths) {
+  const groups = new Map(), skipped = []
+  for (const path of paths) {
+    if (!/\.gguf$/i.test(path) || /^(?:mmproj|mtp)[-_.]/i.test(basename(path))) continue
+    try {
+      const {first,key} = modelGroup(await realpath(path))
+      if (!groups.has(key)) groups.set(key, first)
+    } catch (e) { skipped.push('无法读取所选 GGUF 文件。') }
+  }
+  const found = []
+  for (const first of groups.values()) {
+    try { found.push(await readModelProfile(first)) }
+    catch (e) { skipped.push(e.message) }
+  }
+  if (!found.length) throw Error(skipped[0] || '未找到可加载的 GGUF 主模型。')
+  return {found, skipped}
+}
+
+// Fold older per-file registrations without losing references to existing chats.
+export async function reconcileModels(data) {
+  const groups = new Map(), ids = new Map()
+  for (const item of data.models) {
+    let group
+    try { group = modelGroup(await realpath(item.path).catch(()=>item.path)) }
+    catch { item.size=null; groups.set(item.id,item); continue }
+    const previous = groups.get(group.key)
+    if (previous) {
+      ids.set(item.id, previous.id)
+      if (!previous.limits && item.limits) previous.limits=item.limits
+      continue
+    }
+    groups.set(group.key, item)
+    if (group.shards===1 && !splitName.test(item.path)) continue
+    if (!item.label || splitName.test(item.label)) item.label = group.label
+    item.path = group.first
+    item.shards = group.shards
+    try {
+      const profile = await readModelProfile(group.first)
+      item.path = profile.path
+      item.size = profile.size
+    } catch { item.size=null }
+  }
+  data.models = [...groups.values()]
+  for (const key of ['defaultLocalId','selectedModel','helperId'])
+    if (ids.has(data[key])) data[key]=ids.get(data[key])
+  for (const s of data.sessions) {
+    if (ids.has(s.localId)) s.localId=ids.get(s.localId)
+    for (const m of s.messages || [])
+      if (ids.has(m.resumeLocalId)) m.resumeLocalId=ids.get(m.resumeLocalId)
+  }
+}
+
 export async function readModelProfile(modelPath) {
-  const path = await realpath(modelPath)
+  const group = modelGroup(modelPath)
+  const path = await realpath(group.first).catch(() => {
+    throw Error('无法打开模型分片 1/' + group.shards + '，请确认文件完整。')
+  })
   if (!/\.gguf$/i.test(path)) throw Error('请选择 GGUF 文件。')
-  const parts = path.match(/-(\d{5})-of-(\d{5})\.gguf$/i)
-  const count = parts ? Number(parts[2]) : 1
-  if (parts && (parts[1] !== '00001' || !count || count > 1024))
-    throw Error('请选择分片模型的第一片，并检查分片总数。')
+  const parts = path.match(splitName)
+  const count = modelGroup(path).shards
   const hash = createHash('sha256').update('ascend-v1')
   let info, totalBytes = 0
   for (let i = 1; i <= count; i++) {
@@ -75,6 +139,7 @@ export async function readModelProfile(modelPath) {
     } finally { await file.close() }
   }
   return {
+    path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
     matched: info.family !== 'auto',
     family: info.family,
@@ -176,7 +241,7 @@ export class AscendCore {
 
   async startCoreBackend(backend, model, profile, context) {
     const host = this.resolveCoreHost(backend)
-    const path = await realpath(model.path)
+    const path = profile.path ?? await realpath(modelGroup(model.path).first)
     const { identity } = profile
     const kvRoot = join(this.state, 'ssd-kv', identity)
     const logDir = join(this.state, 'logs')
