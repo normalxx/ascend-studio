@@ -25,7 +25,7 @@ function output(res, responses, stream, tools) {
   const created = Math.floor(Date.now()/1000), model = 'ascend-local'
   const id = (responses ? 'resp_' : 'chatcmpl-')+randomUUID()
   const messageId = 'msg_'+randomUUID()
-  let started = false, part = false, sequence = 0
+  let started = false, part = false, sequence = 0, sent = 0
   const response = {id,object:'response',created_at:created,model,status:'in_progress',output:[]}
   const chat = {id,object:'chat.completion.chunk',created,model}
   const message = {id:messageId,type:'message',role:'assistant',status:'in_progress',content:[]}
@@ -45,7 +45,8 @@ function output(res, responses, stream, tools) {
   }
   const idx = {output_index:0,item_id:messageId,content_index:0}
   function text(value) {
-    if (!stream || res.destroyed) return
+    if (!stream || res.destroyed || !value) return
+    sent += value.length
     begin()
     if (!responses) return delta({content:value})
     if (!part) {
@@ -76,13 +77,13 @@ function output(res, responses, stream, tools) {
   }
 
   function finish(result) {
-    const calls = parseToolCalls(result.text,tools)
+    const calls = result.finish_reason === 'stop' ? parseToolCalls(result.text,tools) : []
     const content = calls.length ? (result.text.split(marker,1)[0] || null) : result.text
     const reason = calls.length ? 'tool_calls' : result.finish_reason
     const {prompt_n:input, predicted_n:generated} = result.timings
     if (stream) {
       begin()
-      if (pending && !calls.length) text(pending)
+      if (content) text(content.slice(sent))
     }
     if (!responses) {
       const usage = {prompt_tokens:input,completion_tokens:generated,total_tokens:input+generated}

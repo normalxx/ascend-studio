@@ -90,7 +90,7 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
     const models = await Promise.all(catalog.filter(m => downloadable(m)).map(async model => {
       const {id, name, quant, parts} = model
       const status = await inventory(join(directory, id), parts)
-      return {id, name, quant, count: parts.length, ...status,
+      return {id, name, quant, count: parts.length, draft: false, packed: false, ...status,
         fit: status.size >= hw.ram ? 'externalLarge' : 'external',
         enough: status.required <= hw.disk, room: true}
     }))

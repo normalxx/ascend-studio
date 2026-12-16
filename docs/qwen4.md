@@ -12,15 +12,19 @@
 The [catalog](../src/models/catalog.mjs) pins a revision of
 [Unsloth's Qwen4 GGUF repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 and verifies each part against the same SHA-256 on both download sources. Select
-Hugging Face or hf-mirror.com before starting. Only the chosen service and its CDN
-receive the download requests. Review the upstream model license before use.
+Hugging Face or hf-mirror.com before starting. The selected service can redirect to a shared CDN, including
+`cas-bridge.xethub.hf.co`. Studio rejects redirects between the two source sites
+and destinations outside its CDN list. It verifies each file from disk before
+import and allows only one writer per download folder on this machine. Review the upstream model license before use.
 
 Studio keeps partial downloads in `.part` files. To resume, select the same folder.
 Existing complete files are verified before import. When contents conflict, choose
 another folder. Removing a model from the library leaves the files on disk.
 
 模型清单固定上游版本及每个分片的 SHA-256。可在开始前选择 Hugging Face 或
-hf-mirror.com。下载会访问所选服务及其 CDN，请先确认模型许可。下载中断后，选择相同目录
+hf-mirror.com。下载源可能跳转到共享 CDN（含 `cas-bridge.xethub.hf.co`）。
+下载器拒绝两个主站互跳及清单外的目标，单个模型目录同一时间只允许一个进程写入。
+请先确认模型许可。下载中断后，选择相同目录
 继续。已有完整文件会重新校验，冲突时请更换目录。从列表移出模型会保留磁盘上的文件。
 
 ## DFlash2 on CUDA / CUDA 高速模式
@@ -33,7 +37,7 @@ INT8 projections, tokenizer and five-layer DFlash2 draft. Existing compatible
 v2 models can also be imported directly. Import checks the section layout and
 metadata. Only use files from a trusted source.
 
-Install the matching Windows x64 CUDA worker as
+The Windows installer includes the worker. For a source checkout, install the matching Windows x64 CUDA worker as
 `runtime/ascend/cuda/qwen4/ascend-qwen4.exe` with its matching CUDA libraries
 beside it. The tested build uses CUDA 13, cuBLAS and cuBLASLt on a Blackwell
 RTX 5060 Ti 8 GB with 32 GB RAM. It is a separate dependency. The worker must
@@ -51,7 +55,7 @@ and conversation caches and does not persist KV across restarts.
 
 在「模型与 API」中下载 **NVFP4 · DFlash2**，使用自动或 CUDA 启动。
 下载后保存为完整的 `Qwen4-35B-A3B-NVFP4.ascend`，校验通过后自动导入。
-已有完整模型也可以直接导入。需要单独安装上面列出的 Windows CUDA 程序和依赖库。
+已有完整模型也可以直接导入。Windows 安装包已内置运行时。从源码运行时需要自行准备上述组件。
 此模式默认使用 66,661 上下文、INT8 KV、8 词元草稿窗口和自动预填充分块。
 专家常驻主机内存，显存驻留数量按可用空间和路由动态调整，长上下文会占用部分显存。
 支持文本对话、流式输出和函数工具。关闭提示词及会话缓存，重启后不复用 KV。

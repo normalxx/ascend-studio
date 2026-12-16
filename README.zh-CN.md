@@ -4,6 +4,14 @@
 
 Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话里描述修改需求，就可以查看计划、审核改动、运行测试和预览网页。推理既可以走本机模型服务，也可以接云端 API，或通过已安装的命令行客户端生成文本。
 
+## Windows 下载安装
+
+[**下载 Ascend Studio 0.12.0-fly.1 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe.sha256)
+
+下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
+这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、
+MTP 转换组件、桌面工具和本地语义检索模型。大语言模型权重需另行下载，也可直接接入 API。
+
 ![中文版工作台中的 Markdown 库存报表](docs/zh/workspace.png)
 
 ## 从源码运行
@@ -33,7 +41,7 @@ npm start
 | 通过 Ascend Core 加载 GGUF | 导入任意分片，自动检查整组文件并显示总大小。点「卸载」结束受管理的推理进程，保留模型文件。共享该进程的其他会话也会受影响。 |
 | 已安装的命令行客户端 | 每轮确认后交给客户端生成文本。点「断开」不会退出客户端账户。 |
 
-截图来自安装了可选 CUDA 和 Vulkan 运行时的 Windows 版本。本仓库包含桌面程序、推理适配器、协同调度和工具源码。原生 Ascend Core 发行文件、权重、凭据和便携程序未随仓库分发。没有原生运行时也可以在自己的电脑上启动兼容的 GGUF 推理服务，再通过本机 API 接入。详见[运行时说明](docs/runtime.md)。
+源码仓库包含桌面程序、推理适配器、协同调度和工具源码。原生 Ascend Core 发行文件、权重、凭据和便携程序未随仓库分发。没有原生运行时也可以在自己的电脑上启动兼容的 GGUF 推理服务，再通过本机 API 接入。详见[运行时说明](docs/runtime.md)。
 
 ### 客户端账户
 
@@ -64,7 +72,11 @@ npm start
 
 打开 **模型与 API → 下载模型**。Mac 版可下载两种 GGUF 主模型，显示统一内存和磁盘容量。校验完成后点「打开下载目录」，使用支持对应模型的本机服务加载分片，再通过「添加连接」接入。支持在同一目录续传。
 
-Windows 版模型空间根据内存、显存、磁盘和本地运行时估算适配情况。
+Windows 版在「主模型」下载完整模型，在「草稿头」单独下载 MTP。
+中文界面或上海时区默认使用第三方中国镜像 hf-mirror.com，可切换到 Hugging Face 官方源。
+手动选择后会记住下载源。两者都可能通过共享的内容分发网络传输权重。
+
+模型空间根据内存、显存、磁盘和本地运行时估算适配情况。
 可更改目录和下载源，勾选「显示所有规格」查看其他版本。分片 GGUF 全部通过 SHA-256
 校验后合并显示为一个模型。暂停或重启 Studio 后可在同一目录继续下载。
 
@@ -73,7 +85,14 @@ Windows 版模型空间根据内存、显存、磁盘和本地运行时估算适
 直接加载 GGUF 可先试 UD-Q4_K_M。可选的 Q8_0 MTP 是草稿模型，需要配套的
 Windows CUDA 运行时和转换组件。详见[本地部署说明](docs/qwen4.md)。
 
-![模型空间中的内存与磁盘提示](docs/zh/catalog.png)
+![主模型下载](docs/zh/catalog.png)
+
+<details>
+<summary>查看 MTP 草稿头下载界面</summary>
+
+![MTP 草稿头下载](docs/zh/drafts.png)
+
+</details>
 
 ## 模型参数
 

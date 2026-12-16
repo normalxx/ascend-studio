@@ -1,0 +1,78 @@
+"""Wrap a reviewed, standalone Windows x64 staging tree in a per-user installer."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('stage', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--icon', required=True, type=Path)
+    parser.add_argument('--compiler', default='makensis.exe')
+    parser.add_argument('--fast', action='store_true', help='Use zlib for faster builds')
+    args = parser.parse_args()
+    stage = args.stage.resolve(strict=True)
+    out = args.output.resolve()
+    if out.is_relative_to(stage):
+        raise ValueError('Keep output outside the staging tree')
+    out.mkdir(parents=True, exist_ok=True)
+    pkg = json.loads((stage/'resources/app/package.json').read_text(encoding='utf-8'))
+    version = pkg['version']
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-fly\.(\d+))?', version)
+    if not match or pkg['name'] != 'ascend-studio':
+        raise ValueError('Unexpected package')
+    target = out/f'Ascend-Studio-{version}-Setup-x64.exe'
+    if target.exists():
+        raise FileExistsError(target)
+    terms = stage/'licenses/Ascend-LICENSE.txt'
+    for path in [stage/'Ascend Studio.exe', terms, stage/'resources/app'/pkg['main'],
+                 stage/'resources/runtime/node/node.exe', stage/'resources/runtime/python/python.exe']:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    dirs, files = set(), []
+    size = 0
+    for entry in sorted(stage.rglob('*')):
+        rel = entry.relative_to(stage)
+        if (entry.is_symlink() or entry.is_junction() or not entry.resolve().is_relative_to(stage)
+            or any(x.lower() in {'.git','.npmrc','.env','ascend-data','logs','__pycache__'} for x in rel.parts)
+            or entry.suffix.lower() in {'.pyc','.pdb','.env','.enc','.key','.pem','.gguf','.ascend',
+                                         '.basalt','.part','.log','.db','.sqlite','.pfx','.nvfp4'}):
+            raise ValueError(f'Unexpected staging entry {rel}')
+        if entry.is_file():
+            size += entry.stat().st_size
+            files.append(rel)
+            dirs.update(rel.parents)
+    # Only uninstall files that this package owns. Never recursively remove an install folder.
+    install, remove = [], []
+    previous = None
+    for rel in files:
+        if rel.parent != previous:
+            previous = rel.parent
+            dest = '' if previous == Path('.') else '\\'+str(previous)
+            install.append('SetOutPath "$INSTDIR'+dest.replace('$','$$')+'"')
+        install.append('File "'+str(stage/rel).replace('$','$$')+'"')
+        remove.append('Delete "$INSTDIR\\'+str(rel).replace('$','$$')+'"')
+    for path in sorted(dirs, key=lambda p:len(p.parts), reverse=True):
+        if path != Path('.'):
+            remove.append('RMDir "$INSTDIR\\'+str(path).replace('$','$$')+'"')
+    with tempfile.TemporaryDirectory() as temp:
+        defines = dict(OUTPUT=target, VER=version, ICON=args.icon.resolve(strict=True),
+                       NUMVER='.'.join(match.groups(default='0')), TERMS=terms, KIB=(size+1023)//1024)
+        for key, lines in [('INSTALL',install), ('REMOVE',remove)]:
+            defines[key] = Path(temp)/(key+'.nsh')
+            defines[key].write_text('\n'.join(lines)+'\n', encoding='utf-8-sig')
+        if args.fast:
+            defines['FAST_BUILD'] = 1
+        subprocess.run([args.compiler,'/V2',*(f'/D{k}={v}' for k,v in defines.items()),
+                        str(Path(__file__).with_name('windows.nsi'))], check=True)
+    with target.open('rb') as stream:
+        digest = hashlib.file_digest(stream,'sha256').hexdigest()
+    target.with_suffix('.exe.sha256').write_text(f'{digest}  {target.name}\n',encoding='ascii')
+    print(target.name, target.stat().st_size, digest)
+
+if __name__ == '__main__':
+    main()

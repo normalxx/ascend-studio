@@ -22,14 +22,30 @@ const status = {
 export function setupCatalog({$, root, el, button, toast, invoke}) {
   const toggle = $('catalog-toggle'), panel = $('catalog'), all = $('catalog-all')
   const source = $('catalog-source'), folder = $('catalog-folder'), rows = $('catalog-rows')
-  let data, task, ticket = 0, generation = 0
+  const main = $('catalog-main'), draft = $('catalog-draft')
+  let data, task, ticket = 0, generation = 0, drafts = false
+  const saved = localStorage.getItem('model-source')
+  const china = Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Shanghai'
+  source.value = ['mirror','huggingface'].includes(saved) ? saved
+    : (china || !english) ? 'mirror' : 'huggingface'
+  function selectKind(value) {
+    if (root.macOS) return
+    drafts = value
+    main.setAttribute('aria-pressed',String(!drafts))
+    draft.setAttribute('aria-pressed',String(drafts))
+    $('catalog-variants').hidden = $('catalog-note').hidden = $('catalog-cache').hidden = drafts
+    $('catalog-draft-note').hidden = !drafts
+    render()
+  }
+  main.onclick = () => selectKind(false)
+  draft.onclick = () => selectKind(true)
   if (root.macOS) {
+    $('catalog-kinds').hidden = true
     $('catalog-open').hidden = false
     $('catalog-open').onclick = () => invoke('openModelFolder', {}, $('catalog-open'))
     $('catalog-note').textContent = tr('下载后，请用支持 Qwen4 的服务加载 GGUF，再通过「添加连接」接入。')
     $('catalog-cache').hidden = true
   }
-  source.value = localStorage.getItem('model-source') || (english ? 'huggingface' : 'mirror')
   source.onchange = () => localStorage.setItem('model-source',source.value)
   toggle.onclick = () => {
     panel.hidden = !panel.hidden
@@ -49,7 +65,10 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
       if (ticket !== seq) return
       data = result
       if (generation === before) task = result.transfer
-      if (task?.active) source.value = task.source
+      if (task?.active) {
+        source.value = task.source
+        if (seq === 1) selectKind(Boolean(data.models.find(m=>m.id===task.id)?.draft))
+      }
       const {hw} = result
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
@@ -70,7 +89,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
   function updateProgress() {
     if (!task?.active) return
     const bar = rows.querySelector('progress')
-    if (!bar || !task.total) return
+    if (!bar || !task.total || bar.closest('[data-model]')?.dataset.model !== task.id) return
     bar.max = task.total
     bar.value = task.bytes
     const text = [tr(status[task.phase]), task.part + '/' + bar.dataset.count,
@@ -85,8 +104,12 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
     const fits = m => !m.draft && m.fit==='recommended' && m.enough && m.room && !m.conflict
     const suggested = data.models.find(m=>!m.packed && fits(m)) || data.models[0]
     const primary = data.models.find(m=>m.packed && fits(m)) || suggested
+    const transfer = task?.active && data.models.find(m=>m.id===task.id)
+    main.classList.toggle('downloading',Boolean(transfer && !transfer.draft))
+    draft.classList.toggle('downloading',Boolean(transfer?.draft))
     rows.replaceChildren()
     for (const m of [...data.models].sort((a,b)=>Number(b.packed)-Number(a.packed))) {
+      if (m.draft !== drafts) continue
       const current = task?.id === m.id && task
       if (!m.packed && !m.draft && m !== suggested && !all.checked && !current && !m.saved) continue
       const row = el('div','catalog-line catalog-model')
