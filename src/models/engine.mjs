@@ -23,6 +23,7 @@ export class AscendCore {
     this.runtime = runtime
     this.state = state
     this.report = report
+    this.generation = 0
   }
 
   resolveCoreHost(backend) {
@@ -33,7 +34,9 @@ export class AscendCore {
     const env = { ...process.env }
     const key =
       Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH'
-    env[key] = [join(dirname(file), 'runtime'), dirname(file), env[key]]
+    // Both CUDA workers use the same redistributable libraries when installed.
+    const shared = file === platform.qwen4Host(this.runtime) && join(dirname(file),'..','runtime')
+    env[key] = [join(dirname(file), 'runtime'), dirname(file), shared, env[key]]
       .filter(Boolean)
       .join(delimiter)
     return { cwd: dirname(file), env }
@@ -44,14 +47,17 @@ export class AscendCore {
   }
 
   async switchModel(model, backend, context, priorModel) {
+    const epoch = this.generation
     const profile = await readModelProfile(model.path)
+    if (epoch !== this.generation) throw Error("Startup cancelled")
     const previous = this.active
     const previousDraft = this.activeDraft
-    await this.close()
+    await this.stopWorkers()
+    if (epoch !== this.generation) throw Error("Startup cancelled")
     try {
       return await this.start(model, backend, context, profile)
     } catch (error) {
-      if (previous && priorModel) {
+      if (previous && priorModel && epoch === this.generation) {
         try {
           await this.start({...priorModel,mtp:previousDraft}, previous.backend, previous.context)
         } catch (restore) {
@@ -64,8 +70,10 @@ export class AscendCore {
   }
 
   async start(model, selected = 'auto', customContext = null, profile = null) {
-    if (this.process || this.packed) throw Error('请先停止当前模型。')
+    const epoch = this.generation
+    if (this.process || this.packed || this.conversion) throw Error('请先停止当前模型。')
     profile ??= await readModelProfile(model.path)
+    if (epoch !== this.generation) throw Error("Startup cancelled")
     if (profile.draft) throw Error('请选择主模型。')
     const context = customContext ?? profile.context
     if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))
@@ -79,10 +87,12 @@ export class AscendCore {
     if (!candidates.length) throw Error('所选 CUDA/Vulkan 运行时或 GPU 不可用。')
     const failed = []
     for (const { backend } of candidates) {
+      if (epoch !== this.generation) throw Error('Startup cancelled')
       try {
         return await this.startCoreBackend(backend, model, profile, context)
       } catch (error) {
-        await this.close()
+        await this.stopWorkers()
+        if (epoch !== this.generation) throw error
         failed.push(backend.toUpperCase() + ' ' + error.message)
         this.report({ type: 'diagnostic', message: failed.at(-1) })
       }
@@ -91,6 +101,7 @@ export class AscendCore {
   }
 
   async startPacked(profile, context) {
+    const epoch = this.generation
     const host = platform.qwen4Host(this.runtime)
     if (!existsSync(host)) throw Error('未安装 Qwen4 DFlash2 运行时。')
     const gpu = await platform.cudaMemory()
@@ -100,6 +111,7 @@ export class AscendCore {
     const kvRoot = join(this.state,'ssd-kv',profile.identity)
     await mkdir(logDir,{recursive:true})
     const logFile = join(logDir,'qwen4-'+Date.now()+'.log')
+    if (epoch !== this.generation) throw Error("Startup cancelled")
     const worker = new Qwen4Worker(host,this.options(host),logFile)
     this.packed = worker
     this.report({type:'engine:loading',backend:'cuda',model:profile.label})
@@ -126,7 +138,12 @@ export class AscendCore {
     }
   }
 
+  prepareDraft(options) {
+    return prepareMtp(options)
+  }
+
   async startCoreBackend(backend, model, profile, context) {
+    const epoch = this.generation
     const host = this.resolveCoreHost(backend)
     const path = profile.path ?? await realpath(modelGroup(model.path).first)
     const { identity } = profile
@@ -136,18 +153,22 @@ export class AscendCore {
       mkdir(kvRoot, { recursive: true }),
       mkdir(logDir, { recursive: true }),
     ])
+    if (epoch !== this.generation) throw Error('Startup cancelled')
     let draft
     if (model.mtp) {
       if (backend !== 'cuda' || profile.family !== 'qwen4') throw Error('MTP requires Qwen4 CUDA')
-      this.conversion = new AbortController()
-      this.report({type:'engine:loading', backend, model:'Qwen4 MTP · NVFP4'})
-      const {signal} = this.conversion
+      const controller = new AbortController()
+      const {signal} = controller
+      const done = this.prepareDraft({runtime:this.runtime, state:this.state, path:model.mtp, signal})
+      this.conversion = {controller,done}
       try {
-        draft = await prepareMtp({runtime:this.runtime, state:this.state, path:model.mtp, signal})
+        this.report({type:'engine:loading', backend, model:'Qwen4 MTP · NVFP4'})
+        draft = await done
         signal.throwIfAborted()
       } finally { this.conversion = null }
     }
     const port = await loopbackPort()
+    if (epoch !== this.generation) throw Error('Startup cancelled')
     const logFile = join(logDir, `ascend-${backend}-${Date.now()}.log`)
     const log = createWriteStream(logFile)
     log.on('error', (error) =>
@@ -250,7 +271,18 @@ export class AscendCore {
   }
 
   async close() {
-    this.conversion?.abort()
+    this.generation++
+    await this.stopWorkers()
+  }
+
+  async stopWorkers() {
+    const conversion = this.conversion
+    if (conversion) {
+      conversion.controller.abort()
+      // The startup caller handles failure. Shutdown waits for process exit
+      // and the converter's finally block, including removal of partial files.
+      await Promise.allSettled([conversion.done])
+    }
     if (this.packed) await this.packed.close()
     if (this.process) await this.process.close()
   }

@@ -1,3 +1,4 @@
+import { exclusiveTarget } from '../core/exclusive.mjs'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { link, lstat, mkdir, rename, statfs, unlink } from 'node:fs/promises'
@@ -37,18 +38,20 @@ export async function inventory(folder, parts) {
   }
 }
 
-function trusted(url) {
+function trusted(url, origin) {
   const {protocol, hostname, port, username, password} = url
+  const cdn = ['cas-bridge.xethub.hf.co','cdn-lfs.hf.co','cdn-lfs.huggingface.co',
+    'cdn-lfs-us-1.hf.co','cdn-lfs-eu-1.hf.co']
   if (protocol !== 'https:' || port || username || password ||
-      !['huggingface.co', 'hf-mirror.com'].includes(hostname) &&
-      !hostname.endsWith('.hf.co') && !hostname.endsWith('.huggingface.co'))
-    fail('source')
+      !['huggingface.co','hf-mirror.com'].includes(origin) ||
+      (hostname !== origin && !cdn.includes(hostname))) fail('source')
 }
 
 async function request(part, start, end, signal, fetcher) {
   let url = new URL(part.url)
+  const origin = url.hostname
   for (let redirect = 0; redirect < 6; redirect++) {
-    trusted(url)
+    trusted(url, origin)
     const response = await fetcher(url, {
       redirect: 'manual', signal, credentials: 'omit',
       headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
@@ -67,7 +70,7 @@ async function request(part, start, end, signal, fetcher) {
   fail('source')
 }
 
-async function receive(part, path, offset, digest, signal, fetcher, progress) {
+async function receive(part, path, offset, signal, fetcher, progress) {
   let retries = 0
   while (offset < part.size) {
     signal.throwIfAborted()
@@ -81,7 +84,6 @@ async function receive(part, path, offset, digest, signal, fetcher, progress) {
         for await (const bytes of stream) {
           timer.refresh()
           if (offset + bytes.length > end + 1) fail('source')
-          digest.update(bytes)
           offset += bytes.length
           progress(offset)
           yield bytes
@@ -93,7 +95,7 @@ async function receive(part, path, offset, digest, signal, fetcher, progress) {
       signal.throwIfAborted()
       if (error.message === 'source') throw error
       if (error.code === 'ENOSPC') fail('disk')
-      // Only retry in-place when every byte hashed has reached the partial file.
+      // Resume only at an offset confirmed on disk.
       if (++retries > 2 || (await entry(path) ?? 0) !== offset) fail('network')
       await delay(1000 * retries, undefined, {signal})
     } finally {
@@ -120,10 +122,18 @@ export async function downloadModel(model, directory, {
 } = {}) {
   const folder = join(directory, model.id)
   await mkdir(folder, {recursive:true})
-  const state = await inventory(folder, model.parts)
-  if (state.conflict) fail('conflict')
-  const disk = await statfs(folder)
-  if (disk.bavail * disk.bsize < state.required) fail('disk')
+  if (await entry(folder,true) == null) fail('conflict')
+  return exclusiveTarget(join(folder,'.download'), async () => {
+    signal.throwIfAborted()
+    const state = await inventory(folder, model.parts)
+    if (state.conflict) fail('conflict')
+    const disk = await statfs(folder)
+    if (disk.bavail * disk.bsize < state.required) fail('disk')
+    return downloadParts(model,folder,signal,fetcher,progress,state)
+  })
+}
+
+async function downloadParts(model,folder,signal,fetcher,progress,state) {
   const paths = []
   let done = 0
   for (const part of model.parts) {
@@ -134,20 +144,24 @@ export async function downloadModel(model, directory, {
     const digest = createHash('sha256')
     const report = (phase, bytes) => progress({phase, part: paths.length + 1,
       bytes: done + bytes, total: state.size})
-    let offset = 0
-    if (exists || await entry(temp) != null) {
-      report('checking', 0)
-      for await (const bytes of createReadStream(exists ? path : temp, {signal,highWaterMark:2**20})) {
-        digest.update(bytes)
-        offset += bytes.length
-        report('checking', offset)
-      }
-    }
     if (!exists) {
-      report('receiving', offset)
-      await receive(part, temp, offset, digest, signal, fetcher, n => report('receiving',n))
+      const offset = await entry(temp) ?? 0
+      report('receiving',offset)
+      await receive(part,temp,offset,signal,fetcher,n=>report('receiving',n))
+    }
+    // Verify the actual closed file, including the resumed prefix, before any
+    // final name is visible. A valid network stream cannot certify disk bytes.
+    const file = exists ? path : temp
+    let checked = 0
+    report('checking',0)
+    if (await entry(file) !== part.size) fail('conflict')
+    for await (const bytes of createReadStream(file,{signal,highWaterMark:2**20})) {
+      digest.update(bytes)
+      checked += bytes.length
+      report('checking',checked)
     }
     signal.throwIfAborted()
+    if (checked !== part.size || await entry(file) !== part.size) fail('conflict')
     if (digest.digest('hex') !== part.sha256) {
       if (exists) fail('conflict')
       await unlink(temp)

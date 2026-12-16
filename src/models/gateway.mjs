@@ -66,7 +66,7 @@ async function requestJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function cacheTap(stream, onFrame, map) {
+function cacheTap(onFrame, map) {
   const decoder = new StringDecoder('utf8')
   let pending = ''
   function inspect(final = false) {
@@ -97,8 +97,7 @@ function cacheTap(stream, onFrame, map) {
       })
       .join('')
   }
-  return stream.pipe(
-    new Transform({
+  return new Transform({
       transform(chunk, _encoding, done) {
         pending += decoder.write(chunk)
         done(null, inspect())
@@ -107,8 +106,7 @@ function cacheTap(stream, onFrame, map) {
         pending += decoder.end()
         done(null, inspect(true))
       },
-    }),
-  )
+  })
 }
 
 export async function createGateway(
@@ -259,8 +257,10 @@ export async function createGateway(
       })
       if (type.includes('text/event-stream') && upstream.body) {
         await pipeline(
-          cacheTap(Readable.fromWeb(upstream.body), observe, map),
+          Readable.fromWeb(upstream.body),
+          cacheTap(observe, map),
           response,
+          {signal},
         )
       } else {
         const raw = await upstream.text()

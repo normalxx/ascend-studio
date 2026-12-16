@@ -153,7 +153,7 @@ export async function readModelProfile(modelPath) {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
     matched: info.family !== 'auto',
-    family: info.family, draft: info.draft,
+    family: info.family, draft: count === 1 && info.draft,
     context: Math.min(info.limit || 8192, 8192),
     limit: info.limit,
     identity: hash.digest('hex').slice(0, 20),

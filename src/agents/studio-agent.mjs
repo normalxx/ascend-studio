@@ -742,6 +742,10 @@ export async function openStudio(options) {
         !result.content.some((p) => p.type === 'toolCall')
       if (textOnly) flushPrefix(true)
       if (result.stopReason === 'length') {
+        // Local text protocols can stop inside a serialized batch before a
+        // structured toolCall exists. Never ask the model to finish that batch.
+        if (tools.length && /<tool_call(?:>|$)/.test(segment))
+          throw Error('工具参数未生成完整，已停止，未执行该调用。请分步操作。')
         if (!textOnly || !segment.trim())
           throw Error(result.content.some(p=>p.type==='toolCall')
             ? '工具参数未生成完整，已停止，未执行该调用。请分步操作。'

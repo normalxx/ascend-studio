@@ -7,7 +7,10 @@ export const nodeName = 'node.exe'
 export const pythonName = 'python'
 export const pythonBin = 'Scripts/python.exe'
 export const nodePath = runtime => join(runtime, 'node', nodeName)
-export const pythonPath = runtime => join(runtime, 'python', pythonBin)
+export const pythonPath = runtime => {
+  const bundled = join(runtime, 'python', 'python.exe')
+  return existsSync(bundled) ? bundled : join(runtime, 'python', pythonBin)
+}
 export const executable = name => name + '.exe'
 export const agentFilters = [{ name: 'Agent', extensions: ['exe'] }]
 export const isAgentPath = file => typeof file === 'string' && /^[A-Za-z]:[\\/].+\.exe$/i.test(file)

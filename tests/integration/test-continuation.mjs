@@ -176,6 +176,11 @@ try {
   )
   assert.equal(calls.length, 1)
   assert.equal(approvals, 0)
+  history = []
+  const batch = '<tool_call><function=list_files></function></tool_call><tool_call><function=write_file>'
+  await run('请列出文件并写入文件', [[batch,'length'],['do not resume','stop']], 'build')
+  assert.equal(calls.length,1)
+  assert.equal(approvals,0)
   console.log(
     'PASS length continuation, overlap, tail, manual resume, privacy, budget, API and partial tool',
   )

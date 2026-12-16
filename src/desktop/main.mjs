@@ -1551,9 +1551,11 @@ async function startDesktop() {
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   await win.loadFile(join(here, '../ui/index.html'))
   app.on('window-all-closed', () => app.quit())
+  let cleaned = false
   app.on('before-quit', (event) => {
-    if (quit) return
+    if (cleaned) return
     event.preventDefault()
+    if (quit) return
     quit = true
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
@@ -1566,7 +1568,7 @@ async function startDesktop() {
       oauthClient?.close(),
       engine.close(),
       persistQueue,
-    ]).finally(() => app.quit())
+    ]).finally(() => { cleaned = true; app.quit() })
   })
 }
 

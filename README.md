@@ -4,6 +4,16 @@
 
 Ascend Studio is a Windows coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
 
+## Install on Windows
+
+[**Download Ascend Studio 0.12.0-fly.1 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe.sha256)
+
+Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
+for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2
+worker, MTP converter, desktop tools and local semantic encoder. Language model
+weights download separately. You can also connect a model API immediately.
+Check the download against the published SHA-256 before running it.
+
 ![English workspace with a Markdown inventory report](docs/en/workspace.png)
 
 ## Run from source
@@ -31,7 +41,7 @@ Setup creates a Python environment and installs the locked dependencies for the 
 | GGUF with Ascend Core | Select any shard. Studio verifies the entire set and displays the combined size once. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
 | Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
 
-The screenshots show a Windows installation with optional CUDA and Vulkan runtimes. This repository includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
+The source tree includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
 
 ### CLI accounts
 
@@ -60,7 +70,10 @@ See the [directory guide and test commands](docs/architecture.md).
 
 ## Download Qwen4
 
-Open **Models & API → Download models**. The catalog estimates fit using available memory,
+Open **Models & API → Download models**. Choose **Primary model** for the
+model itself or **Draft heads** for a separate MTP draft. Choose the official
+Hugging Face service or the third-party China mirror at hf-mirror.com.
+Studio remembers your choice. Both can use shared download servers. The catalog estimates fit using available memory,
 GPU, storage and local runtime detection. Choose a destination and source. Use **All variants**
 to see larger downloads. A split GGUF appears once after all parts pass SHA-256 checks.
 Pause and resume in the same folder, including after restarting Studio.
@@ -71,7 +84,14 @@ It requires the separate CUDA worker. For direct GGUF loading, start with UD-Q4_
 model. It requires a matching Windows CUDA runtime and converter. See
 [local model setup](docs/qwen4.md) for storage, runtime requirements and limitations.
 
-![Qwen4 catalog showing memory and storage warnings](docs/en/catalog.png)
+![Qwen4 primary models](docs/en/catalog.png)
+
+<details>
+<summary>Optional MTP draft</summary>
+
+![Qwen4 MTP draft download](docs/en/drafts.png)
+
+</details>
 
 ## Model settings
 

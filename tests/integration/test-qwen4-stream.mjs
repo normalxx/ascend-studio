@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { startLocalApi } from '../../src/models/qwen4-http.mjs'
+import { createGateway } from '../../src/models/gateway.mjs'
+import { parseToolCalls, chatPrompt } from '../../src/models/qwen4-chat.mjs'
+
+const tools = [{type:'function', name:'list_files',parameters:{
+  type:'object',properties:{path:{type:'string'}},additionalProperties:false,
+}}]
+const call = path=>'<tool_call><function=list_files><parameter=path>'+path+'</parameter></function></tool_call>'
+const good = call('docs')
+const incomplete = good+call('src').slice(0,-7)
+const prefix = '说明：'
+const example = '提示 `<tool_call>` 用于标记工具调用'
+const worker = {
+  context:8192,
+  async generate({prompt,max}, {signal,onText}) {
+    const test = prompt.text.split('<|im_start|>user\n').at(-1).split('<|im_end|>')[0]
+    if (test==='crash'||test==='cancel') {
+      onText('first chunk')
+      await Promise.race([resume.promise,once(signal,'abort')])
+      if (signal.aborted) cancelled.resolve(true)
+      throw Error('simulated GPU stream failure')
+    }
+    const text = test==='truncated' ? incomplete : test==='ok' ? 'next turn' :
+      test==='multi' ? prefix+good+'\n'+call('src') : test==='example' ? example : test
+    for (let i=0;i<text.length;i+=max) onText(text.slice(i,i+max))
+    return {text,finish_reason:test==='truncated'?'length':'stop',
+      timings:{prompt_n:20,predicted_n:4}}
+  }
+}
+let resume, cancelled
+const local = await startLocalApi(worker)
+const gateway = await createGateway({...local,kvCapability:false},'review')
+try {
+  for (const route of ['chat/completions','responses']) {
+    const chat = route.startsWith('chat')
+    const send = (test,stream=true,max=1)=>fetch(gateway.url+'/'+route,{
+      method:'POST',signal:AbortSignal.timeout(6000),headers:{'content-type':'application/json'},
+      body:JSON.stringify({tools,stream,max_tokens:max,...(chat ?
+        {messages:[{role:'user',content:test}]}:{input:test})}),
+    })
+    const frames = async response=>(await response.text()).split('\n').filter(l=>l.startsWith('data: {'))
+      .map(l=>JSON.parse(l.slice(6)))
+    const deltas = events=>events.map(e=>chat ? e.choices[0].delta.content :
+      e.type==='response.output_text.delta' ? e.delta : '').join('')
+    for (const test of ['crash','cancel']) {
+      resume = Promise.withResolvers()
+      cancelled = Promise.withResolvers()
+      const reader = (await send(test)).body.getReader()
+      const first = await reader.read()
+      assert(!first.done)
+      if (test==='crash') {
+        resume.resolve()
+        await assert.rejects(async()=>{while (!(await reader.read()).done) {}},/terminated|socket|closed|fetch failed/i)
+      } else {
+        await reader.cancel()
+        await Promise.race([cancelled.promise,new Promise((_,reject)=>{
+          setTimeout(()=>reject(Error('Cancellation did not reach worker')),3000).unref()
+        })])
+        resume.resolve()
+      }
+      assert.equal(deltas(await frames(await send('ok'))),'next turn')
+    }
+    for (const sample of ['example','正文 <tool_call> 后面还有文本','前缀 <tool_c','```xml\n'+good+'\n```']) {
+      const raw = await (await send(sample,false)).json()
+      const expected = chat ? raw.choices[0].message.content : raw.output[0].content[0].text
+      assert.equal(expected,sample==='example'?example:sample)
+      for (const width of [1,4,11,64,256]) {
+        const events = await frames(await send(sample,true,width))
+        assert.equal(deltas(events),expected)
+      }
+    }
+    for (const stream of [true,false]) {
+      const res = await send('truncated',stream)
+      const events = stream ? await frames(res) : [await res.json()]
+      const last = stream && !chat ? events.at(-1).response : events.at(-1)
+      if (chat) assert.equal(last.choices[0].finish_reason,'length')
+      else {
+        assert.equal(last.status,'incomplete')
+        assert.equal(last.incomplete_details.reason,'max_output_tokens')
+      }
+      assert.doesNotMatch(JSON.stringify(events),/"tool_calls"|"function_call"|function_call_arguments/)
+      const multi = await send('multi',stream)
+      const batch = stream ? await frames(multi) : [await multi.json()]
+      const outputs = chat ? batch.flatMap(e=>(e.choices[0].delta??e.choices[0].message).tool_calls??[]) :
+        (stream ? batch.at(-1).response : batch[0]).output.filter(i=>i.type==='function_call')
+      assert.deepEqual(outputs.map(i=>JSON.parse((i.function??i).arguments).path),['docs','src'])
+      if (stream) assert.equal(deltas(batch),prefix)
+    }
+  }
+} finally {await gateway.close(); local.close()}
+
+const bad = [
+  good.replace('</parameter>',''),good.replace('</function>',''),incomplete,good+' stray text',
+  good.replace('</function>','<parameter=path>extra</parameter></function>'),
+  good.replace('<parameter=path>','stray<parameter=path>'),good.replace('path','other'),
+  good.replace('list_files','unknown'), '`'+good+'`','~~~xml\n'+good+'\n~~~',
+  '```xml\n'+good+'\n```','    '+good,'> '+good,good+'<tool_call>',
+  '<tool_call>{"name":"list_files","arguments":{"path":"a","path":"b"}}</tool_call>',
+]
+for (const text of bad) assert.deepEqual(parseToolCalls(text,tools),[],text)
+const required = [{...tools[0],parameters:{...tools[0].parameters,required:['path']}}]
+assert.deepEqual(parseToolCalls('<tool_call><function=list_files></function></tool_call>',required),[])
+assert.equal(parseToolCalls(good+call('src'),required).length,2)
+for (const input of [
+  [{type:'function_call',call_id:'a',name:'list_files',arguments:'{"path":"docs"}'},
+   {type:'function_call',call_id:'b',name:'list_files',arguments:'{"path":"src"}'},
+   {type:'function_call_output',call_id:'b',output:'SECOND'},
+   {type:'function_call_output',call_id:'a',output:'FIRST'}],
+  [{role:'assistant',tool_calls:['a','b'].map(id=>({id,function:{name:'list_files',arguments:'{}'}}))},
+   {role:'tool',tool_call_id:'b',content:'SECOND'},{role:'tool',tool_call_id:'a',content:'FIRST'}],
+]) {
+  const {text} = chatPrompt({input,tools})
+  assert(text.includes('FIRST') && text.indexOf('FIRST')<text.indexOf('SECOND'))
+}
+console.log('PASS disconnect, abort, recovery, text chunks, truncation, tool batches and result IDs')

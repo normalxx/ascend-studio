@@ -1,3 +1,4 @@
+import { exclusiveTarget } from '../core/exclusive.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -24,27 +25,35 @@ async function inspectCache(dir) {
 
 // Validate all files before publishing the directory. Never reuse another
 // model's draft or keys from older pack layouts.
-export async function prepareMtp({runtime, state, path, signal}) {
+export async function prepareMtp({runtime, state, path, signal, launch = ownedProcess}) {
   const profile = await inspectMtp(path)
   const hash = createHash('sha256').update('ascend-qwen4-mtp-v1')
   for await (const chunk of createReadStream(profile.path,{signal, highWaterMark:2**20})) hash.update(chunk)
   const root = join(state,'cache','qwen4-mtp')
   const directory = join(root,hash.digest('hex'))
+  await mkdir(root,{recursive:true})
+  return exclusiveTarget(directory,()=>prepareCache({runtime,profile,root,directory,signal,launch}))
+}
+
+async function prepareCache({runtime,profile,root,directory,signal,launch}) {
+  signal.throwIfAborted()
   const existing = await lstat(directory).catch(e=>{ if(e.code!=='ENOENT') throw e })
   if (existing) {
-    if (!existing.isDirectory() ||
-        await readFile(join(directory,'ready'),'utf8') !== await inspectCache(directory))
-      throw Error('MTP cache verification failed')
-    return directory
+    if (!existing.isDirectory()) throw Error('MTP cache verification failed')
+    try {
+      if (await readFile(join(directory,'ready'),'utf8') === await inspectCache(directory))
+        return directory
+    } catch (error) {
+      if (error.code && error.code !== 'ENOENT') throw error
+    }
   }
   const helper = platform.mtpConverter(runtime)
   if (!(await stat(helper).catch(()=>null))?.isFile())
     throw Error('缺少 Ascend MTP 转换组件，请关闭 MTP 或安装配套运行时。')
-  await mkdir(root,{recursive:true})
   const temp = join(root,randomUUID()+'.part')
   try {
     signal.throwIfAborted()
-    const job = ownedProcess(helper,[profile.path,temp],{cwd:dirname(helper)})
+    const job = launch(helper,[profile.path,temp],{cwd:dirname(helper)})
     job.child.stdout.resume()
     job.child.stderr.resume()
     const abort = () => job.child.kill()
@@ -57,10 +66,19 @@ export async function prepareMtp({runtime, state, path, signal}) {
     signal.throwIfAborted()
     if (result.code !== 0) throw Error('MTP 转换失败，请检查文件、磁盘空间和 NTFS 支持。')
     await writeFile(join(temp,'ready'), await inspectCache(temp), {flag:'wx'})
-    await rename(temp,directory)
+    signal.throwIfAborted()
+    // Only replace a corrupt cache after the replacement is complete.
+    const backup = join(root,randomUUID()+'.invalid')
+    if (existing) await rename(directory,backup)
+    try { await rename(temp,directory) }
+    catch (error) {
+      if (existing) await rename(backup,directory)
+      throw error
+    }
+    if (existing) await rm(backup,{recursive:true,force:true,maxRetries:4}).catch(()=>{})
     return directory
   } catch (error) {
-    await rm(temp,{recursive:true,force:true}).catch(()=>{})
+    await rm(temp,{recursive:true,force:true,maxRetries:6,retryDelay:100})
     throw error
   }
 }

@@ -1,4 +1,10 @@
 const labels = {
+  "下载类型": "Download type",
+  "草稿头": "Draft heads",
+  "中国镜像（hf-mirror.com）": "China mirror (hf-mirror.com)",
+  "官方源（Hugging Face）": "Official source (Hugging Face)",
+  "GGUF 首次转换建议额外预留 17 GiB。": "Allow 17 GiB of extra space for the first GGUF conversion.",
+  "草稿头不能独立运行。MTP 转换需额外 2 GiB。DFlash2 已包含草稿头。": "Draft heads require a main model. MTP conversion needs 2 GiB extra. DFlash2 includes its own draft.",
   "高速模式 ·": "Fast mode ·",
   "导入本地模型": "Import local model",
   "导入模型": "Import model",

@@ -2827,3 +2827,39 @@ html[lang=en] .pair > * { min-width:0 }
 }
 #draft-control[hidden], #catalog[hidden] { display: none }
 #draft-status { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere }
+
+#catalog .catalog-picker { margin: 16px 0 12px }
+#catalog [hidden] { display: none }
+#catalog-kinds {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+#catalog-kinds button {
+  min-width: 88px;
+  min-height: 30px;
+  padding: 4px 14px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+#catalog-kinds button:hover { color: var(--text) }
+#catalog-kinds button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px #0001;
+}
+#catalog-kinds button.downloading::after {
+  content: "";
+  display: inline-block;
+  background: var(--accent);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-inline-start: 7px;
+}

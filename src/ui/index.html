@@ -262,19 +262,26 @@
             <button type="button" id="catalog-refresh" class="secondary">重新检测</button>
           </div>
           <p id="catalog-hardware" class="muted">检测本机配置…</p>
+          <div class="catalog-line catalog-picker">
+            <div id="catalog-kinds" role="group" aria-label="下载类型">
+              <button id="catalog-main" aria-pressed="true" aria-controls="catalog-rows">主模型</button>
+              <button id="catalog-draft" aria-pressed="false" aria-controls="catalog-rows">草稿头</button>
+            </div>
+            <label id="catalog-variants"><input type="checkbox" id="catalog-all" />显示所有规格</label>
+          </div>
           <div id="catalog-options" class="catalog-line">
             <label>下载源
               <select id="catalog-source">
-                <option value="huggingface">Hugging Face</option>
-                <option value="mirror">hf-mirror.com</option>
+                <option value="mirror">中国镜像（hf-mirror.com）</option>
+                <option value="huggingface">官方源（Hugging Face）</option>
               </select>
             </label>
             <button type="button" id="catalog-folder" class="secondary">更改目录</button>
-            <label><input type="checkbox" id="catalog-all" />显示所有规格</label>
           </div>
           <div id="catalog-rows"></div>
           <p id="catalog-note" class="muted">DFlash2 默认使用 66,661 上下文，GGUF 默认使用 8K。</p>
-          <p class="muted">仅 GGUF 首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
+          <p id="catalog-cache" class="muted">GGUF 首次转换建议额外预留 17 GiB。</p>
+          <p id="catalog-draft-note" class="muted" hidden>草稿头不能独立运行。MTP 转换需额外 2 GiB。DFlash2 已包含草稿头。</p>
         </section>
         <div class="surface engine-config">
           <div>

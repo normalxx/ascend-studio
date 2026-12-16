@@ -10,6 +10,37 @@ function textOf(value) {
   }).join('')
 }
 
+// The native template links tool outputs by position. Restore the original
+// call order when parallel tools finish in a different order.
+function orderResults(messages) {
+  const slots = new Map()
+  for (let i=0; i<messages.length;) {
+    const m = messages[i]
+    if (m.role !== 'tool') {
+      if (m.role !== 'assistant') slots.clear()
+      for (const call of m.tool_calls ?? []) {
+        const id = call.call_id ?? call.id
+        if (id) slots.set(id,slots.size)
+      }
+      i++
+      continue
+    }
+    const start = i
+    while (messages[i]?.role === 'tool') i++
+    const group = messages.slice(start,i)
+    if (slots.size && group.some(item=>item.tool_call_id)) {
+      const seen = new Set()
+      for (const {tool_call_id:id} of group) {
+        if (!slots.has(id) || seen.has(id)) throw Error('Invalid tool result ID')
+        seen.add(id)
+      }
+      group.sort((a,b)=>slots.get(a.tool_call_id)-slots.get(b.tool_call_id))
+      messages.splice(start,group.length,...group)
+    }
+    slots.clear()
+  }
+}
+
 export function chatPrompt(body) {
   const messages = []
   if (body.instructions) messages.push({role:'system',content:body.instructions})
@@ -17,11 +48,12 @@ export function chatPrompt(body) {
   if (typeof history === 'string') messages.push({role:'user',content:history})
   else if (Array.isArray(history)) {
     for (const m of history) {
-      if (m.type === 'function_call_output') messages.push({role:'tool',content:m.output})
+      if (m.type === 'function_call_output') messages.push({role:'tool',content:m.output,tool_call_id:m.call_id})
       else if (m.type === 'function_call') messages.push({role:'assistant',tool_calls:[m]})
       else if (m.type !== 'reasoning') messages.push(m)
     }
   }
+  orderResults(messages)
   if (!messages.length) throw Error('Empty prompt')
   const tools = body.tool_choice === 'none' ? [] : (body.tools ?? [])
     .filter(t=>t.type==='function').map(t=>t.function ?? t)
@@ -69,33 +101,91 @@ export function chatPrompt(body) {
   return {text,plain,tools}
 }
 
-export function parseToolCalls(text, tools) {
-  const calls = []
-  if (!tools.length) return calls
-  for (const block of text.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g)) {
-    const xml = block[1].match(/^<function=([^>]+)>([\s\S]*?)<\/function>$/)
-    let name, args
-    if (xml) {
-      name = xml[1].trim()
-      const schema = tools.find(t=>t.name===name)?.parameters
-      args = Object.create(null)
-      for (const p of xml[2].matchAll(/<parameter=([^>]+)>([\s\S]*?)<\/parameter>/g)) {
-        const key = p[1].trim()
-        const value = p[2].replace(/^\r?\n|\r?\n$/g,'')
-        args[key] = value
-        if (schema?.properties?.[key]?.type !== 'string') {
-          try { args[key] = JSON.parse(value) } catch {}
-        }
-      }
-    } else {
-      try {
-        const data = JSON.parse(block[1])
-        name = data.name
-        args = typeof data.arguments==='string' ? JSON.parse(data.arguments) : data.arguments
-      } catch { continue }
+// JSON.parse silently keeps the last duplicate key. Reject the whole batch
+// instead, including duplicate keys spelled with JSON escapes.
+function uniqueJson(source) {
+  const parsed = JSON.parse(source)
+  const scopes = []
+  for (const [token] of source.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
+    if (token === '{') scopes.push(new Set())
+    else if (token === '}') scopes.pop()
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0,-1))
+      if (scopes.at(-1).has(key)) throw Error('Duplicate argument')
+      scopes.at(-1).add(key)
     }
-    if (!tools.some(t=>t.name===name) || !args || typeof args !== 'object' || Array.isArray(args)) continue
-    calls.push({id:'call_'+randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}})
   }
+  return parsed
+}
+
+function matches(value, schema = {}) {
+  if (schema.enum && !schema.enum.includes(value)) return false
+  const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value
+  const types = [schema.type].flat()
+  if (schema.type && !types.includes(type) &&
+      !(types.includes('integer') && Number.isSafeInteger(value))) return false
+  if (type === 'number') return Number.isFinite(value)
+  if (type === 'array') return value.every(v=>matches(v,schema.items))
+  if (type !== 'object') return true
+  if (schema.required?.some(k=>!Object.hasOwn(value,k))) return false
+  return Object.entries(value).every(([key,v])=>{
+    if (['__proto__','prototype','constructor'].includes(key)) return false
+    if (Object.hasOwn(schema.properties ?? {},key)) return matches(v,schema.properties[key])
+    return schema.additionalProperties !== false
+  })
+}
+
+function xmlArgs(source, schema) {
+  const args = Object.create(null)
+  const parameter = /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
+  let offset = 0
+  while (offset < source.length) {
+    parameter.lastIndex = offset
+    const match = parameter.exec(source)
+    if (!match) {
+      if (!source.slice(offset).trim()) break
+      throw Error('Incomplete arguments')
+    }
+    const [,key,raw] = match
+    if (Object.hasOwn(args,key) || /<\/?(?:parameter|function|tool_call)(?:[=>\s]|$)/.test(raw))
+      throw Error('Invalid argument')
+    const value = raw.replace(/^\r?\n|\r?\n$/g,'')
+    const kind = schema?.properties?.[key]?.type
+    args[key] = value
+    if (kind !== 'string') {
+      try { args[key] = uniqueJson(value) }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+      }
+    }
+    offset = parameter.lastIndex
+  }
+  return args
+}
+
+export function parseToolCalls(text, tools) {
+  if (!tools.length || !text.includes('<tool_call>')) return []
+  // A tool batch must consume the entire suffix. Fail closed on Markdown
+  // examples, orphan delimiters, malformed siblings and unknown functions.
+  const [prefix,...blocks] = text.split('<tool_call>')
+  if (prefix.includes('</tool_call>') || /`|~~~/.test(prefix) ||
+      /(?:^|\n)(?: {4}|\t|[ \t]*>)[^\n]*$/.test(prefix) || /[\\'"]$/.test(prefix)) return []
+  const calls = []
+  try {
+    for (const raw of blocks) {
+      const end = raw.indexOf('</tool_call>')
+      if (end<0 || raw.slice(end+'</tool_call>'.length).trim()) return []
+      const body = raw.slice(0,end).trim()
+      const xml = /^<function=([^\s<>]+)>([\s\S]*)<\/function>$/.exec(body)
+      const data = xml ? null : uniqueJson(body)
+      const name = xml ? xml[1] : data.name
+      const tool = tools.find(t=>t.name===name)
+      if (!tool) return []
+      const args = xml ? xmlArgs(xml[2],tool.parameters) :
+        typeof data.arguments==='string' ? uniqueJson(data.arguments) : data.arguments
+      if (!args || typeof args!=='object' || Array.isArray(args) || !matches(args,tool.parameters)) return []
+      calls.push({id:'call_'+randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}})
+    }
+  } catch { return [] }
   return calls
 }
