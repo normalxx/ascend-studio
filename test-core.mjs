@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm, appendFile } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, appendFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelLimits, outputBudget } from './model-settings.mjs'
@@ -24,7 +24,8 @@ try {
   await writeFile(part(1), header)
   await assert.rejects(readModelProfile(part(1)),/2\/2/)
   await writeFile(part(2), header)
-  assert.equal((await readModelProfile(part(2))).path,part(1))
+  // Windows may expose TEMP via an 8.3 alias. The loader returns a canonical path.
+  assert.equal((await readModelProfile(part(2))).path, await realpath(part(1)))
   const p = await readModelProfile(part(1))
   assert.equal(p.family,'qwen4')
   assert.equal(p.size,header.length*2)
