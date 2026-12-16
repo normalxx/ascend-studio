@@ -1,0 +1,56 @@
+# Ascend Studio
+
+[English](README.md) · [讨论区](https://github.com/normalxx/ascend-studio/discussions) · [参与维护](CONTRIBUTING.md)
+
+Ascend Studio 是一款 Windows 桌面编程助手。选一个项目文件夹，在对话里描述修改需求，就可以查看计划、审核改动、运行测试和预览网页。推理既可以走本机模型服务，也可以接云端 API，或通过已安装的命令行客户端生成文本。
+
+![中文版工作台中的库存看板任务](docs/zh/workspace.png)
+
+## 从源码运行
+
+准备 Windows x64、带 npm 的 Node.js 24、可用 `python` 命令启动的 Python 3.12。浏览器测试需要 Microsoft Edge。在有写入权限的目录执行以下命令。
+
+```powershell
+git clone https://github.com/normalxx/ascend-studio.git
+cd ascend-studio
+npm ci --ignore-scripts
+npm run setup
+npm test
+npm start
+```
+
+安装脚本会创建 Python 环境，按锁定版本安装模型接口、浏览器、工作区工具及语义检索依赖。首次启动会下载 Electron。如果 Python 没有加入系统路径，请先用环境变量 `ASCEND_PYTHON` 指定解释器完整路径。
+
+**建议从 API 开始。** 点击「新建任务」，在输入框下方的模型菜单中选择「连接 API」。如果本机运行了兼容 OpenAI 的服务，可以填写类似 `http://127.0.0.1:8080/v1` 的地址。端口和模型 ID 以实际服务为准。选择 Chat Completions 即可试用。远程服务须使用 HTTPS。也支持 Responses、Anthropic Messages 和 Gemini。
+
+![中文版模型与 API 管理](docs/zh/models.png)
+
+| 连接方式 | 对话内的操作 |
+| --- | --- |
+| 本机或远程 API | 点「断开」清除本次对话的选择和授权，保留连接配置，服务继续运行。 |
+| 通过 Ascend Core 加载 GGUF | 导入单文件或第一片分片。点「卸载」结束受管理的推理进程，保留模型文件。共享该进程的其他会话也会受影响。 |
+| 已安装的命令行客户端 | 每轮确认后交给客户端生成文本。点「断开」不会退出客户端账户。 |
+
+截图来自安装了可选 CUDA 和 Vulkan 运行时的 Windows 版本。本仓库包含桌面程序、推理适配器、协同调度和工具源码。原生 Ascend Core 发行文件、权重、凭据和便携程序未随仓库分发。没有原生运行时也可以在自己的电脑上启动兼容的 GGUF 推理服务，再通过本机 API 接入。详见[运行时说明](docs/runtime.md)。
+
+### 客户端账户
+
+请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。只安装桌面应用可能没有对应命令行程序。
+
+客户端在临时目录处理文本任务，沿用自身的登录、权限和计费方式。Studio 不会将订阅转换成 API 密钥。检测到程序只表示已安装，实际可用额度和模型取决于客户端账户。需要结构化 MCP 工具调用时，请接入支持工具的模型 API。
+
+## 试一个小任务
+
+可以在空项目里试试「做一个库存看板，支持 CSV 导入，测试空行、重复商品编号和低库存提醒」。在「协作」里添加其他模型，查看拆分后的任务、代码差异和验证结果。确认写入后，点击 HTML 文件卡片即可操作页面。
+
+![中文版 MCP 工具发现与 SQLite 检索](docs/zh/tools.png)
+
+- 按 **Enter** 发送，**Shift+Enter** 换行。点右上角 **EN** 切换英文，输入中的草稿会保留。
+- 模型明确返回长度上限且已有正文时，自动和详细模式会在剩余预算内最多续写两段，可能产生额外 API 费用。若仍未结束，可点「接着写」后发送。工具参数不完整时不会执行该调用。
+- 敏感文件请放在工作区以外。远程授权可能涉及之前的消息、项目源码、工具结果和共享记忆。请核对发送目标，并谨慎选择能以本机用户权限运行的第三方工具。
+
+## 欢迎一起维护
+
+欢迎用不同显卡和模型做兼容性测试、改进翻译、复现接口问题，或贡献更好的交互设计。可以[提出想法](https://github.com/normalxx/ascend-studio/discussions)、[报告问题](https://github.com/normalxx/ascend-studio/issues/new/choose)，也可以提交一个带测试的小改动。请先阅读[参与指南](CONTRIBUTING.md)和[安全说明](SECURITY.md)。
+
+自研部分按 [PolyForm Noncommercial 1.0.0](LICENSE) 非商用源码许可公开。商业使用需另行取得相关权利人的授权。[第三方组件](THIRD_PARTY_NOTICES.md)沿用各自许可。

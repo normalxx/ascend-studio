@@ -1,0 +1,56 @@
+# Ascend Studio
+
+[简体中文](README.zh-CN.md) · [Discussions](https://github.com/normalxx/ascend-studio/discussions) · [Contribute](CONTRIBUTING.md)
+
+Ascend Studio is a Windows coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
+
+![English workspace with an inventory dashboard task](docs/en/workspace.png)
+
+## Run from source
+
+Use Windows x64, Node.js 24 with npm, Python 3.12 with the `python` command, and Microsoft Edge for browser tests. Run these commands in a writable folder.
+
+```powershell
+git clone https://github.com/normalxx/ascend-studio.git
+cd ascend-studio
+npm ci --ignore-scripts
+npm run setup
+npm test
+npm start
+```
+
+Setup creates a Python environment and installs the locked dependencies for the model clients, browser, workspace tools and optional semantic retrieval. The first launch downloads Electron. If your Python executable is elsewhere, set `ASCEND_PYTHON` to its full path before setup.
+
+**Start with an API.** Click **New task**, select the model under the prompt, then choose **Connect API**. For an OpenAI-compatible local server, use its actual port, for example `http://127.0.0.1:8080/v1`. Choose Chat Completions and enter the model ID reported by your server. Use HTTPS for a remote provider. Studio also supports Responses, Anthropic Messages and Gemini.
+
+![English model and API settings](docs/en/models.png)
+
+| Connection | What happens in the chat |
+| --- | --- |
+| Local or hosted API | The selected service receives model requests. **Disconnect** clears the selection and grants for this chat. Saved settings and the service remain available. |
+| GGUF with Ascend Core | Import one file or the first shard. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
+| Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
+
+The screenshots show a Windows installation with optional CUDA and Vulkan runtimes. This repository includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
+
+### CLI accounts
+
+Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. The desktop application alone may not include the CLI.
+
+These adapters run a text task in a temporary directory. The client applies its own authentication, permissions and billing. A subscription does not give Studio an API key. Client availability means an executable was found. Check account access with the provider. Use a model API for structured MCP tool calls.
+
+## Try a small task
+
+Start with a disposable project. Ask Studio to add CSV import to an inventory dashboard and test empty rows, duplicate product IDs and low stock. Review the plan, approve the changes you want, and open the HTML file card to try the result. You can choose partners in **Team**, inspect proposed edits and review validation results before keeping a change.
+
+![English MCP tool discovery filtered to SQLite](docs/en/tools.png)
+
+- Press **Enter** to send or **Shift+Enter** to add a line. Use **中** to switch to Chinese. The chat draft is retained.
+- When a compatible model ends a text response at its output limit, Auto and Detailed can request up to two more segments within the remaining turn budget. Additional API charges may apply. Use **Continue writing** to load a follow-up if needed. Incomplete tool arguments are never executed.
+- Keep sensitive files out of the workspace. Review the destination before enabling a remote model. Approved requests may include earlier messages, relevant code, tool results or shared memories. Treat third-party tools as programs running with your permissions.
+
+## Help improve Ascend Studio
+
+We welcome contributors, especially people testing local models on different GPUs, improving translations, or reproducing a provider issue. [Share an idea](https://github.com/normalxx/ascend-studio/discussions), [report a bug](https://github.com/normalxx/ascend-studio/issues/new/choose), or send a small pull request with a test. Please follow the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+
+Original project code is source-available under [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use requires separate permission from the applicable rights holders. [Third-party components](THIRD_PARTY_NOTICES.md) retain their own licenses.

@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src ascend-preview:; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="stylesheet" href="studio.css" />
+    <title>Ascend Studio</title>
+  </head>
+  <body>
+    <aside class="rail" aria-label="工作区导航">
+      <div class="brand">
+        <svg
+          class="brand-icon"
+          aria-hidden="true"
+          viewBox="0 0 48 48"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id="fold" x1="0" y1="0" x2=".5" y2="1">
+              <stop stop-color="#798dff" />
+              <stop offset="1" stop-color="#4056dd" />
+            </linearGradient>
+            <linearGradient id="return" x1=".2" y1=".25" x2=".7" y2=".8">
+              <stop stop-color="#3242b4" />
+              <stop offset="1" stop-color="#8f9fff" />
+            </linearGradient>
+            <g id="monogram">
+              <path
+                fill="url(#return)"
+                d="M19 8Q24-1 29.4 8L45 37Q47 41 42 41H34L19 12Z"
+              />
+              <path
+                fill="url(#fold)"
+                d="M3 37 18.7 8Q23.7-.9 29.4 8L31.1 11.3Q28 8.4 25.4 13.6L13.8 37Q11.8 41 8.8 41H5.4Q.9 41 3 37Z"
+              />
+              <path
+                fill="url(#fold)"
+                d="M19 41 23.5 32.5Q25 30 28.4 30H36L41.8 41Z"
+              />
+            </g>
+          </defs>
+          <use href="#monogram" />
+        </svg>
+        <span>Ascend <strong>Studio</strong></span>
+      </div>
+      <button class="primary new-task" id="create-session" title="Ctrl + N">
+        <i data-i="Plus"></i>新建任务<kbd>Ctrl N</kbd>
+      </button>
+      <nav class="views">
+        <button data-view="workspace" class="current">
+          <i data-i="DeskPane"></i>工作台
+        </button>
+        <button data-view="models">
+          <i data-i="ModelStack"></i>模型与 API
+        </button>
+        <button data-view="mcp"><i data-i="ToolHub"></i>MCP 工具</button>
+        <button data-view="library">
+          <i data-i="SkillCard"></i>技能与指令
+        </button>
+      </nav>
+      <div class="rail-heading">
+        <span id="history-title">最近会话</span
+        ><button class="icon" id="archived" title="已归档" aria-label="已归档">
+          <i data-i="Archive"></i>
+        </button>
+      </div>
+      <div class="searchbox">
+        <i data-i="Search"></i
+        ><input
+          type="search"
+          id="search"
+          placeholder="搜索会话"
+          aria-label="搜索会话"
+        />
+      </div>
+      <div id="session-list" class="session-list"></div>
+      <button id="reveal-data" class="data-button">
+        <i data-i="FolderOpen"></i>数据目录<i data-i="ArrowUpRight"></i>
+      </button>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div id="breadcrumb">工作台</div>
+        <button id="jump" hidden></button>
+        <button class="engine-pill" id="engine-pill" type="button">
+          <span class="status-dot"></span><span>连接模型</span>
+        </button>
+        <button
+          class="icon"
+          id="command"
+          title="命令面板 · Ctrl K"
+          aria-label="命令面板"
+        >
+          <i data-i="Command"></i>
+        </button>
+        <button id="language" class="language" type="button" aria-label="Switch to English" title="Switch to English">EN</button>
+        <button class="icon" id="theme" title="切换主题" aria-label="切换主题">
+          <i data-i="Moon"></i>
+        </button>
+      </header>
+      <section
+        id="workspace"
+        class="panel workspace"
+        aria-labelledby="workspace-title"
+      >
+        <div class="work-head" id="work-head">
+          <div>
+            <h1 id="workspace-title">工作台</h1>
+            <div id="workspace-path" class="muted path" title="工作区"></div>
+          </div>
+          <div
+            class="actions"
+            id="session-controls"
+            role="group"
+            aria-label="会话操作"
+            hidden
+          >
+            <button
+              class="label"
+              id="agent-label"
+              title="协作与模型设置"
+            ></button>
+            <button
+              type="button"
+              id="memories"
+              class="icon"
+              title="项目记忆"
+              aria-label="项目记忆"
+            >
+              <i data-i="MemoryMark"></i>
+            </button>
+            <button
+              class="icon"
+              id="fork"
+              title="创建分支"
+              aria-label="创建分支"
+            >
+              <i data-i="BranchArrow"></i>
+            </button>
+            <button
+              class="icon"
+              id="export"
+              title="导出 Markdown"
+              aria-label="导出 Markdown"
+            >
+              <i data-i="Download"></i>
+            </button>
+            <button
+              class="icon"
+              id="settings"
+              title="会话设置"
+              aria-label="会话设置"
+            >
+              <i data-i="Settings2"></i>
+            </button>
+          </div>
+        </div>
+        <div
+          id="transcript"
+          class="transcript"
+          tabindex="0"
+          aria-label="会话记录"
+        ></div>
+        <div id="work-empty" class="empty">
+          <div class="hero">
+            <svg class="hero-mark" viewBox="0 0 48 48" aria-hidden="true">
+              <use href="#monogram" />
+            </svg>
+            <h2>今天想完成什么？</h2>
+            <p id="welcome-text">用本地模型或已有 API 开始。</p>
+            <div class="welcome-actions">
+              <button id="empty-api">
+                <i data-i="ModelStack"></i><strong>连接 API</strong
+                ><small>本机服务或云端模型</small><i data-i="ArrowRight"></i>
+              </button>
+              <button data-go="models">
+                <i data-i="HardDrive"></i><strong>本地推理</strong
+                ><small>导入 GGUF 模型</small><i data-i="ArrowRight"></i>
+              </button>
+            </div>
+            <button class="primary" id="empty-session">
+              <i data-i="Plus"></i>新建任务
+            </button>
+          </div>
+        </div>
+        <div id="compose" class="compose" hidden>
+          <div id="pending-approvals"></div>
+          <div id="task-status" class="path"></div>
+          <form id="chat-form">
+            <label class="visually-hidden" for="prompt">输入任务</label
+            ><textarea
+              id="prompt"
+              rows="3"
+              placeholder="描述要完成的任务…"
+            ></textarea>
+            <div class="composer-foot">
+              <button
+                type="button"
+                id="quick-model"
+                popovertarget="model-panel"
+                aria-label="切换模型与回答偏好"
+                title="切换模型与回答偏好"
+              >
+                <i data-i="ModelStack"></i><span>选择模型</span
+                ><i data-i="ChevronDown"></i>
+              </button>
+              <button
+                type="button"
+                class="icon"
+                id="attach"
+                aria-label="添加文本文件"
+                title="添加文本文件"
+              >
+                <i data-i="Paperclip"></i>
+              </button>
+              <button type="button" id="skill" title="插入技能或任务模板">
+                <i data-i="SkillCard"></i>技能
+              </button>
+              <select id="quick-policy" aria-label="工作模式"></select>
+              <button
+                type="button"
+                id="quick-tools"
+                title="设置本会话可用的 MCP"
+              >
+                <i data-i="Blocks"></i><span>MCP</span>
+              </button>
+              <span id="cache-state" class="muted path"></span>
+              <button type="button" id="stop" class="secondary" hidden>
+                停止</button
+              ><button
+                type="submit"
+                id="send"
+                class="primary"
+                title="Enter 发送，Shift + Enter 换行"
+                aria-keyshortcuts="Enter Control+Enter"
+              >
+                <i data-i="ArrowUp"></i>发送
+              </button>
+            </div>
+          </form>
+          <div id="suggestions" class="actions" hidden></div>
+        </div>
+      </section>
+      <section
+        id="models"
+        class="panel scroll"
+        aria-labelledby="models-title"
+        hidden
+      >
+        <div class="section-head">
+          <div>
+            <h1 id="models-title">模型与 API</h1>
+          </div>
+          <button class="primary" id="add-api">
+            <i data-i="Plus"></i>添加连接
+          </button>
+        </div>
+        <div id="api-list" class="stack"></div>
+        <details class="client-fold">
+          <summary>客户端账户</summary>
+          <p class="muted">通过本机命令行客户端生成文本。请先登录，调用可能消耗账户额度。每轮发送前确认。</p>
+          <div id="client-list"></div>
+        </details>
+        <div class="section-head local-head">
+          <div>
+            <h2>本地模型</h2>
+          </div>
+          <div class="actions">
+            <button id="add-model-dir" class="secondary">导入目录</button
+            ><button id="add-model" class="primary">导入 GGUF</button>
+          </div>
+        </div>
+        <div class="surface engine-config">
+          <div>
+            <h2>本地运行</h2>
+            <div id="devices" class="muted">正在检测本机 GPU…</div>
+          </div>
+          <button id="stop-model" class="secondary" disabled>停止模型</button>
+        </div>
+        <div id="model-list" class="stack"></div>
+      </section>
+      <section id="mcp" class="panel scroll" aria-labelledby="mcp-title" hidden>
+        <div class="section-head">
+          <div>
+            <h1 id="mcp-title">MCP 工具</h1>
+            <p></p>
+          </div>
+          <div class="actions">
+            <button id="registry-open" class="secondary">探索 MCP</button>
+            <button id="inspect-mcp" class="secondary">查看工具</button
+            ><button id="add-mcp" class="primary">添加服务器</button>
+          </div>
+        </div>
+        <div id="server-list" class="stack"></div>
+        <details class="kit-settings">
+          <summary>内置工具设置</summary>
+          <div class="actions browser-settings">
+            <label
+              >内置浏览器<select id="channel">
+                <option value="msedge">Microsoft Edge</option>
+                <option value="chrome">Google Chrome</option>
+              </select></label
+            >
+            <label class="tick"
+              ><input type="checkbox" id="visible" />显示浏览器窗口</label
+            ><label class="tick"
+              ><input type="checkbox" id="browserEnabled" />启用浏览器
+              MCP</label
+            >
+            <label class="tick"
+              ><input type="checkbox" id="local-kit" />工作区工具</label
+            >
+            <label
+              class="tick"
+              title="包含 Cookie 和存储状态。只在隔离测试网页中使用，勿登录个人账号。"
+            >
+              <input type="checkbox" id="browser-storage" />浏览器存储与配置
+            </label>
+            <button id="save-browser">应用设置</button>
+          </div>
+        </details>
+        <section id="capabilities" class="surface capabilities" hidden>
+          <h2>已发现的能力</h2>
+          <input
+            id="filter-tools"
+            type="search"
+            placeholder="搜索工具、资源或提示词，例如 表格、sqlite、浏览器"
+            aria-label="搜索工具"
+          />
+          <div id="capability-list"></div>
+        </section>
+      </section>
+      <section class="panel scroll" id="library" hidden>
+        <div class="section-head">
+          <div>
+            <h1>技能与指令</h1>
+            <p>点击技能插入草稿。</p>
+          </div>
+          <button id="import-skill" class="primary">
+            <i data-i="Plus"></i>导入技能
+          </button>
+        </div>
+        <div id="templates" class="stack"></div>
+        <div class="section-head local-head">
+          <div>
+            <h2>项目检查扩展</h2>
+            <p>在授权后调用本地工具。</p>
+          </div>
+          <button id="add-agent"><i data-i="Plus"></i>添加 ACP Agent</button>
+        </div>
+        <div id="extensions" class="stack"></div>
+      </section>
+    </main>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <dialog id="preview-dialog" aria-labelledby="preview-title">
+      <div class="preview-top">
+        <i data-i="PanelsTopLeft"></i><strong id="preview-title">预览</strong
+        ><span id="preview-status" aria-live="polite">离线预览</span>
+        <button type="button" id="preview-reload">重新加载</button>
+        <button type="button" id="preview-size">放大</button>
+        <button
+          type="button"
+          class="icon"
+          data-close
+          aria-label="关闭预览"
+          title="关闭预览 Esc"
+        >
+          <i data-i="X"></i>
+        </button>
+      </div>
+      <div id="preview-slot"></div>
+    </dialog>
+    <section id="model-panel" popover="auto" aria-label="模型与回答偏好">
+      <div class="picker-heading">
+        <strong>选择模型</strong><small>仅此对话</small>
+      </div>
+      <div id="model-choices"></div>
+      <div class="picker-add">
+        <button id="quick-import" type="button">
+          <i data-i="Plus"></i>导入 GGUF
+        </button>
+        <button id="quick-api" type="button">
+          <i data-i="ModelStack"></i>连接 API
+        </button>
+      </div>
+      <div class="picker-heading">
+        <strong>回答偏好</strong
+        ><button type="button" id="reply-reset">恢复默认</button>
+      </div>
+      <div
+        id="reply-style"
+        class="reply-choice"
+        role="group"
+        aria-label="回答风格"
+      ></div>
+      <div
+        id="reply-length"
+        class="reply-choice"
+        role="group"
+        aria-label="回答篇幅"
+      ></div>
+    </section>
+    <dialog id="session-dialog">
+      <form method="dialog" id="session-form">
+        <h2 id="create-title">新建任务</h2>
+        <div class="pair">
+          <label>主模型<select name="provider" id="provider"></select></label>
+          <label id="policy-label"
+            >工具权限<select name="policy" id="policy"></select
+          ></label>
+        </div>
+        <p id="mode-info"></p>
+        <div class="pick">
+          <label
+            >工作区<input
+              name="workspace"
+              id="chosen-workspace"
+              readonly
+              placeholder="默认使用本地临时工作区" /></label
+          ><button id="pick-workspace" type="button">
+            <i data-i="FolderOpen"></i>选择目录
+          </button>
+        </div>
+        <div id="tool-picks" class="actions"></div>
+        <div id="new-team"></div>
+        <label class="tick" id="carry" hidden
+          ><input
+            name="include"
+            type="checkbox"
+          />带入可分享的对话文本（排除记忆指令和私有上下文，最多 24,000
+          字符，包含到所选消息）</label
+        >
+        <div class="dialog-foot">
+          <button type="button" data-close>取消</button
+          ><button id="session-save" class="primary">进入工作区</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="memory-dialog">
+      <form id="memory-form">
+        <div class="memory-head">
+          <h2>项目记忆</h2>
+          <button type="button" class="icon" data-close aria-label="关闭">
+            <i data-i="X"></i>
+          </button>
+        </div>
+        <div id="memory-scope" class="path"></div>
+        <p>自动记录长期约定。手动编辑或置顶后保留原文。</p>
+        <textarea
+          id="memory-text"
+          maxlength="1600"
+          rows="3"
+          required
+          placeholder="例如，报表统一用人民币，金额保留两位小数"
+        ></textarea>
+        <div class="actions">
+          <label class="tick"
+            ><input type="checkbox" id="memory-pin" />优先召回</label
+          ><label class="tick"
+            ><input type="checkbox" id="memory-share" />可发至远程模型</label
+          ><button type="button" id="memory-reset" hidden>取消编辑</button
+          ><button id="memory-save" class="primary">保存记忆</button>
+        </div>
+        <input
+          type="search"
+          id="memory-search"
+          placeholder="搜索项目记忆"
+          aria-label="搜索项目记忆"
+        />
+        <div id="memory-list"></div>
+      </form>
+    </dialog>
+    <dialog id="registry">
+      <form id="registry-form">
+        <h2>探索 MCP</h2>
+        <div class="actions">
+          <input
+            id="registry-query"
+            type="search"
+            maxlength="100"
+            placeholder="搜索 GitHub、Figma、Notion…"
+            aria-label="搜索官方 MCP 目录"
+          />
+          <button type="submit" class="primary">搜索</button>
+        </div>
+        <small class="muted"
+          >从 MCP
+          官方目录查找第三方服务。只发送搜索词。保存后默认停用，请核对来源再启用。</small
+        >
+        <div class="actions" id="registry-suggestions"></div>
+        <div id="registry-results" class="stack" aria-live="polite"></div>
+        <div class="dialog-foot">
+          <button id="registry-next" type="button" hidden>加载更多</button>
+          <button type="button" data-close>关闭</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="mcp-dialog">
+      <form method="dialog" id="mcp-form">
+        <h2>配置 MCP 服务器</h2>
+        <small id="registry-note" class="muted" hidden></small>
+        <label
+          >名称<input
+            name="name"
+            pattern="[A-Za-z][A-Za-z0-9_\-]{0,31}"
+            required /></label
+        ><label
+          >传输方式<select name="transport">
+            <option value="stdio">stdio</option>
+            <option value="streamable-http">Streamable HTTP</option>
+          </select></label
+        >
+        <div id="stdio-fields" class="stack">
+          <label
+            >命令<input
+              name="command"
+              placeholder="npx 或本机可执行文件绝对路径" /></label
+          ><label
+            >参数（JSON 字符串数组）<textarea
+              name="args"
+              rows="2"
+              placeholder='["-y", "package@version"]'
+            ></textarea>
+          </label>
+        </div>
+        <div id="http-fields" class="stack" hidden>
+          <label
+            >服务器 URL<input
+              name="url"
+              type="url"
+              placeholder="https://example.com/mcp" /></label
+          ><label
+            >令牌环境变量<input
+              name="bearerEnv"
+              placeholder="可选，例如 COMPANY_MCP_TOKEN"
+          /></label>
+        </div>
+        <label
+          >工具超时（秒）<input
+            name="timeout"
+            type="number"
+            min="5"
+            max="900"
+            value="60"
+        /></label>
+        <div class="dialog-foot">
+          <button type="button" data-close class="secondary">取消</button
+          ><button type="submit" class="primary">保存配置</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="content-dialog">
+      <form method="dialog" id="content-form">
+        <h2 id="content-title"></h2>
+        <div class="stack" id="content-args"></div>
+        <textarea
+          id="content-result"
+          rows="9"
+          aria-label="返回内容"
+          readonly
+          hidden
+        ></textarea>
+        <div class="dialog-foot">
+          <button type="button" data-close class="secondary">关闭</button
+          ><button id="content-attach" type="button" class="secondary" hidden>
+            插入会话草稿</button
+          ><button id="content-fetch" type="submit" class="primary">
+            读取
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="api-dialog">
+      <form id="api-form" autocomplete="off">
+        <h2 id="api-title">添加模型连接</h2>
+        <div class="pair">
+          <label>服务预设<select id="preset"></select></label
+          ><label
+            >显示名称<input
+              name="label"
+              placeholder="默认使用模型 ID"
+              maxlength="72"
+          /></label>
+        </div>
+        <label
+          >协议<select name="protocol" id="protocol">
+            <option value="chat">OpenAI Chat Completions 兼容</option>
+            <option value="responses">OpenAI Responses</option>
+            <option value="anthropic">Anthropic Messages</option>
+            <option value="gemini">Google Gemini</option>
+          </select></label
+        >
+        <label
+          >API 根地址<input
+            name="base"
+            id="base"
+            type="url"
+            placeholder="http://127.0.0.1:1234/v1"
+            required
+        /></label>
+        <p class="muted path" id="request-path"></p>
+        <div class="pair">
+          <label
+            >授权方式<select name="auth" id="auth">
+              <option value="none">免密钥</option>
+              <option value="key">Windows 加密保存</option>
+              <option value="env">读取环境变量</option>
+            </select></label
+          >
+          <label id="key-wrap"
+            >API Key<input
+              type="password"
+              name="secret"
+              id="secret"
+              autocomplete="new-password"
+          /></label>
+          <label id="env-wrap"
+            >环境变量名<input name="env" placeholder="OPENAI_API_KEY"
+          /></label>
+        </div>
+        <div class="pick">
+          <label
+            >模型 ID<input
+              name="model"
+              id="api-model"
+              list="model-options"
+              required
+              placeholder="手动填写或读取列表" /></label
+          ><button type="button" id="discover">读取模型</button>
+        </div>
+        <datalist id="model-options"></datalist>
+        <div id="test-result" role="status"></div>
+        <div class="dialog-foot">
+          <button type="button" id="try-api">试推理</button
+          ><button type="button" data-close>取消</button
+          ><button type="submit" id="save-api" class="primary">
+            保存并设为默认
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="settings-dialog">
+      <form id="settings-form">
+        <h2>会话设置</h2>
+        <label>名称<input name="title" required maxlength="100" /></label>
+        <label
+          >会话指令 · 每轮一并发送<textarea
+            rows="4"
+            name="note"
+            maxlength="8000"
+            placeholder="记录交付格式、项目约定和工作偏好"
+          ></textarea>
+        </label>
+        <div id="edit-team"></div>
+        <div>
+          <h3>允许使用的 MCP</h3>
+          <div id="edit-tools" class="actions"></div>
+        </div>
+        <div class="actions">
+          <label class="tick"><input type="checkbox" name="pinned" />置顶</label
+          ><label class="tick"
+            ><input type="checkbox" name="archived" />归档</label
+          >
+        </div>
+        <div class="dialog-foot">
+          <button type="button" data-close>取消</button
+          ><button class="primary">保存设置</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="acp-dialog">
+      <form id="acp-form">
+        <h2>添加 ACP Agent</h2>
+        <p>
+          仅添加可信的本机程序。它可独立使用网络和文件。请先确认它支持 ACP stdio
+          和自定义模型地址。
+        </p>
+        <label>显示名称<input name="label" maxlength="60" required /></label>
+        <div class="pick">
+          <label
+            >本机程序<input
+              name="file"
+              id="acp-file"
+              readonly
+              placeholder="选择 .exe"
+              required /></label
+          ><button type="button" id="pick-agent">选择文件</button>
+        </div>
+        <label
+          >启动参数（JSON 字符串数组）<textarea name="args" rows="3">
+["acp"]</textarea
+          >
+        </label>
+        <p>
+          自动提供 OPENAI_BASE_URL、OPENAI_MODEL 与本机占位密钥。参数内可用
+          {base_url} 和 {model}。不要填写密钥，参数会保存在本地。
+        </p>
+        <div class="dialog-foot">
+          <button type="button" data-close>取消</button
+          ><button class="primary">保存 Agent</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="palette">
+      <div class="searchbox">
+        <i data-i="Search"></i
+        ><input
+          id="command-query"
+          type="search"
+          placeholder="查找操作或会话…"
+          aria-label="查找操作或会话"
+        />
+      </div>
+      <div id="command-list"></div>
+    </dialog>
+    <dialog id="inspect-dialog">
+      <form id="tool-test">
+        <h2 id="tool-name"></h2>
+        <p id="tool-description"></p>
+        <details>
+          <summary>参数定义</summary>
+          <pre id="tool-schema"></pre>
+        </details>
+        <label
+          >JSON 参数<textarea id="tool-args" rows="4" required></textarea>
+        </label>
+        <p>将以独立连接真实执行一次。请先检查参数和可能的外部操作。</p>
+        <textarea id="tool-output" rows="6" readonly hidden></textarea>
+        <div class="dialog-foot">
+          <button type="button" data-close>关闭</button
+          ><button type="button" id="tool-attach" hidden>插入草稿</button
+          ><button class="primary">确认调用</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm-dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-body"></p>
+      <div class="dialog-foot">
+        <button data-close>取消</button
+        ><button class="danger" id="confirm-action">确认</button>
+      </div>
+    </dialog>
+
+    <script src="renderer.mjs" type="module"></script>
+  </body>
+</html>
