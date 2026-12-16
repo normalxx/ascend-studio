@@ -1,5 +1,6 @@
+import { platform } from '../platform/index.mjs'
 import { basename, join } from 'node:path'
-import { describeCatalog, resolveDownload } from '../models/catalog.mjs'
+import { describeCatalog, downloadable, resolveDownload } from '../models/catalog.mjs'
 import { downloadModel } from '../models/download.mjs'
 import { modelGroup } from '../models/gguf.mjs'
 
@@ -11,6 +12,8 @@ export class ModelDownloads {
   async list(devices) {
     const dir = this.directory()
     const catalog = await describeCatalog(dir, devices, this.cacheRoot, this.packed())
+    const result = {...catalog, folder: basename(dir) || dir, transfer: this.status}
+    if (catalog.downloadOnly) return result
     for (const model of catalog.models) {
       const {parts} = resolveDownload(model.id,'huggingface')
       const key = modelGroup(join(dir, model.id, parts[0].name)).key
@@ -20,7 +23,7 @@ export class ModelDownloads {
       model.registered = Boolean(registered)
       model.registeredId = registered?.id
     }
-    return {...catalog, folder: basename(dir) || dir, transfer: this.status}
+    return result
   }
 
   update(status) {
@@ -31,6 +34,7 @@ export class ModelDownloads {
   start({id, source}) {
     if (this.controller) throw Error('A download is already running.')
     const model = resolveDownload(id, source)
+    if (!downloadable(model)) throw Error('此规格需要配套的 Windows CUDA 运行时。')
     const directory = this.directory()
     const base = {id, source}
     this.controller = new AbortController()
@@ -45,7 +49,7 @@ export class ModelDownloads {
     }
     this.pending = downloadModel(model, directory, {signal, progress}).then(async paths => {
       signal.throwIfAborted()
-      await this.register(paths, model.draft)
+      if (platform.managedInference) await this.register(paths, model.draft)
       return 'done'
     }).catch(error => {
       if (signal.aborted) return 'paused'

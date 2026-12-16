@@ -3,6 +3,8 @@ import {english, tr} from './locale.mjs'
 const capacity = n => (n / 2**30).toFixed(1) + ' GiB'
 const size = n => (n / 1e9).toFixed(2) + ' GB'
 const fit = {
+  external:'供兼容的本机服务使用',
+  externalLarge:'文件大小超过或等于统一内存容量，请先确认模型服务的内存要求。',
   missingPack:'加载需要配套的 DFlash2 运行时。',
   device:'此版本需要支持的 Blackwell 显卡。',
   recommended:'推荐', runtime:'未检测到本地推理后端，下载后需另行安装。',
@@ -21,6 +23,12 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
   const toggle = $('catalog-toggle'), panel = $('catalog'), all = $('catalog-all')
   const source = $('catalog-source'), folder = $('catalog-folder'), rows = $('catalog-rows')
   let data, task, ticket = 0, generation = 0
+  if (root.macOS) {
+    $('catalog-open').hidden = false
+    $('catalog-open').onclick = () => invoke('openModelFolder', {}, $('catalog-open'))
+    $('catalog-note').textContent = tr('下载后，请用支持 Qwen4 的服务加载 GGUF，再通过「添加连接」接入。')
+    $('catalog-cache').hidden = true
+  }
   source.value = localStorage.getItem('model-source') || (english ? 'huggingface' : 'mirror')
   source.onchange = () => localStorage.setItem('model-source',source.value)
   toggle.onclick = () => {
@@ -45,7 +53,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
       const {hw} = result
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
-        memory('可用内存',hw.available,hw.ram),
+        result.downloadOnly ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),
         hw.gpu && memory('可用显存',hw.gpu.free,hw.gpu.total),
         tr('可用磁盘') + ' ' + capacity(hw.disk),
       ].filter(Boolean).join(' · ')
@@ -104,7 +112,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
           body.append(el('small','',tr(status[current.phase])))
       }
       const label = current?.active ? '暂停下载' : m.registered ? '已导入'
-        : m.complete ? '校验并导入' : m.saved ? '继续下载' : '下载到本地'
+        : m.complete ? (data.downloadOnly ? '重新校验' : '校验并导入') : m.saved ? '继续下载' : '下载到本地'
       const action = button(tr(label), async () => {
         if (current?.active) await invoke('pauseDownload',{},action)
         else await invoke('downloadModel',{id:m.id,source:source.value},action)
@@ -132,7 +140,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
       else updateProgress()
       return
     }
-    toast(tr(status[task.phase]), !['paused','done'].includes(task.phase))
+    toast(tr(root.macOS && task.phase === 'done' ? '文件已保存并通过校验。' : status[task.phase]), !['paused','done'].includes(task.phase))
     if (!panel.hidden) refresh()
   })
 }

@@ -5,7 +5,7 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {apiRelay, normalize, fitLocalProfile} from '../../src/models/connections.mjs'
-import {clients, cloudText} from '../../src/agents/clients/cloud-worker.mjs'
+import {clients, clientProgram, cloudText} from '../../src/agents/clients/cloud-worker.mjs'
 
 let mode = 'json'
 const upstream = createServer(async (req,res) => {
@@ -65,6 +65,16 @@ try {
 const directory=await mkdtemp(join(tmpdir(),'studio-transport-'))
 const runtime=resolve('runtime')
 try {
+  if (process.platform === 'darwin') {
+    const shim = join(directory, 'codex')
+    await writeFile(shim, '#!/bin/sh\nexit 1\n', {mode:0o755})
+    for (const override of [shim, './codex', join(directory, 'missing')]) {
+      process.env.ASCEND_CODEX_PATH = override
+      assert.equal(clientProgram(runtime, 'account-cloud'), null)
+    }
+    process.env.ASCEND_CODEX_PATH = process.execPath
+    assert.deepEqual(clientProgram(runtime, 'account-cloud'), [process.execPath])
+  }
   const file=join(directory,'client.mjs')
   await writeFile(file, `import assert from 'node:assert/strict'
 let input=''

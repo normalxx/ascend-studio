@@ -24,7 +24,7 @@ export function runtimeEnv(runtime) {
   )
   const key =
     Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH'
-  env[key] = [join(runtime, 'node'), join(runtime, 'tools'), env[key]]
+  env[key] = [dirname(platform.nodePath(runtime)), join(runtime, 'tools'), env[key]]
     .filter(Boolean)
     .join(delimiter)
   const bypass =

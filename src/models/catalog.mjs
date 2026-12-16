@@ -49,6 +49,11 @@ export const catalog = [
   },
 ]
 
+// Without a managed backend only offer standalone GGUF weights for external servers.
+export function downloadable(model, managed = platform.managedInference) {
+  return managed || (!model.draft && !model.packed)
+}
+
 export function resolveDownload(id, source) {
   const model = catalog.find(m => m.id === id)
   if (!model || !Object.hasOwn(sources, source)) throw Error('Unknown model or source')
@@ -79,6 +84,18 @@ export function suitability(model, hw) {
 
 export async function describeCatalog(directory, devices, cacheRoot = directory, packed = false) {
   await mkdir(directory, {recursive: true})
+  if (!platform.managedInference) {
+    const disk = await statfs(directory)
+    const hw = {ram: totalmem(), disk: disk.bavail * disk.bsize}
+    const models = await Promise.all(catalog.filter(m => downloadable(m)).map(async model => {
+      const {id, name, quant, parts} = model
+      const status = await inventory(join(directory, id), parts)
+      return {id, name, quant, count: parts.length, ...status,
+        fit: status.size >= hw.ram ? 'externalLarge' : 'external',
+        enough: status.required <= hw.disk, room: true}
+    }))
+    return {hw, models, downloadOnly: true}
+  }
   const ready = name => devices.some(d => d.backend === name && d.names.length)
   const [disk, cache, target, root, gpu] = await Promise.all([
     statfs(directory), statfs(cacheRoot), stat(directory), stat(cacheRoot),

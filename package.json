@@ -17,6 +17,8 @@
     "test:integration": "node scripts/test.mjs integration",
     "test:dflash2": "node tests/hardware/dflash2.mjs",
     "test:qwen4": "node tests/hardware/qwen4.mjs",
-    "test:e2e": "node scripts/test.mjs e2e"
+    "test:e2e": "node scripts/test.mjs e2e",
+    "build:mac": "bash scripts/build-macos.sh",
+    "test:mac": "node scripts/test-macos.mjs"
   }
 }

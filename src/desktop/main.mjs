@@ -52,7 +52,7 @@ const runtime =
   join(app.isPackaged ? process.resourcesPath : projectRoot, 'runtime')
 const encoder = createEncoder(runtime)
 const home = app.isPackaged ? dirname(process.execPath) : projectRoot
-const preferred = join(home, 'Ascend-data')
+const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
 const settingsFile = join(statePath, 'studio.json')
 const initial = {
@@ -96,7 +96,7 @@ function broadcast(event) {
 }
 const downloads = new ModelDownloads({
   cacheRoot:statePath,
-  packed: () => existsSync(platform.qwen4Host(runtime)),
+  packed: () => platform.managedInference && existsSync(platform.qwen4Host(runtime)),
   directory: () => data.downloadDirectory || join(statePath, 'models'),
   models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
   register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
@@ -106,6 +106,7 @@ function snapshot() {
   const {downloadDirectory, qwen4Draft, ...visible} = data
   return {
     ...visible,
+    models: platform.managedInference ? data.models : [],
     draftName: qwen4Draft ? basename(qwen4Draft) : null,
     draftEnabled: Boolean(qwen4Draft && data.enableDraft),
     memories: data.memories.map(({ embedding, fingerprint, ...item }) => ({
@@ -221,7 +222,7 @@ function npxServer(item, args) {
   return {
     ...item,
     command: platform.nodePath(runtime),
-    args: [join(runtime, 'node/node_modules/npm/bin/npx-cli.js'), ...args],
+    args: [join(platform.npmRoot(runtime), 'bin/npx-cli.js'), ...args],
     env: {
       npm_config_cache: join(statePath, 'npm-cache'),
       npm_config_update_notifier: 'false',
@@ -302,6 +303,7 @@ function teamConfig(raw, provider) {
   const roster = [...new Set(raw.roster ?? ['helper'])].filter(
     (id) =>
       id !== provider &&
+      (platform.managedInference || !['local','helper'].includes(id)) &&
       (['local', 'helper', 'account-cloud'].includes(id) || connectionFor(id)),
   )
   const width = Number(raw.width ?? 3)
@@ -523,7 +525,7 @@ const titleOverlay = (dark) => ({
   height: 52,
 })
 async function draftAvailable() {
-  if (!existsSync(platform.mtpConverter(runtime))) return false
+  if (!platform.managedInference || !existsSync(platform.mtpConverter(runtime))) return false
   const gpu = await platform.cudaMemory()
   return Boolean(gpu && gpu.capability >= 10 && gpu.capability < 13)
 }
@@ -961,7 +963,7 @@ const actions = {
   state: () => snapshot(),
   async devices() {
     const devices = await engine.devices()
-    if (!devices.some(d=>d.backend==='cuda' && d.names.length) &&
+    if (platform.managedInference && !devices.some(d=>d.backend==='cuda' && d.names.length) &&
         existsSync(platform.qwen4Host(runtime))) {
       const gpu = await platform.cudaMemory()
       if (gpu?.capability >= 12 && gpu.capability < 13)
@@ -970,6 +972,11 @@ const actions = {
     return devices
   },
   modelCatalog: async () => downloads.list(await engine.devices()),
+  async openModelFolder() {
+    const dir = downloads.directory()
+    await mkdir(dir, {recursive:true})
+    if (await shell.openPath(dir)) throw Error('无法打开下载目录。')
+  },
   async chooseModelFolder() {
     if (downloads.controller) return false
     const result = await dialog.showOpenDialog(win, {properties:['openDirectory','createDirectory']})
@@ -1064,6 +1071,7 @@ const actions = {
     helper = false,
     keepDefault = false,
   }) {
+    if (!platform.managedInference) throw Error('请通过 API 连接本机模型服务。')
     await draftChange
     if (activeRun || operation || quit) throw new Error('请等当前操作完成。')
     const model = modelFor(id)
@@ -1478,7 +1486,7 @@ async function startDesktop() {
   data.servers = data.servers.map((row) =>
     row.transport === 'stdio' &&
     row.env?.npm_config_cache &&
-    /[\\/]node[\\/]node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/i.test(
+    /[\\/]node[\\/](?:lib[\\/])?node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/i.test(
       row.args?.[0],
     )
       ? npxServer(row, row.args.slice(1))
@@ -1523,6 +1531,11 @@ async function startDesktop() {
       !Object.hasOwn(actions, method)
     )
       throw new Error('操作不可用。')
+    if (!platform.managedInference && [
+      'importModel', 'importDirectory', 'importDraft', 'toggleDraft',
+    ].includes(method)) throw Error('请通过 API 连接本机模型服务。')
+    if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin'].includes(method))
+      throw Error('此功能仅适用于 Windows。')
     return actions[method](payload ?? {})
   })
   win = new BrowserWindow({
@@ -1570,7 +1583,7 @@ async function startDesktop() {
   })
 }
 
-mkdirSync(join(statePath, 'desktop'), { recursive: true })
+mkdirSync(join(statePath, 'desktop'), { recursive: true, mode: 0o700 })
 app.setPath('userData', join(statePath, 'desktop'))
 if (!app.requestSingleInstanceLock()) app.quit()
 else {

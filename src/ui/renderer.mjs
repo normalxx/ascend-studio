@@ -58,6 +58,28 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
+const macLocalHelp = tr('Mac 版通过 API 使用本地模型。可下载 GGUF 供兼容的模型服务加载。')
+const macApiHint = tr('通过 API 连接本机服务或云端模型。')
+if (root.macOS) {
+  for (const [id, key] of [['create-session', 'N'], ['command', 'K'], ['dock-toggle', 'J']]) {
+    const button = $(id)
+    button.title = button.title.replace(/Ctrl\s*\+?\s*/, '⌘')
+    button.setAttribute('aria-keyshortcuts', `Meta+${key} Control+${key}`)
+  }
+  $('create-session').querySelector('kbd').textContent = '⌘N'
+  for (const id of ['add-model', 'add-model-dir', 'quick-import']) {
+    $(id).hidden = true
+    $(id).disabled = true
+    $(id).title = macLocalHelp
+  }
+  document.querySelector('.engine-config').hidden = true
+  // The upstream ACP picker and Codex OAuth launcher require Windows binaries.
+  $('add-agent').disabled = true
+  $('add-agent').title = tr('当前版本仅支持 Windows 版 ACP 扩展。')
+  const local = document.querySelector('.welcome-actions [data-go="models"]')
+  local.querySelector('strong').textContent = tr('模型与 API')
+  local.querySelector('small').textContent = tr('下载模型')
+}
 const names = {
   workspace: tr('工作台'),
   models: tr('模型与 API'),
@@ -533,6 +555,7 @@ function teamForm(container, provider, s, edit = false) {
     count.textContent = n ? tr('主模型 + ') + n + tr(' 个协作模型') : tr('主模型独立分工')
   }
   for (const [id, name] of rows) {
+    if (root.macOS && (id === 'local' || id === 'helper')) continue
     const row = el('div', 'team-row')
     const pick = el('label', 'tick')
     if (id === provider) pick.append(icon('Cpu'))
@@ -1201,7 +1224,7 @@ function drawPicker() {
   for (const c of state.clients.filter(c=>c.installed))
     add(c.label,tr('客户端'),'Cloud',c.id)
   if (!list.children.length)
-    list.append(el('p', 'muted', tr('导入本地模型，或连接已有的模型服务。')))
+    list.append(el('p', 'muted', root.macOS ? macApiHint : tr('导入本地模型，或连接已有的模型服务。')))
   renderReply(s)
   positionPicker()
 }
@@ -1212,7 +1235,7 @@ picker.addEventListener('toggle', () => {
   if (picker.matches(':popover-open'))
     (
       picker.querySelector('.model-choice[aria-pressed=true]') ??
-      picker.querySelector('.model-choice,#quick-import')
+      picker.querySelector('.model-choice,#quick-import:enabled,#quick-api')
     )?.focus()
 })
 window.addEventListener('resize', () => {
@@ -1283,7 +1306,9 @@ async function newSession(fork, until) {
   selectedFolder = fork.workspace
   $('chosen-workspace').value = folderLabel(selectedFolder)
   const connections = {
-    local: fork.provider === 'local' ? modelName(fork) : labelFor('local'),
+    ...(root.macOS
+      ? Object.fromEntries(state.clients.filter(c=>c.installed).map(c=>[c.id,c.label]))
+      : {local: fork.provider === 'local' ? modelName(fork) : labelFor('local')}),
   }
   for (const c of state.connections)
     connections[c.id] =
@@ -1292,7 +1317,7 @@ async function newSession(fork, until) {
   opts($('provider'), connections)
   $('provider').value = connections[fork?.provider]
     ? fork.provider
-    : state.preferred
+    : connections[state.preferred] ? state.preferred : Object.keys(connections)[0] ?? ''
   opts($('policy'), policies)
   $('policy').value = fork?.policy ?? 'auto'
   chooseTools('tool-picks', fork?.tools)
@@ -1323,7 +1348,7 @@ function renderExtras(s) {
   $('welcome-text').textContent =
     state.engine || state.connections.length
       ? tr('新建任务后即可输入内容、切换模型或选择工作区。')
-      : tr('用本地模型或已有 API 开始。')
+      : root.macOS ? macApiHint : tr('用本地模型或已有 API 开始。')
   if (!s) return
 
   $('quick-model').querySelector('span').textContent = state.loading
@@ -1485,7 +1510,7 @@ function apiEdit(row, sessionId) {
     if (row?.[k] != null) apiForm.elements[k].value = row[k]
   $('secret').placeholder = row?.hasKey
     ? tr('已保存，留空沿用')
-    : tr('仅供当前 Windows 账户使用')
+    : tr('仅供当前系统账户使用')
   apiFields()
   $('api-dialog').showModal()
 }
@@ -2091,6 +2116,10 @@ function item(title, info, path, actions) {
 $('draft-file').onclick = () => invoke('importDraft',{},$('draft-file'))
 $('draft-toggle').onclick = () => invoke('toggleDraft',{enabled:!state.draftEnabled},$('draft-toggle'))
 function renderModels() {
+  if (root.macOS) {
+    $('model-list').replaceChildren(el('div', 'surface section-empty', macLocalHelp))
+    return
+  }
   const paired = state.draftName
   $('draft-control').hidden = !paired && !state.models.some(m=>m.family==='qwen4')
   $('draft-toggle').hidden = !paired
@@ -2318,7 +2347,7 @@ function renderMcp() {
           '',
           [
             button(tr('编辑'), () => mcpEdit(row)),
-            ...(row.transport === 'streamable-http' &&
+            ...(!root.macOS && row.transport === 'streamable-http' &&
             row.enabled &&
             !row.bearerEnv
               ? [
@@ -2823,7 +2852,7 @@ function palette() {
 $('command').onclick = palette
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || document.querySelector('dialog[open]')) return
-  if (!e.ctrlKey) return
+  if (!e.ctrlKey && !(root.macOS && e.metaKey && !e.altKey && !e.shiftKey)) return
   const fn = {
     k: palette,
     n: () => newSession(),

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
+const macOS=process.platform==='darwin'
 const state=await mkdtemp(join(tmpdir(),'ascend-panel-'))
 const rev=process.env.ASCEND_TEST_CAPTURES||state
 await mkdir(rev,{recursive:true})
@@ -55,11 +56,24 @@ for (const language of ['zh','en']) {
  await $('#catalog-toggle').click()
  await $('#catalog-rows button').first().waitFor()
  assert.match(await $('#catalog').innerText(),/UD-Q4_K_M/)
- assert.match(await $('#catalog').innerText(),/MTP/)
- assert.match(await $('#catalog').innerText(),/NVFP4 · DFlash2/)
- assert.equal(await $('#catalog-rows > div').count(),3)
+ if (macOS) {
+   assert.match(await $('#catalog-hardware').innerText(),language==='zh'?/统一内存/:/Unified memory/)
+   assert.ok(await $('#catalog-open').isVisible())
+   assert.ok(await $('#add-model').isHidden())
+   assert.ok(await $('.engine-config').isHidden())
+   for (const name of ['importDraft','importModel','startModel','chooseAgent','mcpLogin'])
+     await assert.rejects(invoke(name,{}))
+   for (const suffix of ['nvfp4','mtp-q8_0'])
+     await assert.rejects(invoke('downloadModel',{id:'qwen4-35b-a3b-'+suffix,source:'mirror'}))
+ } else {
+   assert.match(await $('#catalog').innerText(),/MTP/)
+   assert.match(await $('#catalog').innerText(),/NVFP4 · DFlash2/)
+ }
+ assert.equal(await $('#catalog-rows > div').count(),macOS ? 1 : 3)
  await $('#catalog-all').check()
- assert.equal(await $('#catalog-rows > div').count(),4)
+ assert.equal(await $('#catalog-rows > div').count(),macOS ? 2 : 4)
+ assert.match(await $('#catalog').innerText(),/Q8_0/)
+ if (macOS) assert.doesNotMatch(await $('#catalog').innerText(),/MTP|DFlash2|CUDA|NVFP4/)
  await assert.rejects(invoke('downloadModel',{id:'invalid',source:'mirror'}))
  assert.equal(await $('#catalog-title').textContent(),language==='zh'?'模型空间':'Model catalog')
  if (process.env.ASCEND_TEST_CAPTURES)
@@ -111,6 +125,12 @@ await shot('mention')
 await $('#prompt').press('Escape')
 await $('#prompt').fill('')
 console.log('PASS session menu, @ path completion, no automatic send')
+if (macOS) {
+  await w.keyboard.press('Meta+j')
+  await $('#work-dock').waitFor()
+  await w.keyboard.press('Meta+j')
+  await $('#work-dock').waitFor({state:'hidden'})
+}
 await w.keyboard.press('Control+j')
 await $('#work-dock').waitFor()
 await tab('files')

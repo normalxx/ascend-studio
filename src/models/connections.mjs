@@ -98,7 +98,7 @@ export function credential(row, storage) {
         ? process.env[row.env]
         : storage.decryptString(Buffer.from(row.cipher, 'base64'))
   } catch {
-    throw Error('无法解密，请使用原 Windows 账户或重新输入密钥。')
+    throw Error('无法解密，请使用原系统账户或重新输入密钥。')
   }
   if (!token || /[\r\n]/.test(token))
     throw Error('未找到有效密钥，请核对环境变量或重新保存。')

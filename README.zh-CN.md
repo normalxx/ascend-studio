@@ -2,16 +2,16 @@
 
 [English](README.md) · [讨论区](https://github.com/normalxx/ascend-studio/discussions) · [参与维护](CONTRIBUTING.md)
 
-Ascend Studio 是一款 Windows 桌面编程助手。选一个项目文件夹，在对话里描述修改需求，就可以查看计划、审核改动、运行测试和预览网页。推理既可以走本机模型服务，也可以接云端 API，或通过已安装的命令行客户端生成文本。
+Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话里描述修改需求，就可以查看计划、审核改动、运行测试和预览网页。推理既可以走本机模型服务，也可以接云端 API，或通过已安装的命令行客户端生成文本。
 
 ![中文版工作台中的 Markdown 库存报表](docs/zh/workspace.png)
 
 ## 从源码运行
 
-准备 Windows x64、带 npm 的 Node.js 24、可用 `python` 命令启动的 Python 3.12。浏览器测试需要 Microsoft Edge。在有写入权限的目录执行以下命令。
+准备带 npm 的 Node.js 24 和 Python 3.12。Windows x64 默认使用命令 `python` 和 Microsoft Edge。Apple 芯片 Mac 使用原生 arm64 Node.js、`python3.12` 和 Google Chrome。在有写入权限的目录执行以下命令。
 
 ```powershell
-git clone https://github.com/normalxx/ascend-studio.git
+git clone --branch fly https://github.com/normalxx/ascend-studio.git
 cd ascend-studio
 npm ci --ignore-scripts
 npm run setup
@@ -20,6 +20,8 @@ npm start
 ```
 
 安装脚本会创建 Python 环境，按锁定版本安装模型接口、浏览器、工作区工具及语义检索依赖。首次启动会下载 Electron。如果 Python 没有加入系统路径，请先用环境变量 `ASCEND_PYTHON` 指定解释器完整路径。
+
+**Apple 芯片 Mac** 支持本机和远程 API、客户端账户、项目工具与模型下载。运行 `npm run build:mac` 可以在 `dist/macos` 下创建本地临时签名的应用，打包需要可迁移的 Python 3.12。详见 [Mac 构建、验证和功能范围](src/platform/macos/README.md)。
 
 **建议从 API 开始。** 点击「新建任务」，在输入框下方的模型菜单中选择「连接 API」。如果本机运行了兼容 OpenAI 的服务，可以填写类似 `http://127.0.0.1:8080/v1` 的地址。端口和模型 ID 以实际服务为准。选择 Chat Completions 即可试用。远程服务须使用 HTTPS。也支持 Responses、Anthropic Messages 和 Gemini。
 
@@ -41,7 +43,7 @@ npm start
 
 ## 查看任务和成果
 
-点击标题旁的「任务面板」或按 **Ctrl+J**。点击文件卡预览内容，点「变更」核对差异，确认后可撤销最近一次符合条件的修改。
+点击标题旁的「任务面板」或按 **Ctrl+J**（Mac 也可按 **⌘J**）。点击文件卡预览内容，点「变更」核对差异，确认后可撤销最近一次符合条件的修改。
 
 - **成果**按文件合并多轮修改。Markdown、CSV、TSV 可切换排版和原文。HTML 使用隔离预览。
 - **文件**按名称筛选，回车搜索工作区正文。选中片段可以引用到草稿。在对话输入框键入 **@** 也能选择文件，请在发送前核对引用内容。
@@ -55,12 +57,14 @@ npm start
 ## 项目目录
 
 `src/core`、`src/agents`、`src/models` 和 `src/tools` 存放共享逻辑。`src/desktop` 管理桌面进程，
-通过受限接口连接 `src/ui`。目前支持 Windows x64，macOS 已预留目录。
+通过受限接口连接 `src/ui`。支持 Windows x64 和 Apple 芯片 Mac。
 详见[目录说明和测试命令](docs/architecture.md)。
 
 ## 下载 Qwen4
 
-打开 **模型与 API → 下载模型**。模型空间根据内存、显存、磁盘和本地运行时估算适配情况。
+打开 **模型与 API → 下载模型**。Mac 版可下载两种 GGUF 主模型，显示统一内存和磁盘容量。校验完成后点「打开下载目录」，使用支持对应模型的本机服务加载分片，再通过「添加连接」接入。支持在同一目录续传。
+
+Windows 版模型空间根据内存、显存、磁盘和本地运行时估算适配情况。
 可更改目录和下载源，勾选「显示所有规格」查看其他版本。分片 GGUF 全部通过 SHA-256
 校验后合并显示为一个模型。暂停或重启 Studio 后可在同一目录继续下载。
 

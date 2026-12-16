@@ -2,11 +2,15 @@ import { isAbsolute, join } from 'node:path'
 import { existsSync } from 'node:fs'
 export { devices, serverPath, backends, cudaMemory } from './gpu.mjs'
 
+export const managedInference = true
+export const windowsIntegrations = true
+export const dataDirectory = home => join(home, 'Ascend-data')
 export const defaultBrowser = 'msedge'
 export const nodeName = 'node.exe'
 export const pythonName = 'python'
 export const pythonBin = 'Scripts/python.exe'
 export const nodePath = runtime => join(runtime, 'node', nodeName)
+export const npmRoot = runtime => join(runtime, 'node/node_modules/npm')
 export const pythonPath = runtime => join(runtime, 'python', pythonBin)
 export const executable = name => name + '.exe'
 export const agentFilters = [{ name: 'Agent', extensions: ['exe'] }]

@@ -270,11 +270,12 @@
               </select>
             </label>
             <button type="button" id="catalog-folder" class="secondary">更改目录</button>
+            <button type="button" id="catalog-open" class="secondary" hidden>打开下载目录</button>
             <label><input type="checkbox" id="catalog-all" />显示所有规格</label>
           </div>
           <div id="catalog-rows"></div>
           <p id="catalog-note" class="muted">DFlash2 默认使用 66,661 上下文，GGUF 默认使用 8K。</p>
-          <p class="muted">仅 GGUF 首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
+          <p id="catalog-cache" class="muted">仅 GGUF 首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
         </section>
         <div class="surface engine-config">
           <div>
@@ -655,7 +656,7 @@
           <label
             >授权方式<select name="auth" id="auth">
               <option value="none">免密钥</option>
-              <option value="key">Windows 加密保存</option>
+              <option value="key">系统加密保存</option>
               <option value="env">读取环境变量</option>
             </select></label
           >

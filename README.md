@@ -2,16 +2,16 @@
 
 [简体中文](README.zh-CN.md) · [Discussions](https://github.com/normalxx/ascend-studio/discussions) · [Contribute](CONTRIBUTING.md)
 
-Ascend Studio is a Windows coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
+Ascend Studio is a desktop coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
 
 ![English workspace with a Markdown inventory report](docs/en/workspace.png)
 
 ## Run from source
 
-Use Windows x64, Node.js 24 with npm, Python 3.12 with the `python` command, and Microsoft Edge for browser tests. Run these commands in a writable folder.
+Use Node.js 24 with npm and Python 3.12. Windows x64 uses `python` and Microsoft Edge. Apple Silicon Macs use native arm64 Node.js, `python3.12` and Google Chrome. Run these commands in a writable folder.
 
 ```powershell
-git clone https://github.com/normalxx/ascend-studio.git
+git clone --branch fly https://github.com/normalxx/ascend-studio.git
 cd ascend-studio
 npm ci --ignore-scripts
 npm run setup
@@ -20,6 +20,8 @@ npm start
 ```
 
 Setup creates a Python environment and installs the locked dependencies for the model clients, browser, workspace tools and optional semantic retrieval. The first launch downloads Electron. If your Python executable is elsewhere, set `ASCEND_PYTHON` to its full path before setup.
+
+**Apple Silicon Macs** support APIs, installed CLI clients, project tools and GGUF downloads. Run `npm run build:mac` with a relocatable Python 3.12 distribution to create an ad hoc signed app under `dist/macos`. See [Mac setup, tests and limitations](src/platform/macos/README.md).
 
 **Start with an API.** Click **New task**, select the model under the prompt, then choose **Connect API**. For an OpenAI-compatible local server, use its actual port, for example `http://127.0.0.1:8080/v1`. Choose Chat Completions and enter the model ID reported by your server. Use HTTPS for a remote provider. Studio also supports Responses, Anthropic Messages and Gemini.
 
@@ -41,7 +43,7 @@ These adapters run a text task in a temporary directory. The client applies its 
 
 ## Review a task
 
-Click **Task panel** beside the chat title or press **Ctrl+J**. A file card opens a preview. **Changes** shows the edits and lets you undo the most recent eligible change after confirmation.
+Click **Task panel** beside the chat title or press **Ctrl+J** (**⌘J** on Mac). A file card opens a preview. **Changes** shows the edits and lets you undo the most recent eligible change after confirmation.
 
 - **Results** groups edits to the same file. Read Markdown, CSV and TSV as formatted content or source. HTML opens in an isolated preview.
 - **Files** filters names as you type. Press Enter to search text in the workspace. Add selected lines to your draft, or type **@** in the composer to choose a file. Check its contents before sending.
@@ -55,12 +57,14 @@ Open **… → Chat settings** for collaborators, tool permissions and instructi
 ## Project layout
 
 Shared logic lives in `src/core`, `src/agents`, `src/models` and `src/tools`. The Electron process
-in `src/desktop` exposes a small API to `src/ui`. Windows x64 is the active platform.
+in `src/desktop` exposes a small API to `src/ui`. The app supports Windows x64 and Apple Silicon Macs.
 See the [directory guide and test commands](docs/architecture.md).
 
 ## Download Qwen4
 
-Open **Models & API → Download models**. The catalog estimates fit using available memory,
+Open **Models & API → Download models**. On Mac, the catalog shows unified memory, disk space and two GGUF main models. Resume in the same folder. After verification, select **Open download folder**, load the files in a compatible server and choose **Add connection**.
+
+On Windows the catalog estimates fit using available memory,
 GPU, storage and local runtime detection. Choose a destination and source. Use **All variants**
 to see larger downloads. A split GGUF appears once after all parts pass SHA-256 checks.
 Pause and resume in the same folder, including after restarting Studio.
