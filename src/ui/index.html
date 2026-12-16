@@ -251,16 +251,47 @@
             <h2>本地模型</h2>
           </div>
           <div class="actions">
+            <button id="catalog-toggle" aria-expanded="false" aria-controls="catalog" class="secondary"><i data-i="Download"></i>下载模型</button>
             <button id="add-model-dir" class="secondary">导入目录</button
             ><button id="add-model" class="primary">导入 GGUF</button>
           </div>
         </div>
+        <section id="catalog" class="surface" aria-labelledby="catalog-title" hidden>
+          <div class="catalog-line">
+            <h2 id="catalog-title">模型空间</h2>
+            <button type="button" id="catalog-refresh" class="secondary">重新检测</button>
+          </div>
+          <p id="catalog-hardware" class="muted">检测本机配置…</p>
+          <div id="catalog-options" class="catalog-line">
+            <label>下载源
+              <select id="catalog-source">
+                <option value="huggingface">Hugging Face</option>
+                <option value="mirror">hf-mirror.com</option>
+              </select>
+            </label>
+            <button type="button" id="catalog-folder" class="secondary">更改目录</button>
+            <label><input type="checkbox" id="catalog-all" />显示所有规格</label>
+          </div>
+          <div id="catalog-rows"></div>
+          <p id="catalog-note" class="muted">按 8K 上下文估算，实际占用随运行时和任务变化。</p>
+          <p class="muted">首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
+        </section>
         <div class="surface engine-config">
           <div>
             <h2>本地运行</h2>
             <div id="devices" class="muted">正在检测本机 GPU…</div>
           </div>
           <button id="stop-model" class="secondary" disabled>停止模型</button>
+        </div>
+        <div id="draft-control" class="surface" hidden>
+          <div>
+            <strong>Qwen4 · MTP</strong>
+            <div class="muted" id="draft-status"></div>
+          </div>
+          <div class="actions">
+            <button type="button" class="secondary" id="draft-file">导入 MTP</button>
+            <button type="button" class="secondary" id="draft-toggle" hidden></button>
+          </div>
         </div>
         <div id="model-list" class="stack"></div>
       </section>

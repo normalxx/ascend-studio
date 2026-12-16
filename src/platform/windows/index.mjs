@@ -1,6 +1,6 @@
 import { isAbsolute, join } from 'node:path'
 import { existsSync } from 'node:fs'
-export { devices, serverPath, backends } from './gpu.mjs'
+export { devices, serverPath, backends, cudaMemory } from './gpu.mjs'
 
 export const defaultBrowser = 'msedge'
 export const nodeName = 'node.exe'
@@ -37,3 +37,5 @@ export function clientProgram(runtime, cli, script, env = process.env) {
   if (!file) return null
   return /\.exe$/i.test(file) ? [file] : [nodePath(runtime), file]
 }
+
+export const mtpConverter = runtime => join(runtime,'ascend','cuda','engines','infflow','ascend-mtp.exe')

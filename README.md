@@ -58,6 +58,19 @@ Shared logic lives in `src/core`, `src/agents`, `src/models` and `src/tools`. Th
 in `src/desktop` exposes a small API to `src/ui`. Windows x64 is the active platform.
 See the [directory guide and test commands](docs/architecture.md).
 
+## Download Qwen4
+
+Open **Models & API → Download models**. The catalog estimates fit using available memory,
+GPU, storage and local runtime detection. Choose a destination and source. Use **All variants**
+to see larger downloads. A split GGUF appears once after all parts pass SHA-256 checks.
+Pause and resume in the same folder, including after restarting Studio.
+
+For Qwen4-35B-A3B, start with UD-Q4_K_M. The optional Q8_0 MTP download is a draft
+model. It requires a matching Windows CUDA runtime and converter. See
+[local model setup](docs/qwen4.md) for storage, runtime requirements and limitations.
+
+![Qwen4 catalog showing memory and storage warnings](docs/en/catalog.png)
+
 ## Model settings
 
 Click the sliders beside a GGUF model or API in the chat picker. Settings are saved per model or connection across chats. CLI clients control their own limits.

@@ -50,6 +50,23 @@ await w.waitForFunction(async()=> (await window.studio.invoke("state")).sessions
 await w.waitForTimeout(550)
 const toggle=async()=>{await Promise.all([w.waitForEvent('load'),$('#language').click()]);await w.waitForTimeout(650)}
 const body=async()=> (await w.locator('body').innerText()).replace(/\s+/g,' ')
+for (const language of ['zh','en']) {
+ await $('[data-view="models"]').click()
+ await $('#catalog-toggle').click()
+ await $('#catalog-rows button').first().waitFor()
+ assert.match(await $('#catalog').innerText(),/UD-Q4_K_M/)
+ assert.match(await $('#catalog').innerText(),/MTP/)
+ assert.equal(await $('#catalog-rows > div').count(),2)
+ await $('#catalog-all').check()
+ assert.equal(await $('#catalog-rows > div').count(),3)
+ await assert.rejects(invoke('downloadModel',{id:'invalid',source:'mirror'}))
+ assert.equal(await $('#catalog-title').textContent(),language==='zh'?'模型空间':'Model catalog')
+ if (process.env.ASCEND_TEST_CAPTURES)
+  await $('#catalog').screenshot({path:join(rev,'catalog-'+language+'.png')})
+ await $('[data-view="workspace"]').click()
+ await toggle()
+}
+console.log('PASS bilingual catalog, variants and IPC allowlist')
 await $('#create-session').click()
 await w.waitForTimeout(380)
 const session=(await invoke('state')).sessions[0],sid=session.id,root=session.workspace

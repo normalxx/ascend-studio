@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm, appendFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inspectMtp } from '../../src/models/mtp.mjs'
 import { modelLimits, outputBudget } from '../../src/models/model-settings.mjs'
 import { AscendCore, verifyCore } from '../../src/models/engine.mjs'
 import { inspectModels, readModelProfile, reconcileModels } from '../../src/models/gguf.mjs'
@@ -30,6 +31,16 @@ try {
   const p = await readModelProfile(part(1))
   assert.equal(p.family,'qwen4')
   assert.equal(p.size,header.length*2)
+  const draft = join(dir,'draft.gguf')
+  const draftHeader = Buffer.concat([header,...pair('qwen4exp.nextn_predict_layers',1)])
+  draftHeader.writeUInt32LE(32,8)
+  draftHeader.writeUInt32LE(7,16)
+  await writeFile(draft,draftHeader)
+  assert.equal((await inspectMtp(draft)).draft,true)
+  await assert.rejects(inspectMtp(part(1)),/MTP/)
+  assert.equal((await inspectModels([part(1),draft])).found.length,1)
+  await assert.rejects(inspectModels([draft]),/MTP/)
+  await assert.rejects(new AscendCore(dir,dir,()=>{}).start({path:draft}),/主模型/)
   const group = await inspectModels([part(2),part(1),part(2)])
   assert.equal(group.found.length,1)
   assert.equal(group.found[0].label,'model')

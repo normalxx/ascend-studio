@@ -46,7 +46,11 @@ function readHeader(bytes) {
     : [40, 41].includes(blocks) && values.get('qwen4exp.embedding_length') === 2048
       && values.get('qwen4exp.expert_count') === 256 && values.get('tokenizer.ggml.pre') === 'qwen4' ? 'qwen4'
       : blocks === 48 ? 'flash-next' : 'auto'
-  return { family, limit: values.get(arch + '.context_length') }
+  const tensors = Number(bytes.readBigUInt64LE(8))
+  const draft = ['qwen4exp','qwen4exp-mtp'].includes(arch) && tensors > 0 && tensors < 128 &&
+    values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
+    values.get('qwen4exp.expert_count') === 256
+  return { family, draft, limit: values.get(arch + '.context_length') }
 }
 
 const splitName = /-(\d{5})-of-(\d{5})(\.gguf)$/i
@@ -71,7 +75,11 @@ export async function inspectModels(paths) {
   }
   const found = []
   for (const first of groups.values()) {
-    try { found.push(await readModelProfile(first)) }
+    try {
+      const profile = await readModelProfile(first)
+      if (profile.draft) skipped.push('请使用导入 MTP。')
+      else found.push(profile)
+    }
     catch (e) { skipped.push(e.message) }
   }
   if (!found.length) throw Error(skipped[0] || '未找到可加载的 GGUF 主模型。')
@@ -92,7 +100,7 @@ export async function reconcileModels(data) {
       continue
     }
     groups.set(group.key, item)
-    if (group.shards===1 && !splitName.test(item.path)) continue
+    if (group.shards===1 && !splitName.test(item.path) && item.family) continue
     if (!item.label || splitName.test(item.label)) item.label = group.label
     item.path = group.first
     item.shards = group.shards
@@ -100,6 +108,7 @@ export async function reconcileModels(data) {
       const profile = await readModelProfile(group.first)
       item.path = profile.path
       item.size = profile.size
+      item.family = profile.family
     } catch { item.size=null }
   }
   data.models = [...groups.values()]
@@ -141,7 +150,7 @@ export async function readModelProfile(modelPath) {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
     matched: info.family !== 'auto',
-    family: info.family,
+    family: info.family, draft: info.draft,
     context: Math.min(info.limit || 8192, 8192),
     limit: info.limit,
     identity: hash.digest('hex').slice(0, 20),

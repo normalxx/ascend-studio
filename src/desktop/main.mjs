@@ -1,3 +1,5 @@
+import { inspectMtp } from '../models/mtp.mjs'
+import { ModelDownloads } from './downloads.mjs'
 import { platform } from '../platform/index.mjs'
 import { testPreview } from './web-preview.mjs'
 import { standalone } from '../agents/web-build.mjs'
@@ -27,7 +29,7 @@ import {
   shell,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import {
   mkdir,
   readFile,
@@ -82,13 +84,29 @@ let data,
   quit = false,
   persistQueue = Promise.resolve()
 const approvals = new Map()
+let draftChange = Promise.resolve()
+function updateDraft(change) {
+  const pending = draftChange.then(change)
+  draftChange = pending.catch(() => {})
+  return pending
+}
 
 function broadcast(event) {
   if (win && !win.isDestroyed()) win.webContents.send('studio:event', event)
 }
+const downloads = new ModelDownloads({
+  cacheRoot:statePath,
+  directory: () => data.downloadDirectory || join(statePath, 'models'),
+  models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
+  register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
+  broadcast,
+})
 function snapshot() {
+  const {downloadDirectory, qwen4Draft, ...visible} = data
   return {
-    ...data,
+    ...visible,
+    draftName: qwen4Draft ? basename(qwen4Draft) : null,
+    draftEnabled: Boolean(qwen4Draft && data.enableDraft),
     memories: data.memories.map(({ embedding, fingerprint, ...item }) => ({
       ...item,
       indexed: !!embedding,
@@ -118,6 +136,11 @@ async function save() {
 }
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
+function launchProfile(model, backend) {
+  if (backend === 'vulkan' || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
+    return model
+  return {...model, mtp:data.qwen4Draft}
+}
 
 function updateSession(s, message, event) {
   if (event.type === 'agent:flow') {
@@ -498,10 +521,27 @@ const titleOverlay = (dark) => ({
   symbolColor: dark ? '#e4e6ef' : '#393e50',
   height: 52,
 })
+async function draftAvailable() {
+  if (!existsSync(platform.mtpConverter(runtime))) return false
+  const gpu = await platform.cudaMemory()
+  return Boolean(gpu && gpu.capability >= 10 && gpu.capability < 13)
+}
+
+function registerDraft(path) {
+  return updateDraft(async () => {
+    const draft = await inspectMtp(path)
+    const available = await draftAvailable()
+    data.qwen4Draft = draft.path
+    data.enableDraft = available
+    await save()
+    return snapshot()
+  })
+}
+
 async function registerModels(paths) {
   const {found, skipped} = await inspectModels(paths)
   const imported = []
-  for (const {path,label,size,shards} of found) {
+  for (const {path,label,size,shards,family} of found) {
     const key = modelGroup(path).key
     let model = data.models.find(row=>{
       try { return modelGroup(row.path).key===key }
@@ -511,7 +551,7 @@ async function registerModels(paths) {
       model = {id:randomUUID(),label}
       data.models.push(model)
     }
-    Object.assign(model,{path,size,shards})
+    Object.assign(model,{path,size,shards,family})
     imported.push(model.id)
   }
   data.selectedModel ??= data.models[0]?.id ?? null
@@ -919,6 +959,33 @@ const actions = {
   },
   state: () => snapshot(),
   devices: () => engine.devices(),
+  modelCatalog: async () => downloads.list(await engine.devices()),
+  async chooseModelFolder() {
+    if (downloads.controller) return false
+    const result = await dialog.showOpenDialog(win, {properties:['openDirectory','createDirectory']})
+    if (result.canceled || downloads.controller) return false
+    data.downloadDirectory = result.filePaths[0]
+    downloads.status = null
+    await persist()
+    return true
+  },
+  downloadModel: args => downloads.start(args),
+  pauseDownload: () => downloads.pause(),
+  async importDraft() {
+    const result = await dialog.showOpenDialog(win, {
+      properties:['openFile'], filters:[{name:'Qwen4 MTP GGUF',extensions:['gguf']}],
+    })
+    if (result.canceled) return
+    return registerDraft(result.filePaths[0])
+  },
+  toggleDraft: ({enabled}) => updateDraft(async () => {
+    if (typeof enabled !== 'boolean' || !data.qwen4Draft) return
+    if (enabled && !(await draftAvailable()))
+      throw Error('MTP 需要支持 NVFP4 的 CUDA 显卡和配套转换组件。')
+    data.enableDraft = enabled
+    await save()
+    return snapshot()
+  }),
   async importModel() {
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile','multiSelections'],
@@ -935,6 +1002,7 @@ const actions = {
     return registerModels(entries.filter(e=>e.isFile()).map(e=>join(folder,e.name)))
   },
   async saveLimits({id, local, context, max, autoContinue, effort}) {
+    await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
     if (!row) throw Error('连接已移除。')
@@ -947,7 +1015,7 @@ const actions = {
       if (local) {
         if (runner && context !== runner.active.context) {
           broadcast({type:'studio:state',data:snapshot()})
-          await runner.switchModel(row,runner.active.backend,context,row)
+          await runner.switchModel(launchProfile(row,runner.active.backend),runner.active.backend,context,row)
         }
         row.limits=settings
       } else {
@@ -986,7 +1054,8 @@ const actions = {
     helper = false,
     keepDefault = false,
   }) {
-    if (activeRun || operation) throw new Error('请等当前操作完成。')
+    await draftChange
+    if (activeRun || operation || quit) throw new Error('请等当前操作完成。')
     const model = modelFor(id)
     if (
       !model ||
@@ -997,20 +1066,21 @@ const actions = {
       throw new Error('检查模型、后端或上下文配置。')
     }
     context ??= model.limits?.context ?? null
+    const launch = launchProfile(model,backend)
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
       if (helper) {
         if (engine.active && data.selectedModel === id)
           throw Error('请选择另一份模型作为协作模型。')
-        await helperEngine.switchModel(model, backend, context, modelFor(data.helperId))
+        await helperEngine.switchModel(launch, backend, context, modelFor(data.helperId))
         data.helperId = id
         await save()
         return snapshot()
       }
       if (helperEngine.active && data.helperId === id)
         throw Error('请先停止该模型的协作实例。')
-      await engine.switchModel(model, backend, context, modelFor(data.selectedModel))
+      await engine.switchModel(launch, backend, context, modelFor(data.selectedModel))
       if (!keepDefault) {
         data.preferred = 'local'
         data.defaultLocalId = id
@@ -1479,6 +1549,8 @@ async function startDesktop() {
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
+      downloads.pause(),
+      draftChange,
       run?.client?.close(),
       helperEngine.close(),
       oauthClient?.close(),

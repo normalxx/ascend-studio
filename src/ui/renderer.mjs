@@ -1,4 +1,5 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
+import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from '../models/model-settings.mjs'
@@ -1646,10 +1647,10 @@ async function invoke(name, payload, source) {
     return await root.invoke(name, payload)
   } catch (error) {
     toast(
-      error.message.replace(
+      statusText(error.message.replace(
         /^Error invoking remote method '[^']+': (Error: )?/,
         '',
-      ),
+      )),
       true,
     )
     return undefined
@@ -2087,7 +2088,17 @@ function item(title, info, path, actions) {
   row.append(text, cmds)
   return { row, text }
 }
+$('draft-file').onclick = () => invoke('importDraft',{},$('draft-file'))
+$('draft-toggle').onclick = () => invoke('toggleDraft',{enabled:!state.draftEnabled},$('draft-toggle'))
 function renderModels() {
+  const paired = state.draftName
+  $('draft-control').hidden = !paired && !state.models.some(m=>m.family==='qwen4')
+  $('draft-toggle').hidden = !paired
+  $('draft-toggle').textContent = tr(state.draftEnabled ? '关闭 MTP' : '启用 MTP')
+  $('draft-status').textContent = paired
+    ? displayText(paired) + ' · ' + tr(state.draftEnabled ? '下次加载时启用' : '已关闭')
+    : tr('从模型空间下载，或导入匹配的草稿模型。')
+
   $('stop-model').disabled =
     !state.engine || Boolean(state.loading || state.running)
   $('model-list').replaceChildren(
@@ -2133,7 +2144,7 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
@@ -2148,7 +2159,7 @@ function renderModels() {
       el(
         'div',
         'surface section-empty',
-        tr('模型库为空。导入一个 GGUF 文件，或选择存放 GGUF 的目录。'),
+        tr('下载模型或导入本地 GGUF 即可开始。'),
       ),
     )
 }
@@ -2882,6 +2893,7 @@ $('content-attach').onclick = () => {
 
 const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
   testTool,serverLabel,getState:()=>state,current})
+setupCatalog({$, root, el, button, toast, invoke})
 root.onEvent((event) => {
   if (event.type === 'studio:state') {
     state = event.data
