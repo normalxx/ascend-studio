@@ -1,4 +1,5 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
+import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from './model-settings.mjs'
 import {
@@ -56,7 +57,6 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
-const agentName = () => 'Ascend'
 const names = {
   workspace: tr('工作台'),
   models: tr('模型与 API'),
@@ -266,8 +266,8 @@ const policies = {
   auto: tr('自动'),
   chat: tr('仅对话'),
   plan: tr('只读规划'),
-  research: tr('调研与 MCP'),
-  build: tr('编写与 MCP'),
+  research: tr('调研'),
+  build: tr('编写'),
 }
 const protocols = {
   chat: 'Chat Completions',
@@ -415,7 +415,11 @@ function drawHistory() {
         b.setAttribute('aria-current', 'true')
       }
       b.append(el('strong', '', (s.pinned ? '★ ' : '') + diagnostic(tr(s.title))))
-      if (s.id === state.running) b.append(el('small', '', tr('执行中')))
+      const tail=s.messages.at(-1)
+      const flag=state.approvals.some(item=>item.sessionId===s.id)?tr('待确认'):
+        s.id===state.running?tr('执行中'):s.queue?.length?tr('队列已暂停'):
+        tail?.state==='paused'?tr('待续写'):tail?.state==='failed'?tr('失败'):''
+      if(flag)b.append(el('small','session-flag',flag))
       return b
     }),
   )
@@ -433,6 +437,7 @@ function drawHistory() {
     )
 }
 function selectSession(id) {
+  if($('session-menu').matches(':popover-open')) $('session-menu').hidePopover()
   selected = id
   if (id) localStorage.setItem('recent', id)
   $('prompt').value = id ? (localStorage.getItem('draft:' + id) ?? '') : ''
@@ -1219,7 +1224,7 @@ $('engine-pill').onclick = async () => {
     return
   }
   if (s.messages.length || s.seed) {
-    toast(tr('新建任务后可更换工作区，已有对话会保留原目录。'))
+    dock.show('files')
     return
   }
   if (await invoke('selectWorkspace', { id: s.id })) $('prompt').focus()
@@ -1305,9 +1310,7 @@ function settings() {
 }
 function renderExtras(s) {
   $('session-controls').hidden = !s
-  if (s && s.provider !== 'local' && !connection(s.provider))
-    $('agent-label').title = tr('连接已移除，点击换用其他连接')
-  else $('agent-label').title = tr('协作与记忆')
+
   $('work-head').hidden = !s
   $('suggestions').hidden = !s || !!s.messages.length
   $('jump').hidden =
@@ -1321,11 +1324,7 @@ function renderExtras(s) {
       ? tr('新建任务后即可输入内容、切换模型或选择工作区。')
       : tr('用本地模型或已有 API 开始。')
   if (!s) return
-  $('agent-label').replaceChildren(
-    icon('Workflow'),
-    document.createTextNode(tr('协作')),
-    icon('ChevronDown'),
-  )
+
   $('quick-model').querySelector('span').textContent = state.loading
     ? tr('正在加载…')
     : modelName(s)
@@ -1339,13 +1338,7 @@ function renderExtras(s) {
   $('quick-policy').value = s.policy
   $('quick-policy').disabled = !!state.running
   $('quick-policy').title = describe[s.policy]
-  $('quick-tools').hidden =
-    ['chat', 'plan'].includes(s.policy) || !available().length
-  $('quick-tools').lastElementChild.textContent = 'MCP'
-  $('quick-tools').title =
-    tr('管理本会话的 MCP · 已选 ') +
-    s.tools.filter((x) => available().includes(x)).length +
-    tr(' 个服务')
+
   $('task-status').hidden = !state.loading
   $('task-status').textContent = state.loading
     ? tr('正在加载模型，可以继续输入…')
@@ -1398,55 +1391,27 @@ function enrich(article, m, s) {
     article.prepend(plan)
   }
   for (const change of m.changes ?? []) {
-    if (!change.undone && /\.(?:html?|xhtml)$/i.test(change.path)) {
-      const card = button(
-        '',
-        () =>
-          openPage(change.path, {
-            id: s.id,
-            messageId: m.id,
-            changeId: change.id,
-          }),
-        'page-card',
-      )
-      card.append(
-        icon('Play'),
-        el('strong', '', folderLabel(change.path)),
-        el('span', '', tr('打开预览')),
-        icon('ArrowRight'),
-      )
-      article.append(card)
+    if(change.undone) {
+      const record=el('details','tool change')
+      record.append(el('summary','',tr('已撤销 · ')+diagnostic(change.path)),coloredPatch(displayText(change.patch)))
+      article.append(record)
+      continue
     }
-    const d = el('details', 'tool change')
-    d.append(
-      el(
-        'summary',
-        '',
-        (change.undone ? tr('已撤销 · ') : tr('变更 · ')) + change.path,
-      ),
-      coloredPatch(displayText(change.patch)),
-    )
-    if (!change.undone)
-      d.append(
-        button(tr('撤销这次修改'), () =>
-          confirmAction(
-            tr('撤销文件修改'),
-            change.created
-              ? tr('将移除新建的 ') + change.path
-              : tr('将恢复修改前的 ') + change.path,
-            () =>
-              invoke('undoChange', {
-                id: s.id,
-                messageId: m.id,
-                changeId: change.id,
-              }),
-          ),
-        ),
-      )
-    article.append(d)
+    const path=change.path, html=/\.(?:html?|xhtml)$/i.test(path)
+    const group=el('div','delivery-card')
+    const card=button('',()=>html
+      ? openPage(path,{id:s.id,messageId:m.id,changeId:change.id})
+      : dock.show('results',path),html?'page-card':'page-card file-card')
+    const name=el('strong','',folderLabel(path))
+    name.title=diagnostic(path)
+    card.append(icon(html?'Play':'FileText'),name,el('span','',tr(html?'打开预览':'查看成果')))
+    const changes=button(tr('变更'),()=>dock.show('results',path,'diff',change.id),'review-change')
+    changes.title=tr('查看变更记录')
+    group.append(card,changes)
+    article.append(group)
   }
   if (
-    m.notice &&
+    m.notice && m.state!=='running' &&
     !(
       m.flow?.kind === 'html' &&
       m.flow.tasks.some((t) => t.status === 'running')
@@ -1465,10 +1430,6 @@ function enrich(article, m, s) {
     article.append(context)
   }
   const bar = el('div', 'message-actions')
-  if (m.role === 'assistant') {
-    if (m.state === 'running' && !m.notice && !m.flow?.tasks?.length)
-      bar.append(el('small', 'muted', tr('正在处理')))
-  }
   if (m.text)
     bar.append(
       ico('Copy', tr('复制消息'), async () => {
@@ -1581,41 +1542,61 @@ function renderApis() {
     $('api-list').append(b)
   }
 }
-function testTool(server, tool) {
+function readableToolResult(text) {
+  try {
+    const parsed=JSON.parse(text)
+    if(parsed.content?.length && parsed.content.every(part=>part.type==='text'&&typeof part.text==='string'))
+      return parsed.content.map(part=>{
+        try {
+          const v=JSON.parse(part.text)
+          if(v && typeof v==='object')return JSON.stringify(v,null,2)
+        } catch {}
+        return part.text
+      }).join('\n\n')
+  } catch {}
+  return text
+}
+
+function testTool(server, tool, defaults) {
+  const sessionId=selected
+  const readFields=toolFields(tool,defaults,el)
+  $('tool-test').querySelector('details').open=false
   $('tool-name').textContent = serverLabel(server) + ' / ' + tool.name
-  $('tool-description').textContent = tool.description ?? ''
+  $('tool-description').textContent = english && server==='studio_local'?tool.name.replaceAll('_',' '):tool.description ?? ''
   $('tool-schema').textContent = JSON.stringify(tool.inputSchema, null, 2)
   $('tool-args').value = JSON.stringify(
     Object.fromEntries(
       (tool.inputSchema?.required ?? []).map((k) => [
         k,
-        tool.inputSchema.properties?.[k]?.default ?? '',
+        defaults?.[k] ?? tool.inputSchema.properties?.[k]?.default ?? '',
       ]),
     ),
     null,
     2,
   )
   $('tool-output').hidden = $('tool-attach').hidden = true
-  $('tool-test').onsubmit = async (e) => {
+  $('tool-output').value=''
+  const submit = async (e) => {
     e.preventDefault()
     let args
     try {
-      args = JSON.parse($('tool-args').value)
+      args = readFields()
     } catch {
       return toast(tr('请输入正确的 JSON 对象'), true)
     }
     const value = await invoke(
       'mcpTest',
-      { id: selected, name: server, tool: tool.name, args },
+      { id: sessionId, name: server, tool: tool.name, args },
       e.submitter,
     )
-    if (value) {
+    if (value && $('tool-test').onsubmit===submit && $('inspect-dialog').open) {
       $('tool-output').hidden = false
-      $('tool-output').value = displayText(value.text)
+      $('tool-output').value = displayText(defaults!=null?readableToolResult(value.text):value.text)
       $('tool-attach').hidden = !current()
       $('tool-output').classList.toggle('error', value.failed)
     }
   }
+  $('tool-test').onsubmit=submit
   $('inspect-dialog').showModal()
 }
 
@@ -1700,7 +1681,7 @@ function render() {
     pill.dataset.state = 'folder'
     pill.title =
       now.messages.length || now.seed
-        ? tr('当前工作区 · 新建任务可更换目录')
+        ? tr('浏览工作区文件')
         : tr('选择工作区')
     pill.lastElementChild.textContent = /[\\/]projects[\\/]scratch$/i.test(
       now.workspace,
@@ -1732,6 +1713,7 @@ function render() {
     : tr('返回执行中的任务')
   $('jump').onclick = () => selectSession(state.running)
   if (view === 'workspace') renderWork(now)
+  else dock.update(null,false)
   if (view === 'models') renderModels()
   if (view === 'mcp') renderMcp()
 }
@@ -1758,7 +1740,7 @@ function canSend(session) {
   return (
     !!session &&
     !!$('prompt').value.trim() &&
-    !state.running &&
+    (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember ||
       (session.provider === 'local'
@@ -1777,8 +1759,7 @@ function renderWork(session) {
   $('workspace-path').removeAttribute('title')
   $('work-empty').hidden = Boolean(session)
   $('compose').hidden = !session
-  $('agent-label').hidden = !session
-  $('agent-label').textContent = session ? agentName(session.runtime) : ''
+
   const transcript = $('transcript')
   const wasAtEnd =
     transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <
@@ -1799,13 +1780,7 @@ function renderWork(session) {
       if (message.role === 'assistant' && message.state !== 'running')
         renderAnswer(body, displayText(message.text), message, session)
       else
-        body.textContent =
-          displayText(message.text) ||
-          (message.state === 'running' &&
-          !message.notice &&
-          !message.flow?.tasks.length
-            ? tr('正在执行…')
-            : '')
+        body.textContent = displayText(message.text)
       article.append(body)
       for (const tool of message.tools ?? []) {
         const details = el('details', 'tool')
@@ -1855,7 +1830,7 @@ function renderWork(session) {
       ? boundModel(session)
       : connection(session?.provider)
   )
-    ? tr('描述要完成的任务…')
+    ? (state.running===selected ? tr('补充下一条要求，回车加入队列…') : tr('描述任务，输入 @ 引用工作区文件…'))
     : tr('可以先输入任务，发送前在下方选择模型…')
   const read = session?.kv?.read
   const write = session?.kv?.write
@@ -1872,6 +1847,7 @@ function renderWork(session) {
   )
   if (detail && $('cache-state').textContent)
     detail.append(el('p', '', $('cache-state').textContent))
+  dock.update(session,true)
   const activeApprovals = state.approvals.filter(
     (row) => row.sessionId === selected,
   )
@@ -2584,7 +2560,33 @@ $('archived').onclick = () => {
   $('archived').classList.toggle('selected', archived)
   drawHistory()
 }
-$('settings').onclick = $('quick-tools').onclick = settings
+$('settings').onclick = settings
+const sessionMenu=$('session-menu'), more=$('more-session')
+function alignSessionMenu(){
+  const r=more.getBoundingClientRect()
+  sessionMenu.style.top=Math.round(r.bottom+9)+'px'
+  sessionMenu.style.right=Math.max(12,Math.round(innerWidth-r.right))+'px'
+}
+sessionMenu.onbeforetoggle=e=>{if(e.newState==='open')alignSessionMenu()}
+sessionMenu.addEventListener('click',e=>{
+  if(e.target.closest('button'))sessionMenu.hidePopover()
+},true)
+sessionMenu.onkeydown=e=>{
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+  e.preventDefault()
+  const list=[...sessionMenu.querySelectorAll('button')]
+  const i=list.indexOf(document.activeElement)
+  list[e.key==='Home'?0:e.key==='End'?list.length-1:
+    (i+(e.key==='ArrowDown'?1:-1)+list.length)%list.length].focus()
+}
+more.onkeydown=e=>{
+  if(['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault()
+    sessionMenu.showPopover()
+    sessionMenu.querySelector(e.key==='ArrowDown'?'button:first-child':'button:last-child').focus()
+  }
+}
+window.addEventListener('resize',()=>{if(sessionMenu.matches(':popover-open'))alignSessionMenu()})
 $('settings-form').onsubmit = async (e) => {
   e.preventDefault()
   const f = new FormData(e.target)
@@ -2616,11 +2618,7 @@ $('quick-policy').onchange = async () => {
 $('export').onclick = async () => {
   if (await invoke('exportSession', { id: selected })) toast(tr('已导出 Markdown'))
 }
-$('agent-label').onclick = () => {
-  if (current().provider !== 'local' && !connection(current().provider))
-    $('quick-model').click()
-  else settings()
-}
+
 $('fork').onclick = () => newSession(current())
 $('skill').onclick = () => go('library')
 $('attach').onclick = async () => {
@@ -2733,13 +2731,16 @@ $('chat-form').onsubmit = async (e) => {
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
-  const result = await invoke('run', { id, text })
+  const enqueue=state.running===id
+  const result = enqueue
+    ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
+    : await invoke('run',{id,text})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
-    !state.sessions
+    (enqueue || !state.sessions
       .find((s) => s.id === id)
-      ?.messages.some((m) => m.text === text)
+      ?.messages.some((m) => m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
@@ -2765,6 +2766,10 @@ function palette() {
     [tr('切换主题'), () => $('theme').click()],
     ...(current()
       ? [
+          [tr('查看任务成果'), () => { go('workspace');dock.show('results') }],
+          [tr('查看执行过程'), () => { go('workspace');dock.show('activity') }],
+          [tr('浏览工作区文件'), () => { go('workspace');dock.show('files') }],
+          [tr('运行内置工具'), () => { go('workspace');dock.show('tools') }],
           [tr('项目记忆'), () => memoryDialog()],
           [tr('会话设置'), settings],
           [tr('创建分支'), () => newSession(current())],
@@ -2875,6 +2880,8 @@ $('content-attach').onclick = () => {
   $('prompt').focus()
 }
 
+const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
+  testTool,serverLabel,getState:()=>state,current})
 root.onEvent((event) => {
   if (event.type === 'studio:state') {
     state = event.data

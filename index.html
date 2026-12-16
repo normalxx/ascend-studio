@@ -97,6 +97,7 @@
         >
           <i data-i="Command"></i>
         </button>
+
         <button id="language" class="language" type="button" aria-label="Switch to English" title="Switch to English">EN</button>
         <button class="icon" id="theme" title="切换主题" aria-label="切换主题">
           <i data-i="Moon"></i>
@@ -119,44 +120,20 @@
             aria-label="会话操作"
             hidden
           >
-            <button
-              class="label"
-              id="agent-label"
-              title="协作与模型设置"
-            ></button>
-            <button
-              type="button"
-              id="memories"
-              class="icon"
-              title="项目记忆"
-              aria-label="项目记忆"
-            >
-              <i data-i="MemoryMark"></i>
+            <button type="button" id="dock-toggle" class="label" aria-controls="work-dock"
+              aria-expanded="false" aria-keyshortcuts="Control+J" title="任务面板 · Ctrl J" hidden>
+              <i data-i="PanelRight"></i>任务面板<span id="dock-count" hidden></span>
             </button>
-            <button
-              class="icon"
-              id="fork"
-              title="创建分支"
-              aria-label="创建分支"
-            >
-              <i data-i="BranchArrow"></i>
+            <button id="more-session" type="button" class="icon" aria-label="更多会话操作"
+              popovertarget="session-menu" aria-controls="session-menu">
+              <i data-i="MoreHorizontal"></i>
             </button>
-            <button
-              class="icon"
-              id="export"
-              title="导出 Markdown"
-              aria-label="导出 Markdown"
-            >
-              <i data-i="Download"></i>
-            </button>
-            <button
-              class="icon"
-              id="settings"
-              title="会话设置"
-              aria-label="会话设置"
-            >
-              <i data-i="Settings2"></i>
-            </button>
+            <div popover id="session-menu" role="group" aria-label="会话操作">
+              <button id="settings" type="button"><i data-i="Settings2"></i><span>会话设置<small>协作、工具权限与指令</small></span></button>
+              <button id="memories" type="button"><i data-i="MemoryMark"></i>项目记忆</button>
+              <button id="fork" type="button"><i data-i="BranchArrow"></i>创建分支</button>
+              <button id="export" type="button"><i data-i="Download"></i>导出 Markdown</button>
+            </div>
           </div>
         </div>
         <div
@@ -190,6 +167,8 @@
         <div id="compose" class="compose" hidden>
           <div id="pending-approvals"></div>
           <div id="task-status" class="path"></div>
+          <section id="followups" hidden aria-label="消息队列"></section>
+          <button type="button" id="live-strip" hidden></button>
           <form id="chat-form">
             <label class="visually-hidden" for="prompt">输入任务</label
             ><textarea
@@ -221,13 +200,7 @@
                 <i data-i="SkillCard"></i>技能
               </button>
               <select id="quick-policy" aria-label="工作模式"></select>
-              <button
-                type="button"
-                id="quick-tools"
-                title="设置本会话可用的 MCP"
-              >
-                <i data-i="Blocks"></i><span>MCP</span>
-              </button>
+
               <span id="cache-state" class="muted path"></span>
               <button type="button" id="stop" class="secondary" hidden>
                 停止</button
@@ -244,6 +217,14 @@
           </form>
           <div id="suggestions" class="actions" hidden></div>
         </div>
+        <aside id="work-dock" hidden aria-label="任务面板">
+          <div class="desk-head">
+            <div id="dock-tabs" role="group" aria-label="面板视图"></div>
+            <button type="button" class="icon" id="dock-size" aria-pressed="false" aria-label="切换宽度" title="切换宽度"><i data-i="PanelRight"></i></button>
+            <button type="button" class="icon" id="dock-close" aria-label="关闭面板" title="关闭面板"><i data-i="X"></i></button>
+          </div>
+          <div id="dock-content"></div>
+        </aside>
       </section>
       <section
         id="models"
@@ -404,6 +385,17 @@
         aria-label="回答篇幅"
       ></div>
     </section>
+    <dialog id="queue-edit">
+      <form id="queue-form">
+        <h2>编辑排队消息</h2>
+        <textarea id="queue-input" rows="6" required maxlength="200000" aria-label="排队内容"></textarea>
+        <p>编辑期间队列会暂停。保存后点「继续队列」恢复发送。</p>
+        <div class="dialog-foot">
+          <button type="button" data-close>取消</button>
+          <button type="submit" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="limits-dialog" aria-labelledby="limits-title">
       <form id="limits-form">
         <header><h2 id="limits-title">模型参数</h2><p id="limits-model"></p></header>
@@ -750,6 +742,8 @@
           <summary>参数定义</summary>
           <pre id="tool-schema"></pre>
         </details>
+        <div id="tool-fields"></div>
+        <button type="button" id="tool-mode" hidden>JSON</button>
         <label
           >JSON 参数<textarea id="tool-args" rows="4" required></textarea>
         </label>

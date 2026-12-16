@@ -14,7 +14,8 @@ import {
   check,
   listModels,
 } from './connections.mjs'
-import { rollback } from './project.mjs'
+import { browse, search, projectPath, readProject, rollback } from './project.mjs'
+import { editQueue, canDispatch } from './followups.mjs'
 import {
   safeStorage,
   app,
@@ -143,6 +144,8 @@ function updateSession(s, message, event) {
   if (event.type === 'agent:delta') message.text += event.delta
   if (event.type === 'agent:tool') {
     const tool = message.tools.find((tool) => tool.id === event.id)
+    const started=tool?.started ?? Date.now()
+    event={...event,started,...(event.status!=='running' ? {duration:Date.now()-started} : {})}
     if (tool) Object.assign(tool, event)
     else message.tools.push(event)
   }
@@ -156,6 +159,7 @@ function ask(session, request) {
   const id = randomUUID()
   return new Promise((resolve) => {
     const finish = (yes) => {
+      if (!yes && activeRun?.session===session) activeRun.blockQueue=true
       clearTimeout(timer)
       approvals.delete(id)
       broadcast({ type: 'approval:closed', id })
@@ -516,7 +520,59 @@ async function registerModels(paths) {
   return {...snapshot(),imported,skipped:skipped.length}
 }
 
+async function dispatchNext(session) {
+  if (!canDispatch(session,activeRun,quit) || operation) {
+    if (session.queue?.length && !session.queuePaused && activeRun?.session!==session) {
+      session.queuePaused=true
+      await save()
+    }
+    return
+  }
+  const item=session.queue[0]
+  try {
+    await actions.run({id:session.id,text:item.text},item.id)
+  } catch {
+    session.queuePaused=true
+    await save()
+  }
+}
+function scheduleNext(session) {
+  if (session.queue?.length && !session.queuePaused)
+    setImmediate(()=>dispatchNext(session).catch(()=>{}))
+}
 const actions = {
+  async queuePrompt(payload) {
+    const session=getSession(payload.id)
+    if (operation) throw Error('请先等待当前操作结束。')
+    editQueue(session,payload,activeRun)
+    await save()
+    if (payload.action==='resume' && !activeRun) scheduleNext(session)
+    return true
+  },
+  async inspectWorkspace({ id, path, mode, query }) {
+    const s=getSession(id)
+    if (mode==='list') return browse(s.workspace,path ?? '.')
+    if (mode==='search') {
+      if (typeof query!=='string' || !query.trim() || query.length>160)
+        throw Error('请输入 160 字以内的搜索内容。')
+      const found=await search(s.workspace,query.trim())
+      return {...found,matches:found.matches.map(line=>{
+        const [,path,index,content]=line.match(/^(.+?):(\d+) (.*)$/s) ?? []
+        return {path,line:Number(index),text:diagnostic(content)}
+      }).filter(m=>m.path)}
+    }
+    if (mode==='text') {
+      const source=await readProject(s.workspace,path)
+      return {text:displayText(source)}
+    }
+    if (mode==='locate') {
+      const file=await projectPath(s.workspace,path)
+      if (!(await stat(file)).isFile()) throw Error('仅支持工作区文件。')
+      shell.showItemInFolder(file)
+      return true
+    }
+    throw Error('不支持的操作。')
+  },
   reloadLanguage() {
     setImmediate(() => win?.webContents.reload())
     return true
@@ -1028,7 +1084,7 @@ const actions = {
     await save()
     return row.id
   },
-  async run({ id, text }) {
+  async run({ id, text }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
@@ -1037,6 +1093,7 @@ const actions = {
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
+    if (!queuedId && session.queue?.length) session.queuePaused=true
     const remember = memoryCommand(text)
     if (!remember && session.provider==='disconnected') throw Error('请先选择模型。')
     if (
@@ -1083,6 +1140,11 @@ const actions = {
       session.title = remember
         ? '项目约定'
         : diagnostic(text.trim().split('\n', 1)[0]).slice(0, 56)
+    if (queuedId) {
+      if (quit || session.queuePaused || session.queue?.[0]?.id!==queuedId ||
+          session.queue[0].text!==text) throw Error('队列已变更。')
+      session.queue.shift()
+    }
     session.messages.push(
       {
         id: randomUUID(),
@@ -1109,8 +1171,10 @@ const actions = {
           model: '项目记忆',
         })
         await save()
+        scheduleNext(session)
         return true
       } catch (e) {
+        if (queuedId) session.queue.unshift({id:queuedId,text})
         session.messages.splice(-2)
         throw e
       }
@@ -1162,8 +1226,10 @@ const actions = {
         if (pending.request.sessionId === session.id) pending.finish(false)
       message.duration = Date.now() - message.created
       await Promise.allSettled([run.client?.close()])
+      if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
       activeRun = null
       await save()
+      scheduleNext(session)
     }
   },
   async cancel() {
@@ -1201,7 +1267,7 @@ const actions = {
     await save()
     return snapshot()
   },
-  async mcpInspect({ id }) {
+  async mcpInspect({ id, builtinOnly=false }) {
     if (activeRun || operation) throw new Error('请等当前任务完成。')
     operation = 'mcp'
     const cwd =
@@ -1211,6 +1277,7 @@ const actions = {
       return {
         data: await Promise.all(
           registeredServers()
+            .slice(0,builtinOnly ? 2 : undefined)
             .filter((row) => row.enabled)
             .map((row) => inspectMcp(runtime, row, cwd)),
         ),
@@ -1341,6 +1408,7 @@ async function startDesktop() {
   )
   for (const s of data.sessions) {
     s.workspace = resolve(s.workspace ?? join(statePath, 'projects', 'scratch'))
+    if (s.queue?.length) s.queuePaused=true
     s.runtime = 'studio'
     delete s.nativeId
     s.provider ??= 'local'
