@@ -52,6 +52,9 @@ const server = createServer(async (req, res) => {
       )
       return
     }
+    const wireLimit = protocol==='responses' ? body.max_output_tokens :
+      protocol==='gemini' ? body.generationConfig.maxOutputTokens : body.max_tokens
+    assert.equal(wireLimit, 733, protocol)
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const data = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n')
     const send = (type, p) =>
@@ -213,6 +216,7 @@ try {
         directory: base,
         servers: [],
         context: 32768,
+        max: 733,
         ask: async (p) => p.detail.includes('-before'),
         notify: (e) => {
           if (e.type === 'agent:delta') answer += e.delta

@@ -4,7 +4,7 @@
 
 Ascend Studio is a Windows coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
 
-![English workspace with an inventory dashboard task](docs/en/workspace.png)
+![English workspace with a Markdown inventory report](docs/en/workspace.png)
 
 ## Run from source
 
@@ -28,7 +28,7 @@ Setup creates a Python environment and installs the locked dependencies for the 
 | Connection | What happens in the chat |
 | --- | --- |
 | Local or hosted API | The selected service receives model requests. **Disconnect** clears the selection and grants for this chat. Saved settings and the service remain available. |
-| GGUF with Ascend Core | Import one file or the first shard. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
+| GGUF with Ascend Core | Select any shard. Studio verifies the entire set and displays the combined size once. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
 | Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
 
 The screenshots show a Windows installation with optional CUDA and Vulkan runtimes. This repository includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
@@ -39,9 +39,34 @@ Configure and sign in to the official client first. Studio can detect [Codex](ht
 
 These adapters run a text task in a temporary directory. The client applies its own authentication, permissions and billing. A subscription does not give Studio an API key. Client availability means an executable was found. Check account access with the provider. Use a model API for structured MCP tool calls.
 
+## Review a task
+
+Click **Task panel** beside the chat title or press **Ctrl+J**. A file card opens a preview. **Changes** shows the edits and lets you undo the most recent eligible change after confirmation.
+
+- **Results** groups edits to the same file. Read Markdown, CSV and TSV as formatted content or source. HTML opens in an isolated preview.
+- **Files** filters names as you type. Press Enter to search text in the workspace. Add selected lines to your draft, or type **@** in the composer to choose a file. Check its contents before sending.
+- **Activity** groups the plan, model usage and tool inputs and outputs by turn.
+- **Tools** lists enabled built-in tools on demand. Open a file first to fill in its path. Review the arguments before running a tool. Add its output to your draft if needed.
+
+While Studio is working, press Enter to queue another message. Edit, reorder, pause or remove pending messages. Stopping a task, denying approval, a failed turn or restarting the app pauses the queue. Check the model and permissions before resuming.
+
+Open **… → Chat settings** for collaborators, tool permissions and instructions. The same menu offers project memory, branching and Markdown export.
+
+## Model settings
+
+Click the sliders beside a GGUF model or API in the chat picker. Settings are saved per model or connection across chats. CLI clients control their own limits.
+
+![English model settings](docs/en/limits.png)
+
+- **Context window** includes input, history, tools and output. Increasing it uses more memory. An active GGUF model reloads when its window changes.
+- **Max output tokens** applies to each request. Leave it blank for automatic sizing or type a whole number from 32 up to one less than the window. Remaining context and provider limits can reduce the actual allowance. Changing only the output limit leaves the model loaded.
+- **Continue automatically** permits up to two additional requests for a partial text reply. Turn it off to pause at the first limit. You can resume with **Continue writing**. The official DeepSeek Chat Completions endpoint also offers reasoning effort controls.
+
+Keep all GGUF shards together. Reimporting another shard or scanning the same folder reuses the existing model. Different quantizations remain separate. No model files are concatenated or deleted.
+
 ## Try a small task
 
-Start with a disposable project. Ask Studio to add CSV import to an inventory dashboard and test empty rows, duplicate product IDs and low stock. Review the plan, approve the changes you want, and open the HTML file card to try the result. You can choose partners in **Team**, inspect proposed edits and review validation results before keeping a change.
+Start with a disposable project. Ask Studio to add CSV import to an inventory dashboard and test empty rows, duplicate product IDs and low stock. Review the plan, approve the changes you want, and open the HTML file card to try the result. You can choose partners in **… → Chat settings**, inspect proposed edits and review validation results before keeping a change.
 
 ![English MCP tool discovery filtered to SQLite](docs/en/tools.png)
 

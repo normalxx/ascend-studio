@@ -15,7 +15,7 @@ export async function connectMcp(runtime, entry, cwd) {
     pathToFileURL(join(modules, 'index.mjs'))
   )
   const client = new Client(
-    { name: 'ascend-studio', version: '0.10.0' },
+    { name: 'ascend-studio', version: '0.11.0' },
     { versionNegotiation: { mode: 'auto' } },
   )
   let transport

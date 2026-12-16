@@ -1,5 +1,7 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
+import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
+import {defaultTokens,maxWindow} from './model-settings.mjs'
 import {
   maskSecrets,
   displayText,
@@ -55,7 +57,6 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
-const agentName = () => 'Ascend'
 const names = {
   workspace: tr('工作台'),
   models: tr('模型与 API'),
@@ -67,6 +68,7 @@ const outcomes = {
   completed: tr('已完成'),
   failed: tr('失败'),
   interrupted: tr('已停止'),
+  paused: tr('待续写'),
   inProgress: tr('执行中'),
 }
 const cacheOutcomes = {
@@ -264,8 +266,8 @@ const policies = {
   auto: tr('自动'),
   chat: tr('仅对话'),
   plan: tr('只读规划'),
-  research: tr('调研与 MCP'),
-  build: tr('编写与 MCP'),
+  research: tr('调研'),
+  build: tr('编写'),
 }
 const protocols = {
   chat: 'Chat Completions',
@@ -413,7 +415,11 @@ function drawHistory() {
         b.setAttribute('aria-current', 'true')
       }
       b.append(el('strong', '', (s.pinned ? '★ ' : '') + diagnostic(tr(s.title))))
-      if (s.id === state.running) b.append(el('small', '', tr('执行中')))
+      const tail=s.messages.at(-1)
+      const flag=state.approvals.some(item=>item.sessionId===s.id)?tr('待确认'):
+        s.id===state.running?tr('执行中'):s.queue?.length?tr('队列已暂停'):
+        tail?.state==='paused'?tr('待续写'):tail?.state==='failed'?tr('失败'):''
+      if(flag)b.append(el('small','session-flag',flag))
       return b
     }),
   )
@@ -431,6 +437,7 @@ function drawHistory() {
     )
 }
 function selectSession(id) {
+  if($('session-menu').matches(':popover-open')) $('session-menu').hidePopover()
   selected = id
   if (id) localStorage.setItem('recent', id)
   $('prompt').value = id ? (localStorage.getItem('draft:' + id) ?? '') : ''
@@ -577,6 +584,7 @@ function renderFlow(article, m, s) {
     merging: tr('核对与汇总'),
     completed: tr('协作完成'),
     interrupted: tr('协作停止'),
+    paused: tr('待续写'),
     failed: tr('未能完成'),
   }
   const status = { ...outcomes, waiting: tr('等待依赖'), skipped: tr('已跳过') }
@@ -850,6 +858,8 @@ function renderFlow(article, m, s) {
             ? usage.input + tr(' 输入 / ') + usage.output + tr(' 输出')
             : '',
           tr('输入占用约 ') + percent + '%',
+          ctx.reserved ? tr('单次上限')+' '+ctx.reserved+
+            (ctx.outputLimit>ctx.reserved ? ' / '+ctx.outputLimit : '')+' tokens' : '',
           ctx.older ? tr('已压缩 ') + ctx.older + tr(' 轮') : '',
         ]
           .filter(Boolean)
@@ -1006,6 +1016,90 @@ async function switchChoice(id, provider, localId) {
       toast(tr('下次发送前会请你确认远程访问范围。'))
   }
 }
+let editingLimits
+function refreshLimits() {
+  const {local,active}=editingLimits
+  const size=$('window-size').valueAsNumber
+  const output=$('output-limit')
+  const valid=Number.isSafeInteger(size) && $('window-size').validity.valid
+  output.max=valid ? size-1 : ''
+  output.placeholder=valid ? tr('自动')+' · '+defaultTokens(local,size) : tr('自动')
+  for (const btn of $('limits-presets').children) {
+    btn.disabled=!!btn.value && (!valid || Number(btn.value)>=size)
+    btn.setAttribute('aria-pressed',String(btn.value===output.value))
+  }
+  const restart=active && valid && active.context!==size
+  $('limits-warning').textContent=restart ? tr('将重新加载模型。增大上下文会占用更多内存。')
+    : local ? tr('应用于使用此模型的所有对话。') : tr('应用于使用此连接的所有对话。请按服务端实际容量填写。')
+  $('limits-save').textContent=restart ? tr('保存并重载') : tr('保存')
+}
+async function editLimits(id, local) {
+  closePicker()
+  if (state.running || state.loading) return
+  const row=(local ? state.models : state.connections).find(x=>x.id===id)
+  if (!row) return
+  const profile=local ? await invoke('modelProfile',{id}) : null
+  if (local && !profile) return
+  const active=local && (state.selectedModel===id && state.engine ||
+    state.helperId===id && state.helper)
+  const values=local ? row.limits : row
+  const initial=profile?.context ?? 32768
+  editingLimits={id,local,active,initial}
+  $('limits-model').textContent=diagnostic(row.label)
+  $('window-size').max=maxWindow(local,profile?.limit)
+  $('window-size').value=active?.context ?? values?.context ?? initial
+  const output=$('output-limit')
+  output.value=values?.explicitMax ? values.max : ''
+  $('auto-continue').checked=values?.autoContinue!==false
+  $('think-effort').value=values?.effort ?? 'off'
+  $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
+  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384].map(value=>{
+    const b=button(value ? value/1024+'K' : tr('自动'),()=>{
+      output.value=value
+      refreshLimits()
+    },'segment')
+    b.type='button'
+    b.value=String(value)
+    return b
+  }))
+  const modal=$('limits-dialog')
+  modal.querySelector('.modal-status')?.remove()
+  refreshLimits()
+  modal.showModal()
+  output.focus()
+  output.select()
+}
+const limitsButton=(id,local)=>ico('Settings2',tr('模型参数'),()=>editLimits(id,local))
+$('limits-form').oninput=refreshLimits
+$('limits-reset').onclick=()=>{
+  $('window-size').value=editingLimits.initial
+  $('output-limit').value=''
+  $('auto-continue').checked=true
+  $('think-effort').value='off'
+  refreshLimits()
+}
+$('limits-form').onsubmit=async e=>{
+  e.preventDefault()
+  const {id,local}=editingLimits
+  const field=$('output-limit')
+  const ok=await invoke('saveLimits',{id,local,
+    context:$('window-size').valueAsNumber,
+    max:field.value==='' ? null : field.valueAsNumber,
+    autoContinue:$('auto-continue').checked,
+    effort:$('think-effort').value,
+  },$('limits-save'))
+  if (ok) {
+    $('limits-dialog').close()
+    toast(tr('模型参数已保存。'))
+  }
+}
+
+async function importWeights(action,source) {
+  const result=await invoke(action,{},source)
+  if (result?.skipped) toast(tr('已跳过不完整或无效的模型。')+' × '+result.skipped,true)
+  return result
+}
+
 const defaults = { style: 'balanced', length: 'auto' }
 async function replyChange(update) {
   const s = current()
@@ -1085,6 +1179,8 @@ function drawPicker() {
       detach.title = local ? tr('释放模型内存，保留文件') : tr('仅断开当前对话，不删除配置')
       line.append(detach)
     }
+    if (local || !provider.startsWith('account-'))
+      line.append(limitsButton(local ? localId : provider,local))
     list.append(line)
   }
   for (const model of state.models) {
@@ -1128,7 +1224,7 @@ $('engine-pill').onclick = async () => {
     return
   }
   if (s.messages.length || s.seed) {
-    toast(tr('新建任务后可更换工作区，已有对话会保留原目录。'))
+    dock.show('files')
     return
   }
   if (await invoke('selectWorkspace', { id: s.id })) $('prompt').focus()
@@ -1138,9 +1234,9 @@ $('quick-import').onclick = async () => {
   const id = selected,
     ids = new Set(state.models.map((m) => m.id))
   closePicker()
-  const result = await invoke('importModel', {})
+  const result = await importWeights('importModel')
   if (!result || id !== selected) return
-  const added = result.models.filter((m) => !ids.has(m.id))
+  const added = result.models.filter((m) => result.imported?.includes(m.id) || !ids.has(m.id))
   if (added.length === 1) await switchChoice(id, 'local', added[0].id)
   else if (!$('quick-model').disabled) picker.showPopover()
 }
@@ -1214,9 +1310,7 @@ function settings() {
 }
 function renderExtras(s) {
   $('session-controls').hidden = !s
-  if (s && s.provider !== 'local' && !connection(s.provider))
-    $('agent-label').title = tr('连接已移除，点击换用其他连接')
-  else $('agent-label').title = tr('协作与记忆')
+
   $('work-head').hidden = !s
   $('suggestions').hidden = !s || !!s.messages.length
   $('jump').hidden =
@@ -1230,11 +1324,7 @@ function renderExtras(s) {
       ? tr('新建任务后即可输入内容、切换模型或选择工作区。')
       : tr('用本地模型或已有 API 开始。')
   if (!s) return
-  $('agent-label').replaceChildren(
-    icon('Workflow'),
-    document.createTextNode(tr('协作')),
-    icon('ChevronDown'),
-  )
+
   $('quick-model').querySelector('span').textContent = state.loading
     ? tr('正在加载…')
     : modelName(s)
@@ -1248,13 +1338,7 @@ function renderExtras(s) {
   $('quick-policy').value = s.policy
   $('quick-policy').disabled = !!state.running
   $('quick-policy').title = describe[s.policy]
-  $('quick-tools').hidden =
-    ['chat', 'plan'].includes(s.policy) || !available().length
-  $('quick-tools').lastElementChild.textContent = 'MCP'
-  $('quick-tools').title =
-    tr('管理本会话的 MCP · 已选 ') +
-    s.tools.filter((x) => available().includes(x)).length +
-    tr(' 个服务')
+
   $('task-status').hidden = !state.loading
   $('task-status').textContent = state.loading
     ? tr('正在加载模型，可以继续输入…')
@@ -1307,55 +1391,27 @@ function enrich(article, m, s) {
     article.prepend(plan)
   }
   for (const change of m.changes ?? []) {
-    if (!change.undone && /\.(?:html?|xhtml)$/i.test(change.path)) {
-      const card = button(
-        '',
-        () =>
-          openPage(change.path, {
-            id: s.id,
-            messageId: m.id,
-            changeId: change.id,
-          }),
-        'page-card',
-      )
-      card.append(
-        icon('Play'),
-        el('strong', '', folderLabel(change.path)),
-        el('span', '', tr('打开预览')),
-        icon('ArrowRight'),
-      )
-      article.append(card)
+    if(change.undone) {
+      const record=el('details','tool change')
+      record.append(el('summary','',tr('已撤销 · ')+diagnostic(change.path)),coloredPatch(displayText(change.patch)))
+      article.append(record)
+      continue
     }
-    const d = el('details', 'tool change')
-    d.append(
-      el(
-        'summary',
-        '',
-        (change.undone ? tr('已撤销 · ') : tr('变更 · ')) + change.path,
-      ),
-      coloredPatch(displayText(change.patch)),
-    )
-    if (!change.undone)
-      d.append(
-        button(tr('撤销这次修改'), () =>
-          confirmAction(
-            tr('撤销文件修改'),
-            change.created
-              ? tr('将移除新建的 ') + change.path
-              : tr('将恢复修改前的 ') + change.path,
-            () =>
-              invoke('undoChange', {
-                id: s.id,
-                messageId: m.id,
-                changeId: change.id,
-              }),
-          ),
-        ),
-      )
-    article.append(d)
+    const path=change.path, html=/\.(?:html?|xhtml)$/i.test(path)
+    const group=el('div','delivery-card')
+    const card=button('',()=>html
+      ? openPage(path,{id:s.id,messageId:m.id,changeId:change.id})
+      : dock.show('results',path),html?'page-card':'page-card file-card')
+    const name=el('strong','',folderLabel(path))
+    name.title=diagnostic(path)
+    card.append(icon(html?'Play':'FileText'),name,el('span','',tr(html?'打开预览':'查看成果')))
+    const changes=button(tr('变更'),()=>dock.show('results',path,'diff',change.id),'review-change')
+    changes.title=tr('查看变更记录')
+    group.append(card,changes)
+    article.append(group)
   }
   if (
-    m.notice &&
+    m.notice && m.state!=='running' &&
     !(
       m.flow?.kind === 'html' &&
       m.flow.tasks.some((t) => t.status === 'running')
@@ -1374,10 +1430,6 @@ function enrich(article, m, s) {
     article.append(context)
   }
   const bar = el('div', 'message-actions')
-  if (m.role === 'assistant') {
-    if (m.state === 'running' && !m.notice && !m.flow?.tasks?.length)
-      bar.append(el('small', 'muted', tr('正在处理')))
-  }
   if (m.text)
     bar.append(
       ico('Copy', tr('复制消息'), async () => {
@@ -1391,11 +1443,11 @@ function enrich(article, m, s) {
     bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text)))
   if (m.state !== 'running')
     bar.append(ico('GitBranch', tr('从这里创建分支'), () => newSession(s, m.id)))
-  if (['failed', 'interrupted'].includes(m.state)) {
+  if (['paused', 'failed', 'interrupted'].includes(m.state)) {
     const prev = s.messages[s.messages.indexOf(m) - 1]
     if ((!m.resumeLocalId || m.resumeLocalId===s.localId) && m.resumeText && s.messages.at(-1) === m && (!m.resumeProvider || m.resumeProvider === s.provider))
       bar.append(button(tr('接着写'), () => insert(tr('继续'))))
-    if (prev?.role === 'user')
+    if (m.state!=='paused' && prev?.role === 'user')
       bar.append(button(tr('载入重试'), () => insert(prev.text)))
   }
   article.append(bar)
@@ -1457,6 +1509,7 @@ function renderApis() {
       '',
       [
         def,
+        limitsButton(c.id,false),
         button(tr('编辑'), () => apiEdit(c)),
         ico('Trash2', tr('移除连接'), () =>
           confirmAction(
@@ -1489,41 +1542,61 @@ function renderApis() {
     $('api-list').append(b)
   }
 }
-function testTool(server, tool) {
+function readableToolResult(text) {
+  try {
+    const parsed=JSON.parse(text)
+    if(parsed.content?.length && parsed.content.every(part=>part.type==='text'&&typeof part.text==='string'))
+      return parsed.content.map(part=>{
+        try {
+          const v=JSON.parse(part.text)
+          if(v && typeof v==='object')return JSON.stringify(v,null,2)
+        } catch {}
+        return part.text
+      }).join('\n\n')
+  } catch {}
+  return text
+}
+
+function testTool(server, tool, defaults) {
+  const sessionId=selected
+  const readFields=toolFields(tool,defaults,el)
+  $('tool-test').querySelector('details').open=false
   $('tool-name').textContent = serverLabel(server) + ' / ' + tool.name
-  $('tool-description').textContent = tool.description ?? ''
+  $('tool-description').textContent = english && server==='studio_local'?tool.name.replaceAll('_',' '):tool.description ?? ''
   $('tool-schema').textContent = JSON.stringify(tool.inputSchema, null, 2)
   $('tool-args').value = JSON.stringify(
     Object.fromEntries(
       (tool.inputSchema?.required ?? []).map((k) => [
         k,
-        tool.inputSchema.properties?.[k]?.default ?? '',
+        defaults?.[k] ?? tool.inputSchema.properties?.[k]?.default ?? '',
       ]),
     ),
     null,
     2,
   )
   $('tool-output').hidden = $('tool-attach').hidden = true
-  $('tool-test').onsubmit = async (e) => {
+  $('tool-output').value=''
+  const submit = async (e) => {
     e.preventDefault()
     let args
     try {
-      args = JSON.parse($('tool-args').value)
+      args = readFields()
     } catch {
       return toast(tr('请输入正确的 JSON 对象'), true)
     }
     const value = await invoke(
       'mcpTest',
-      { id: selected, name: server, tool: tool.name, args },
+      { id: sessionId, name: server, tool: tool.name, args },
       e.submitter,
     )
-    if (value) {
+    if (value && $('tool-test').onsubmit===submit && $('inspect-dialog').open) {
       $('tool-output').hidden = false
-      $('tool-output').value = displayText(value.text)
+      $('tool-output').value = displayText(defaults!=null?readableToolResult(value.text):value.text)
       $('tool-attach').hidden = !current()
       $('tool-output').classList.toggle('error', value.failed)
     }
   }
+  $('tool-test').onsubmit=submit
   $('inspect-dialog').showModal()
 }
 
@@ -1608,7 +1681,7 @@ function render() {
     pill.dataset.state = 'folder'
     pill.title =
       now.messages.length || now.seed
-        ? tr('当前工作区 · 新建任务可更换目录')
+        ? tr('浏览工作区文件')
         : tr('选择工作区')
     pill.lastElementChild.textContent = /[\\/]projects[\\/]scratch$/i.test(
       now.workspace,
@@ -1640,6 +1713,7 @@ function render() {
     : tr('返回执行中的任务')
   $('jump').onclick = () => selectSession(state.running)
   if (view === 'workspace') renderWork(now)
+  else dock.update(null,false)
   if (view === 'models') renderModels()
   if (view === 'mcp') renderMcp()
 }
@@ -1666,7 +1740,7 @@ function canSend(session) {
   return (
     !!session &&
     !!$('prompt').value.trim() &&
-    !state.running &&
+    (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember ||
       (session.provider === 'local'
@@ -1685,8 +1759,7 @@ function renderWork(session) {
   $('workspace-path').removeAttribute('title')
   $('work-empty').hidden = Boolean(session)
   $('compose').hidden = !session
-  $('agent-label').hidden = !session
-  $('agent-label').textContent = session ? agentName(session.runtime) : ''
+
   const transcript = $('transcript')
   const wasAtEnd =
     transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <
@@ -1707,13 +1780,7 @@ function renderWork(session) {
       if (message.role === 'assistant' && message.state !== 'running')
         renderAnswer(body, displayText(message.text), message, session)
       else
-        body.textContent =
-          displayText(message.text) ||
-          (message.state === 'running' &&
-          !message.notice &&
-          !message.flow?.tasks.length
-            ? tr('正在执行…')
-            : '')
+        body.textContent = displayText(message.text)
       article.append(body)
       for (const tool of message.tools ?? []) {
         const details = el('details', 'tool')
@@ -1741,6 +1808,8 @@ function renderWork(session) {
           )
         article.append(details)
       }
+      if (message.state==='paused')
+        article.append(el('div','muted',tr('已到单次输出上限，已保留正文。')))
       if (message.error)
         article.append(el('div', 'error', diagnostic(statusText(message.error))))
       if (message.state === 'interrupted')
@@ -1761,7 +1830,7 @@ function renderWork(session) {
       ? boundModel(session)
       : connection(session?.provider)
   )
-    ? tr('描述要完成的任务…')
+    ? (state.running===selected ? tr('补充下一条要求，回车加入队列…') : tr('描述任务，输入 @ 引用工作区文件…'))
     : tr('可以先输入任务，发送前在下方选择模型…')
   const read = session?.kv?.read
   const write = session?.kv?.write
@@ -1778,6 +1847,7 @@ function renderWork(session) {
   )
   if (detail && $('cache-state').textContent)
     detail.append(el('p', '', $('cache-state').textContent))
+  dock.update(session,true)
   const activeApprovals = state.approvals.filter(
     (row) => row.sessionId === selected,
   )
@@ -2064,9 +2134,11 @@ function renderModels() {
       remove.disabled = active || helping || state.loading
       const { row } = item(
         diagnostic(model.label) + (helping ? tr(' · 协作中') : ''),
-        model.size == null ? tr('分片不可用') : (model.size / 1024 ** 3).toFixed(2) + ' GiB',
+        model.size == null ? tr('分片不可用') :
+          (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
+          (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
         '',
-        [remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
+        [limitsButton(model.id,true), remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
       )
       return row
     }),
@@ -2488,7 +2560,33 @@ $('archived').onclick = () => {
   $('archived').classList.toggle('selected', archived)
   drawHistory()
 }
-$('settings').onclick = $('quick-tools').onclick = settings
+$('settings').onclick = settings
+const sessionMenu=$('session-menu'), more=$('more-session')
+function alignSessionMenu(){
+  const r=more.getBoundingClientRect()
+  sessionMenu.style.top=Math.round(r.bottom+9)+'px'
+  sessionMenu.style.right=Math.max(12,Math.round(innerWidth-r.right))+'px'
+}
+sessionMenu.onbeforetoggle=e=>{if(e.newState==='open')alignSessionMenu()}
+sessionMenu.addEventListener('click',e=>{
+  if(e.target.closest('button'))sessionMenu.hidePopover()
+},true)
+sessionMenu.onkeydown=e=>{
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
+  e.preventDefault()
+  const list=[...sessionMenu.querySelectorAll('button')]
+  const i=list.indexOf(document.activeElement)
+  list[e.key==='Home'?0:e.key==='End'?list.length-1:
+    (i+(e.key==='ArrowDown'?1:-1)+list.length)%list.length].focus()
+}
+more.onkeydown=e=>{
+  if(['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault()
+    sessionMenu.showPopover()
+    sessionMenu.querySelector(e.key==='ArrowDown'?'button:first-child':'button:last-child').focus()
+  }
+}
+window.addEventListener('resize',()=>{if(sessionMenu.matches(':popover-open'))alignSessionMenu()})
 $('settings-form').onsubmit = async (e) => {
   e.preventDefault()
   const f = new FormData(e.target)
@@ -2520,11 +2618,7 @@ $('quick-policy').onchange = async () => {
 $('export').onclick = async () => {
   if (await invoke('exportSession', { id: selected })) toast(tr('已导出 Markdown'))
 }
-$('agent-label').onclick = () => {
-  if (current().provider !== 'local' && !connection(current().provider))
-    $('quick-model').click()
-  else settings()
-}
+
 $('fork').onclick = () => newSession(current())
 $('skill').onclick = () => go('library')
 $('attach').onclick = async () => {
@@ -2637,13 +2731,16 @@ $('chat-form').onsubmit = async (e) => {
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
-  const result = await invoke('run', { id, text })
+  const enqueue=state.running===id
+  const result = enqueue
+    ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
+    : await invoke('run',{id,text})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
-    !state.sessions
+    (enqueue || !state.sessions
       .find((s) => s.id === id)
-      ?.messages.some((m) => m.text === text)
+      ?.messages.some((m) => m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
@@ -2669,6 +2766,10 @@ function palette() {
     [tr('切换主题'), () => $('theme').click()],
     ...(current()
       ? [
+          [tr('查看任务成果'), () => { go('workspace');dock.show('results') }],
+          [tr('查看执行过程'), () => { go('workspace');dock.show('activity') }],
+          [tr('浏览工作区文件'), () => { go('workspace');dock.show('files') }],
+          [tr('运行内置工具'), () => { go('workspace');dock.show('tools') }],
           [tr('项目记忆'), () => memoryDialog()],
           [tr('会话设置'), settings],
           [tr('创建分支'), () => newSession(current())],
@@ -2731,8 +2832,8 @@ $('prompt').onkeydown = (e) => {
   if (!e.repeat && !$('send').disabled) $('chat-form').requestSubmit()
 }
 $('stop').onclick = (e) => invoke('cancel', {}, e.target)
-$('add-model').onclick = (e) => invoke('importModel', {}, e.target)
-$('add-model-dir').onclick = (e) => invoke('importDirectory', {}, e.target)
+$('add-model').onclick = (e) => importWeights('importModel', e.target)
+$('add-model-dir').onclick = (e) => importWeights('importDirectory', e.target)
 $('stop-model').onclick = async (e) => {
   await invoke('stopModel', {}, e.target)
   state = await root.invoke('state')
@@ -2779,6 +2880,8 @@ $('content-attach').onclick = () => {
   $('prompt').focus()
 }
 
+const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
+  testTool,serverLabel,getState:()=>state,current})
 root.onEvent((event) => {
   if (event.type === 'studio:state') {
     state = event.data

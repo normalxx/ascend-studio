@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm, appendFile } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, appendFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AscendCore, readModelProfile, verifyCore } from './engine.mjs'
+import { modelLimits, outputBudget } from './model-settings.mjs'
+import { AscendCore, readModelProfile, verifyCore, inspectModels, reconcileModels } from './engine.mjs'
 
 const dir = await mkdtemp(join(tmpdir(), 'ascend-core-'))
 const part = n => join(dir, 'model-0000' + n + '-of-00002.gguf')
@@ -23,10 +24,24 @@ try {
   await writeFile(part(1), header)
   await assert.rejects(readModelProfile(part(1)),/2\/2/)
   await writeFile(part(2), header)
-  await assert.rejects(readModelProfile(part(2)),/第一片/)
+  // Windows may expose TEMP via an 8.3 alias. The loader returns a canonical path.
+  assert.equal((await readModelProfile(part(2))).path, await realpath(part(1)))
   const p = await readModelProfile(part(1))
   assert.equal(p.family,'qwen4')
   assert.equal(p.size,header.length*2)
+  const group = await inspectModels([part(2),part(1),part(2)])
+  assert.equal(group.found.length,1)
+  assert.equal(group.found[0].label,'model')
+  assert.equal(group.found[0].shards,2)
+  const old = {models:[1,2].map(id=>({id,path:part(id),label:'model-0000'+id+'-of-00002.gguf'})),
+    selectedModel:2,defaultLocalId:2,sessions:[{localId:2,messages:[{resumeLocalId:2}]}]}
+  await reconcileModels(old)
+  assert.equal(old.models.length,1)
+  assert.equal(old.models[0].label,'model')
+  assert.equal(old.selectedModel,1)
+  assert.equal(old.defaultLocalId,1)
+  assert.equal(old.sessions[0].localId,1)
+  assert.equal(old.sessions[0].messages[0].resumeLocalId,1)
   await appendFile(part(2),'different')
   assert.notEqual(p.identity,(await readModelProfile(part(1))).identity)
   const props = {engine:'infflow', model_alias:'ascend-local',
@@ -65,3 +80,16 @@ const messages = Array.from({length:60},(_,i)=>({role:i%2?'assistant':'user',sta
 const fit = fitHistory(messages,'重要约定',960)
 assert.ok(fit.older > 0)
 console.log('PASS private memory and context trimming')
+
+for (const max of [0,-1,31,32.1,NaN,4096,8192]) {
+  assert.throws(()=>modelLimits({context:4096,max},true))
+}
+assert.throws(()=>modelLimits({context:16384,max:128},true,8192))
+const limits = modelLimits({context:8192,max:3072},true)
+const m = {...limits,builtin:true}
+assert.equal(outputBudget(m,'final','chat',{length:'long'}),3072)
+assert.equal(outputBudget(m,'final','chat',{length:'short'}),512)
+assert.equal(outputBudget(m,'page','build',{},4096),3072)
+assert.equal(outputBudget(m,'memory','chat',{}),480)
+assert.equal(modelLimits({context:8192,max:null},true).explicitMax,false)
+console.log('PASS output limits and model settings')
