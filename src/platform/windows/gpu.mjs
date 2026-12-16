@@ -1,0 +1,32 @@
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { capture } from '../../core/process.mjs'
+
+const drivers = {
+  cuda: { library: 'nvcuda.dll', adapter: /NVIDIA/i },
+  vulkan: { library: 'vulkan-1.dll', adapter: /AMD|Radeon|Intel|NVIDIA|GeForce/i },
+}
+export const backends = Object.freeze(Object.keys(drivers))
+
+export function serverPath(runtime, backend) {
+  if (!backends.includes(backend)) throw new Error('Unsupported GPU backend')
+  return join(runtime, 'ascend', backend, 'ascend-server.exe')
+}
+
+export async function devices(runtime) {
+  const system = join(process.env.SystemRoot ?? 'C:/Windows', 'System32')
+  const displays = await capture('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_VideoController | ForEach-Object Name',
+  ]).then(value => value.split(/\r?\n/).filter(Boolean)).catch(() => [])
+  return backends.map(backend => {
+    const host = serverPath(runtime, backend)
+    const installed = existsSync(host) &&
+      existsSync(join(dirname(host), 'engines', 'infflow', 'infflow.dll'))
+    const { library, adapter } = drivers[backend]
+    const ready = installed && existsSync(join(system, library))
+    const names = ready ? displays.filter(name => adapter.test(name)) : []
+    if (ready && !displays.length) names.push(backend.toUpperCase())
+    return { backend, installed, names }
+  })
+}

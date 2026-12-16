@@ -2,11 +2,11 @@
 
 ## Connection paths
 
-`connections.mjs` validates endpoints and forwards requests through a short-lived local relay. The client accepts explicit API paths. For a loopback Chat Completions or Responses endpoint with only an origin, Studio adds `/v1`. A local Chat Completions server may advertise its per-sequence context in `/props`. The probe sends no credentials and can only reduce the saved budget for that request.
+`src/models/connections.mjs` validates endpoints and forwards requests through a short-lived local relay. The client accepts explicit API paths. For a loopback Chat Completions or Responses endpoint with only an origin, Studio adds `/v1`. A local Chat Completions server may advertise its per-sequence context in `/props`. The probe sends no credentials and can only reduce the saved budget for that request.
 
 For streaming replies, the relay times out after 90 seconds without initial output or 45 seconds without progress. A heartbeat is insufficient. Reasoning tokens count as progress. The overall request timeout is 15 minutes. Compatible JSON chat replies are converted into streamed messages when necessary.
 
-`cloud-worker.mjs` detects installed CLI programs. For a nonstandard installation, set an absolute path to the relevant executable or Node entry point before starting Studio. Shell wrappers are unsupported.
+`src/agents/clients/cloud-worker.mjs` detects installed CLI programs. For a nonstandard installation, set an absolute path to the relevant executable or Node entry point before starting Studio. Shell wrappers are unsupported.
 
 | Program | Override |
 | --- | --- |
@@ -18,16 +18,16 @@ A detected CLI can still require login, configuration, or a paid account. Studio
 
 ## Local inference and memory
 
-The optional native adapter in `engine.mjs` expects an independently installed Ascend Core runtime, including its companion libraries and compatible GPU driver. It looks for `runtime/ascend/cuda/ascend-server.exe` or `runtime/ascend/vulkan/ascend-server.exe` and verifies the backend's protocol identifiers. The source checkout alone supports model APIs without this runtime. Do not replace the executable with a server that has a different launch contract.
+The optional native adapter in `src/models/engine.mjs` expects an independently installed Ascend Core runtime, including its companion libraries and compatible GPU driver. It looks for `runtime/ascend/cuda/ascend-server.exe` or `runtime/ascend/vulkan/ascend-server.exe` and verifies the backend's protocol identifiers. The source checkout alone supports model APIs without this runtime. Do not replace the executable with a server that has a different launch contract.
 
 The optional semantic encoder expects [multilingual-e5-small](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78). To use it, review the model license and copy `config.json`, `tokenizer.json`, `tokenizer_config.json` and `onnx/model_quantized.onnx` into `runtime/semantic/model/` with no subdirectories. Run `node scripts/verify-memory.mjs` before use. Missing weights leave semantic search unavailable.
 
 ## Implementation map
 
-- `main.mjs` and `preload.cjs` connect the desktop UI to the session manager.
-- `unified.mjs` and `studio-agent.mjs` handle model selection, request budgets, continuation and tool calls.
-- `integration.mjs`, `collab.py` and `runtime/collaboration/` schedule file edits and validation.
-- `workbench.mjs`, `mcp.mjs` and `web-preview.mjs` implement tool discovery, workspace operations and preview checks.
+- `src/desktop/main.mjs` and `src/desktop/preload.cjs` connect the desktop UI to the session manager.
+- `src/agents/unified.mjs` and `src/agents/studio-agent.mjs` handle model selection, request budgets, continuation and tool calls.
+- `src/agents/collaboration/integration.mjs`, `src/agents/collaboration/collab.py` and `src/agents/collaboration/` schedule file edits and validation.
+- `src/tools/workbench.mjs`, `src/tools/mcp.mjs` and `src/desktop/web-preview.mjs` implement tool discovery, workspace operations and preview checks.
 
 ## 中文说明
 

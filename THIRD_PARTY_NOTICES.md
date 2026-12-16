@@ -4,8 +4,8 @@ The project license covers original Ascend Studio work. Software from other auth
 
 | Distributed source | Origin and license |
 | --- | --- |
-| Icon geometry in `icons.mjs` | [Lucide](https://github.com/lucide-icons/lucide) and Feather-derived artwork, [license and attribution](licenses/lucide.txt) |
-| Bundled renderer in `markdown.mjs` | [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3, [MIT](licenses/markdown-it-LICENSE.txt) |
+| Icon geometry in `src/ui/vendor/icons.mjs` | [Lucide](https://github.com/lucide-icons/lucide) and Feather-derived artwork, [license and attribution](licenses/lucide.txt) |
+| Bundled renderer in `src/ui/vendor/markdown.mjs` | [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3, [MIT](licenses/markdown-it-LICENSE.txt) |
 | URL and entity code in the renderer | [mdurl](licenses/mdurl-LICENSE.txt) and [entities](licenses/entities-LICENSE.txt) |
 | Bundle helpers | [Rolldown](licenses/rolldown-LICENSE.txt) and [Oxc runtime](licenses/oxc-project-runtime-LICENSE.txt) |
 

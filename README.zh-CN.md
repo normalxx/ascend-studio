@@ -52,6 +52,12 @@ npm start
 
 协作模型、工具权限和指令统一在「… → 会话设置」中管理。同一菜单也可打开项目记忆、创建分支和导出 Markdown。
 
+## 项目目录
+
+`src/core`、`src/agents`、`src/models` 和 `src/tools` 存放共享逻辑。`src/desktop` 管理桌面进程，
+通过受限接口连接 `src/ui`。目前支持 Windows x64，macOS 已预留目录。
+详见[目录说明和测试命令](docs/architecture.md)。
+
 ## 模型参数
 
 点对话框下方的模型名，再点 GGUF 模型或 API 右侧的调节图标。参数按模型或连接保存，对使用它的所有会话生效。命令行客户端自行管理输出限制。

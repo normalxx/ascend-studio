@@ -3,7 +3,7 @@
   "productName": "Ascend Studio",
   "version": "0.11.0",
   "type": "module",
-  "main": "main.mjs",
+  "main": "src/desktop/main.mjs",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "devDependencies": {
@@ -12,6 +12,9 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "electron .",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "test:unit": "node scripts/test.mjs unit",
+    "test:integration": "node scripts/test.mjs integration",
+    "test:e2e": "node scripts/test.mjs e2e"
   }
 }
