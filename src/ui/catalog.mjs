@@ -3,6 +3,8 @@ import {english, tr} from './locale.mjs'
 const capacity = n => (n / 2**30).toFixed(1) + ' GiB'
 const size = n => (n / 1e9).toFixed(2) + ' GB'
 const fit = {
+  missingPack:'加载需要配套的 DFlash2 运行时。',
+  device:'此版本需要支持的 Blackwell 显卡。',
   recommended:'推荐', runtime:'未检测到本地推理后端，下载后需另行安装。',
   busy:'当前内存或显存较紧张，建议先释放资源。', memory:'内存或显存可能不足。',
   unknown:'显存或后端兼容性待确认。',
@@ -72,22 +74,25 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
   function render() {
     if (!data) return
     source.disabled = folder.disabled = Boolean(task?.active)
-    const suggested = data.models.find(m=>!m.draft && m.fit==='recommended' && m.enough) || data.models[0]
+    const fits = m => !m.draft && m.fit==='recommended' && m.enough && m.room && !m.conflict
+    const suggested = data.models.find(m=>!m.packed && fits(m)) || data.models[0]
+    const primary = data.models.find(m=>m.packed && fits(m)) || suggested
     rows.replaceChildren()
-    for (const m of data.models) {
+    for (const m of [...data.models].sort((a,b)=>Number(b.packed)-Number(a.packed))) {
       const current = task?.id === m.id && task
-      if (!m.draft && m !== suggested && !all.checked && !current && !m.saved) continue
+      if (!m.packed && !m.draft && m !== suggested && !all.checked && !current && !m.saved) continue
       const row = el('div','catalog-line catalog-model')
       const body = el('div')
       body.append(el('strong','',m.name+' · '+m.quant),
-        el('small','',`GGUF · ${size(m.size)} · ${m.count === 1 ? tr('单文件') : m.count + ' ' + tr('分片')} · Unsloth · Apache-2.0`))
+        el('small','',`${m.packed?'INT8 KV':'GGUF'} · ${size(m.size)} · ${m.count === 1 ? tr('单文件') : m.count + ' ' + tr('分片')} · ${m.packed?'jesdga':'Unsloth'} · Apache-2.0`))
       const reason = m.conflict ? status.conflict : !m.enough ? status.disk :
         !m.room ? '缓存空间可能不足，请先释放磁盘空间。' :
-        m.draft ? '可选草稿模型，需搭配 Qwen4 主模型和 CUDA 转换组件。' : fit[m.fit]
-      const ok = reason === fit.recommended
+        m.draft ? '可选草稿模型，仅适配 Qwen4 GGUF，需 CUDA 转换组件。' : fit[m.fit]
+      const ok = m === primary && reason === fit.recommended
+      const summary = !ok && reason === fit.recommended ? tr('可用') : tr(reason)
       if (!m.registered) {
         const memory = !m.draft && m.fit === 'memory' && reason !== fit.memory
-        body.append(el('small',ok?'recommended':'', (memory ? tr(fit.memory) + ' ' : '') + tr(reason)))
+        body.append(el('small',ok?'recommended':'', (ok && m.packed ? tr('高速模式 · ') : '') + (memory ? tr(fit.memory) + ' ' : '') + summary))
       }
       if (current?.active) {
         const bar = el('progress')
@@ -116,7 +121,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
     if (event.type === 'studio:state' && !panel.hidden && data && !task?.active) {
       if (data.models.some(m => m.draft && m.registered && !event.data.draftName) ||
           data.models.some(m => !m.draft && m.registered &&
-          !event.data.models.some(row => row.label.toLowerCase() === m.id))) refresh()
+          !event.data.models.some(row => row.id === m.registeredId))) refresh()
     }
     if (event.type !== 'model:download') return
     generation++

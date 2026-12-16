@@ -41,44 +41,60 @@ export const catalog = [
         sha256:'09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6'},
     ],
   },
+  {
+    id: 'qwen4-35b-a3b-nvfp4', packed:true,
+    name:'Qwen4-35B-A3B', quant:'NVFP4 · DFlash2', ram:30, vram:7.5,
+    parts:[{name:'Qwen4-35B-A3B-NVFP4.ascend', size:34384266513,
+      sha256:'09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0'}],
+  },
 ]
 
 export function resolveDownload(id, source) {
   const model = catalog.find(m => m.id === id)
   if (!model || !Object.hasOwn(sources, source)) throw Error('Unknown model or source')
+  if (model.packed) {
+    const url = sources[source]+'/jesdga/Qwen4-35B-A3B-Basalt/resolve/'+
+      'e986e975935d96b01f491dd9f9bf4ca9dce112d5/Qwen4-35B-A3B-NVFP4.basalt'
+    return {...model,parts:[{...model.parts[0],url}]}
+  }
   const base = [sources[source], repository, 'resolve', revision, model.draft ? 'MTP' : model.quant].join('/')
   return { ...model, parts: model.parts.map(p => ({ ...p, url: base + '/' + p.name })) }
 }
 
-// Conservative guidance for the default 8K context. Static capacity is not a
+// Conservative guidance for GGUF at 8K and NVFP4 at its reference context. Static capacity is not a
 // promise of speed, so report current pressure and unknown adapters separately.
 export function suitability(model, hw) {
-  if (!hw.cuda && !hw.vulkan) return 'runtime'
+  if (model.packed) {
+    if (!hw.packed) return 'missingPack'
+    if (!Number.isFinite(hw.gpu?.capability)) return 'unknown'
+    if (hw.gpu.capability < 12 || hw.gpu.capability >= 13) return 'device'
+  }
+  if (!model.packed && !hw.cuda && !hw.vulkan) return 'runtime'
   if (hw.ram < model.ram * GiB) return 'memory'
-  if (!hw.cuda || !hw.gpu) return 'unknown'
+  if ((!hw.cuda && !model.packed) || !hw.gpu) return 'unknown'
   if (hw.gpu.total < model.vram * GiB) return 'memory'
   if (hw.available < model.ram * .60 * GiB || hw.gpu.free < 6 * GiB) return 'busy'
   return 'recommended'
 }
 
-export async function describeCatalog(directory, devices, cacheRoot = directory) {
+export async function describeCatalog(directory, devices, cacheRoot = directory, packed = false) {
   await mkdir(directory, {recursive: true})
   const ready = name => devices.some(d => d.backend === name && d.names.length)
   const [disk, cache, target, root, gpu] = await Promise.all([
     statfs(directory), statfs(cacheRoot), stat(directory), stat(cacheRoot),
-    ready('cuda') ? platform.cudaMemory() : null,
+    ready('cuda') || packed ? platform.cudaMemory() : null,
   ])
-  const hw = {ram: totalmem(), available: freemem(), cuda: ready('cuda'),
+  const hw = {packed, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
     vulkan: ready('vulkan'), gpu, disk: disk.bavail * disk.bsize,
     cache: cache.bavail * cache.bsize}
   const models = await Promise.all(catalog.map(async model => {
     const {id, name, quant, parts} = model
     const status = await inventory(join(directory,id), parts)
     // Cache estimates include room to convert the draft before publication.
-    const extra = model.draft ? 2 : 17
+    const extra = model.packed ? 0 : model.draft ? 2 : 17
     const shared = target.dev === root.dev
     const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
-    return {id, name, quant, draft: !!model.draft, count: parts.length, room,
+    return {id, name, quant, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
       fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, hw),
       ...status, enough: status.required <= hw.disk}
   }))

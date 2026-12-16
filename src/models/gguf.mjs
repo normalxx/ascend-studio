@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { open, realpath } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { fullModel, readPack } from './qwen4-pack.mjs'
 import { platform } from '../platform/index.mjs'
 
 // The adapter owns exact geometry checks and memory planning. Only read a
@@ -67,7 +68,7 @@ export function modelGroup(path) {
 export async function inspectModels(paths) {
   const groups = new Map(), skipped = []
   for (const path of paths) {
-    if (!/\.gguf$/i.test(path) || /^(?:mmproj|mtp)[-_.]/i.test(basename(path))) continue
+    if (!fullModel.test(path) && !/\.gguf$/i.test(path) || /^(?:mmproj|mtp)[-_.]/i.test(basename(path))) continue
     try {
       const {first,key} = modelGroup(await realpath(path))
       if (!groups.has(key)) groups.set(key, first)
@@ -100,7 +101,7 @@ export async function reconcileModels(data) {
       continue
     }
     groups.set(group.key, item)
-    if (group.shards===1 && !splitName.test(item.path) && item.family) continue
+    if (!fullModel.test(item.path) && group.shards===1 && !splitName.test(item.path) && item.family) continue
     if (!item.label || splitName.test(item.label)) item.label = group.label
     item.path = group.first
     item.shards = group.shards
@@ -109,6 +110,7 @@ export async function reconcileModels(data) {
       item.path = profile.path
       item.size = profile.size
       item.family = profile.family
+      if (fullModel.test(item.path)) item.label = profile.label
     } catch { item.size=null }
   }
   data.models = [...groups.values()]
@@ -126,6 +128,7 @@ export async function readModelProfile(modelPath) {
   const path = await realpath(group.first).catch(() => {
     throw Error('无法打开模型分片 1/' + group.shards + '，请确认文件完整。')
   })
+  if (fullModel.test(path)) return readPack(path)
   if (!/\.gguf$/i.test(path)) throw Error('请选择 GGUF 文件。')
   const parts = path.match(splitName)
   const count = modelGroup(path).shards

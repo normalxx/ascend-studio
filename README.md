@@ -65,7 +65,9 @@ GPU, storage and local runtime detection. Choose a destination and source. Use *
 to see larger downloads. A split GGUF appears once after all parts pass SHA-256 checks.
 Pause and resume in the same folder, including after restarting Studio.
 
-For Qwen4-35B-A3B, start with UD-Q4_K_M. The optional Q8_0 MTP download is a draft
+For Qwen4-35B-A3B on a supported Blackwell GPU, **NVFP4 · DFlash2** uses
+a full 34.38 GB `.ascend` model with INT8 KV and adaptive expert residency.
+It requires the separate CUDA worker. For direct GGUF loading, start with UD-Q4_K_M. The optional Q8_0 MTP download is a draft
 model. It requires a matching Windows CUDA runtime and converter. See
 [local model setup](docs/qwen4.md) for storage, runtime requirements and limitations.
 

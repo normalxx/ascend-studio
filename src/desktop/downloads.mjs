@@ -4,19 +4,21 @@ import { downloadModel } from '../models/download.mjs'
 import { modelGroup } from '../models/gguf.mjs'
 
 export class ModelDownloads {
-  constructor({directory, models, register, broadcast, cacheRoot}) {
-    Object.assign(this, {directory, models, register, broadcast, cacheRoot})
+  constructor({directory, models, register, broadcast, cacheRoot, packed = () => false}) {
+    Object.assign(this, {directory, models, register, broadcast, cacheRoot, packed})
   }
 
   async list(devices) {
     const dir = this.directory()
-    const catalog = await describeCatalog(dir, devices, this.cacheRoot)
+    const catalog = await describeCatalog(dir, devices, this.cacheRoot, this.packed())
     for (const model of catalog.models) {
       const {parts} = resolveDownload(model.id,'huggingface')
       const key = modelGroup(join(dir, model.id, parts[0].name)).key
-      model.registered = model.complete && this.models().some(row => {
+      const registered = model.complete && this.models().find(row => {
         try { return modelGroup(row.path).key === key } catch { return false }
       })
+      model.registered = Boolean(registered)
+      model.registeredId = registered?.id
     }
     return {...catalog, folder: basename(dir) || dir, transfer: this.status}
   }

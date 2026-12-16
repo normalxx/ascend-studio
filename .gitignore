@@ -10,6 +10,7 @@ runtime/studio-tools/tools.cjs*
 runtime/studio-tools/modules.json
 *.gguf
 *.ascend
+*.nvfp4
 *.part
 *.basalt
 *.onnx

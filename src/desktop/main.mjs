@@ -96,6 +96,7 @@ function broadcast(event) {
 }
 const downloads = new ModelDownloads({
   cacheRoot:statePath,
+  packed: () => existsSync(platform.qwen4Host(runtime)),
   directory: () => data.downloadDirectory || join(statePath, 'models'),
   models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
   register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
@@ -958,7 +959,16 @@ const actions = {
     return content.join('\n\n')
   },
   state: () => snapshot(),
-  devices: () => engine.devices(),
+  async devices() {
+    const devices = await engine.devices()
+    if (!devices.some(d=>d.backend==='cuda' && d.names.length) &&
+        existsSync(platform.qwen4Host(runtime))) {
+      const gpu = await platform.cudaMemory()
+      if (gpu?.capability >= 12 && gpu.capability < 13)
+        return [...devices,{backend:'CUDA · DFlash2',names:['DFlash2']}]
+    }
+    return devices
+  },
   modelCatalog: async () => downloads.list(await engine.devices()),
   async chooseModelFolder() {
     if (downloads.controller) return false
@@ -989,7 +999,7 @@ const actions = {
   async importModel() {
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile','multiSelections'],
-      filters: [{name:'GGUF',extensions:['gguf']}],
+      filters: [{name:'GGUF / Qwen4 NVFP4',extensions:['gguf','ascend','nvfp4','basalt']}],
     })
     if (result.canceled) return snapshot()
     return registerModels(result.filePaths)
@@ -999,7 +1009,7 @@ const actions = {
     if (result.canceled) return snapshot()
     const folder = result.filePaths[0]
     const entries = await readdir(folder,{withFileTypes:true})
-    return registerModels(entries.filter(e=>e.isFile()).map(e=>join(folder,e.name)))
+    return registerModels(entries.filter(e=>e.isFile() && e.name.toLowerCase()!=='experts.ascend').map(e=>join(folder,e.name)))
   },
   async saveLimits({id, local, context, max, autoContinue, effort}) {
     await draftChange

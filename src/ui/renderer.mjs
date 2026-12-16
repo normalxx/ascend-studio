@@ -2144,7 +2144,7 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
@@ -2159,7 +2159,7 @@ function renderModels() {
       el(
         'div',
         'surface section-empty',
-        tr('下载模型或导入本地 GGUF 即可开始。'),
+        tr('下载模型或导入本地模型即可开始。'),
       ),
     )
 }

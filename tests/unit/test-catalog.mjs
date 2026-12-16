@@ -20,9 +20,9 @@ assert.throws(()=>resolveDownload('../outside','mirror'))
 assert.throws(()=>resolveDownload(small.id,'constructor'))
 for (const model of catalog) {
   for(const p of resolveDownload(model.id,'huggingface').parts) {
-    assert.match(p.url,/^https:\/\/huggingface\.co\/unsloth\/.*\/resolve\/[a-f0-9]{40}\//)
+    assert.match(p.url,/^https:\/\/huggingface\.co\/(?:unsloth|jesdga)\/.*\/resolve\/[a-f0-9]{40}\//)
     assert.match(p.sha256,/^[a-f0-9]{64}$/)
-    assert.match(p.name,/^[a-z0-9_.-]+\.gguf$/i)
+    assert.match(p.name,/^[a-z0-9_.-]+\.(?:gguf|ascend)$/i)
   }
 }
 const dir=await mkdtemp(join(tmpdir(),'ascend-transfer-'))

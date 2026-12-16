@@ -64,7 +64,9 @@ npm start
 可更改目录和下载源，勾选「显示所有规格」查看其他版本。分片 GGUF 全部通过 SHA-256
 校验后合并显示为一个模型。暂停或重启 Studio 后可在同一目录继续下载。
 
-Qwen4-35B-A3B 建议先试 UD-Q4_K_M。可选的 Q8_0 MTP 是草稿模型，需要配套的
+支持的 Blackwell 显卡可选择 **NVFP4 · DFlash2**。完整模型为 34.38 GB 的
+`.ascend` 文件，配套 CUDA 运行时启用 INT8 KV 和专家动态驻留。
+直接加载 GGUF 可先试 UD-Q4_K_M。可选的 Q8_0 MTP 是草稿模型，需要配套的
 Windows CUDA 运行时和转换组件。详见[本地部署说明](docs/qwen4.md)。
 
 ![模型空间中的内存与磁盘提示](docs/zh/catalog.png)

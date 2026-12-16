@@ -156,7 +156,7 @@
               </button>
               <button data-go="models">
                 <i data-i="HardDrive"></i><strong>本地推理</strong
-                ><small>导入 GGUF 模型</small><i data-i="ArrowRight"></i>
+                ><small>导入本地模型</small><i data-i="ArrowRight"></i>
               </button>
             </div>
             <button class="primary" id="empty-session">
@@ -253,7 +253,7 @@
           <div class="actions">
             <button id="catalog-toggle" aria-expanded="false" aria-controls="catalog" class="secondary"><i data-i="Download"></i>下载模型</button>
             <button id="add-model-dir" class="secondary">导入目录</button
-            ><button id="add-model" class="primary">导入 GGUF</button>
+            ><button id="add-model" class="primary">导入模型</button>
           </div>
         </div>
         <section id="catalog" class="surface" aria-labelledby="catalog-title" hidden>
@@ -273,8 +273,8 @@
             <label><input type="checkbox" id="catalog-all" />显示所有规格</label>
           </div>
           <div id="catalog-rows"></div>
-          <p id="catalog-note" class="muted">按 8K 上下文估算，实际占用随运行时和任务变化。</p>
-          <p class="muted">首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
+          <p id="catalog-note" class="muted">DFlash2 默认使用 66,661 上下文，GGUF 默认使用 8K。</p>
+          <p class="muted">仅 GGUF 首次转换建议额外预留 17 GiB，MTP 另需 2 GiB。</p>
         </section>
         <div class="surface engine-config">
           <div>
@@ -393,7 +393,7 @@
       <div id="model-choices"></div>
       <div class="picker-add">
         <button id="quick-import" type="button">
-          <i data-i="Plus"></i>导入 GGUF
+          <i data-i="Plus"></i>导入模型
         </button>
         <button id="quick-api" type="button">
           <i data-i="ModelStack"></i>连接 API

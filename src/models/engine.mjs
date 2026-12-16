@@ -1,8 +1,11 @@
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, existsSync } from 'node:fs'
 import { mkdir, realpath } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
 import { loopbackPort, ownedProcess } from '../core/process.mjs'
 import { prepareMtp } from './mtp.mjs'
+import { packFamily } from './qwen4-pack.mjs'
+import { Qwen4Worker } from './qwen4-worker.mjs'
+import { startLocalApi } from './qwen4-http.mjs'
 import { platform } from '../platform/index.mjs'
 import { modelGroup, readModelProfile } from './gguf.mjs'
 
@@ -61,12 +64,16 @@ export class AscendCore {
   }
 
   async start(model, selected = 'auto', customContext = null, profile = null) {
-    if (this.process) throw Error('请先停止当前模型。')
+    if (this.process || this.packed) throw Error('请先停止当前模型。')
     profile ??= await readModelProfile(model.path)
     if (profile.draft) throw Error('请选择主模型。')
     const context = customContext ?? profile.context
     if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))
       throw Error('上下文长度超出模型支持的范围。')
+    if (profile.family === packFamily) {
+      if (!['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
+      return this.startPacked(profile,context)
+    }
     const candidates = (await this.devices()).filter((d) =>
       d.names.length && (!model.mtp || d.backend === 'cuda') && (selected === 'auto' || d.backend === selected))
     if (!candidates.length) throw Error('所选 CUDA/Vulkan 运行时或 GPU 不可用。')
@@ -81,6 +88,42 @@ export class AscendCore {
       }
     }
     throw Error(failed.join('\n'))
+  }
+
+  async startPacked(profile, context) {
+    const host = platform.qwen4Host(this.runtime)
+    if (!existsSync(host)) throw Error('未安装 Qwen4 DFlash2 运行时。')
+    const gpu = await platform.cudaMemory()
+    if (gpu && (gpu.capability < 12 || gpu.capability >= 13))
+      throw Error('此版本需要支持的 Blackwell 显卡。')
+    const logDir = join(this.state,'logs')
+    const kvRoot = join(this.state,'ssd-kv',profile.identity)
+    await mkdir(logDir,{recursive:true})
+    const logFile = join(logDir,'qwen4-'+Date.now()+'.log')
+    const worker = new Qwen4Worker(host,this.options(host),logFile)
+    this.packed = worker
+    this.report({type:'engine:loading',backend:'cuda',model:profile.label})
+    try {
+      const tuning = await worker.start(profile.path,context)
+      const api = await startLocalApi(worker)
+      const pid = worker.job.child.pid
+      worker.job.finished.then(()=>{
+        api.close()
+        if (this.packed !== worker) return
+        this.active = this.packed = null
+        this.report({type:'engine:stopped',pid})
+      })
+      this.activeDraft = undefined
+      this.active = {endpoint:api.endpoint, pid, backend:'cuda', kvRoot,
+        identity:profile.identity, model:profile.label, context, profile, logFile,
+        executionPath:packFamily, mtp:false, kvCapability:false, tuning}
+      this.report({type:'engine:ready',...this.active})
+      return this.active
+    } catch (error) {
+      await worker.close()
+      if (this.packed === worker) this.packed = null
+      throw error
+    }
   }
 
   async startCoreBackend(backend, model, profile, context) {
@@ -208,6 +251,7 @@ export class AscendCore {
 
   async close() {
     this.conversion?.abort()
+    if (this.packed) await this.packed.close()
     if (this.process) await this.process.close()
   }
 }

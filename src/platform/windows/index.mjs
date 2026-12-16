@@ -39,3 +39,4 @@ export function clientProgram(runtime, cli, script, env = process.env) {
 }
 
 export const mtpConverter = runtime => join(runtime,'ascend','cuda','engines','infflow','ascend-mtp.exe')
+export const qwen4Host = runtime => join(runtime,'ascend','cuda','qwen4','ascend-qwen4.exe')
