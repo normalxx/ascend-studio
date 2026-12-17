@@ -16,6 +16,8 @@ delete env.ASCEND_RUNTIME_ROOT
 let calls=0
 const prompts=[],blocked=[]
 const hold=()=>new Promise(ok=>blocked.push(ok))
+const longCode = '<!doctype html>\n  <!--' + 'x'.repeat(220) + '-->\n' +
+  Array.from({length:100},(_,i)=>'<p>Line '+(i+1)+'</p>').join('\n') + '\n'
 const local=createServer(async(req,res)=>{
  if(req.url!=='/v1/chat/completions'){res.writeHead(404).end();return}
  calls++
@@ -24,6 +26,18 @@ const local=createServer(async(req,res)=>{
  const msg=JSON.parse(body).messages.at(-1)
  const last=JSON.stringify(msg)
  prompts.push(last)
+ if(last.includes('code-scroll-check')){
+   res.writeHead(200,{'content-type':'text/event-stream'})
+   const chunk=(content,finish_reason=null)=>res.write('data: '+JSON.stringify({
+     id:'code',model:'demo',object:'chat.completion.chunk',
+     choices:[{index:0,delta:{role:'assistant',content},finish_reason}],
+   })+'\n\n')
+   chunk('~~~html\n'+longCode)
+   await hold()
+   chunk('~~~\n\n~~~js\nconst short = 1\n~~~\n\nDone.')
+   chunk('','stop')
+   return res.end('data: [DONE]\n\n')
+ }
  if(last.includes('hold'))await hold()
  if(res.destroyed)return
  const edit=msg.role==='user' && last.includes('stock report')
@@ -353,6 +367,33 @@ assert.equal(after.queuePaused,true)
 assert.ok(!prompts.some(p=>p.includes('blocked-after-rejection')))
 await assert.rejects(stat(join(root,'stock.md')))
 console.log('PASS rejection paused the queue')
+await invoke('queuePrompt',{id:sid,action:'remove',key:after.queue[0].id})
+await invoke('modifySession',{id:sid,policy:'chat'})
+await send('code-scroll-check')
+const blocks=$('#transcript .assistant').last().locator('.code-block')
+const code=blocks.first().locator('pre')
+await code.waitFor()
+assert.ok(await code.evaluate(p=>p.clientHeight<=Math.min(innerHeight*.45,420)+1 &&
+  p.scrollHeight>p.clientHeight && p.scrollWidth>p.clientWidth))
+await code.hover()
+await w.mouse.wheel(0,240)
+await w.waitForFunction(()=>document.querySelector('#transcript .assistant:last-of-type .code-block pre')?.scrollTop>0)
+const offset=await code.evaluate(p=>p.scrollTop)
+blocked.shift()()
+await wait(s=>!s.running)
+await blocks.nth(1).waitFor()
+assert.equal(await code.evaluate(p=>p.scrollTop),offset)
+assert.ok(await blocks.nth(1).locator('pre').evaluate(p=>p.scrollHeight===p.clientHeight))
+assert.equal(await code.textContent(),longCode)
+// Capture the copy action without overwriting the user's clipboard.
+await electron.evaluate(({clipboard})=>{
+  clipboard.writeText=text=>{globalThis.copiedCode=text}
+})
+await blocks.first().locator('.code-bar button').first().click()
+assert.equal(await electron.evaluate(()=>globalThis.copiedCode),longCode)
+await blocks.first().locator('.page-run').click()
+await w.frameLocator('#preview-slot iframe').getByText('Line 100',{exact:true}).waitFor()
+console.log('PASS scrollable streamed code, preserved position, short code, full copy and HTML preview')
 assert.deepEqual(errors,[])
 }finally{
   for(const ok of blocked)ok()

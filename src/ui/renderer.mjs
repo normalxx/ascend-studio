@@ -1777,6 +1777,21 @@ function canSend(session) {
         : !!connection(session.provider)))
   )
 }
+// Transcript refreshes and streamed replies both replace the code elements.
+function rememberCodeScroll(container) {
+  const positions = new Map()
+  for (const pre of container.querySelectorAll('.code-block pre')) {
+    if (pre.scrollTop || pre.scrollLeft)
+      positions.set(pre.dataset.codeKey, [pre.scrollLeft, pre.scrollTop])
+  }
+  return () => {
+    if (!positions.size) return
+    for (const pre of container.querySelectorAll('.code-block pre')) {
+      const position = positions.get(pre.dataset.codeKey)
+      if (position) pre.scrollTo(...position)
+    }
+  }
+}
 function renderWork(session) {
   const title = diagnostic(tr(session?.title) ?? tr('工作台'))
   const page = session?.messages[1]?.flow?.pages?.[0]
@@ -1798,6 +1813,7 @@ function renderWork(session) {
       (row) => row.dataset.key,
     ),
   )
+  const restoreCodeScroll = rememberCodeScroll(transcript)
   transcript.replaceChildren(
     ...(session?.messages ?? []).map((message) => {
       const article = el('article', `message ${message.role}`)
@@ -1806,7 +1822,7 @@ function renderWork(session) {
         el('div', 'message-head', message.role === 'user' ? tr('你') : 'Ascend'),
       )
       const body = el('div', 'message-body')
-      if (message.role === 'assistant' && message.state !== 'running')
+      if (message.role === 'assistant')
         renderAnswer(body, displayText(message.text), message, session)
       else
         body.textContent = displayText(message.text)
@@ -1849,6 +1865,7 @@ function renderWork(session) {
       return article
     }),
   )
+  restoreCodeScroll()
   renderExtras(session)
   if (wasAtEnd) transcript.scrollTop = transcript.scrollHeight
   $('stop').hidden = state.running !== selected
@@ -2061,13 +2078,20 @@ window.addEventListener('message', (e) => {
   } catch {}
 })
 function renderAnswer(body, text, message, session) {
-  const raw = md
+  const streaming = message.state === 'running'
+  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)/m.test(text)) {
+    body.textContent = text
+    return
+  }
+  // Only offer the HTML preview once the full response is available.
+  const raw = streaming ? [] : md
     .parse(message.text, {})
     .filter((t) => ['fence', 'code_block'].includes(t.type))
   let index = 0
   body.classList.add('prose')
   body.innerHTML = md.render(text)
   for (const pre of body.querySelectorAll('pre')) {
+    pre.dataset.codeKey = session.id + ':' + message.id + ':' + index
     const bar = el('div', 'code-bar')
     const code = pre.querySelector('code')
     bar.append(
@@ -2930,6 +2954,7 @@ $('content-attach').onclick = () => {
 const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
   testTool,serverLabel,getState:()=>state,current})
 setupCatalog({$, root, el, button, toast, invoke})
+const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
   if (event.type === 'studio:state') {
     state = event.data
@@ -2959,16 +2984,22 @@ root.onEvent((event) => {
     message.text += event.delta
     if (session.id === selected && view === 'workspace') {
       const transcript = $('transcript')
-      const stick =
-        transcript.scrollHeight -
-          transcript.scrollTop -
-          transcript.clientHeight <
-        85
       const body = transcript.querySelector(
         `[data-id="${message.id}"] .message-body`,
       )
-      if (body) body.textContent = displayText(message.text)
-      if (stick) transcript.scrollTop = transcript.scrollHeight
+      // Batch token bursts into at most one Markdown render per frame.
+      if (body && !pendingAnswers.has(body)) {
+        pendingAnswers.add(body)
+        requestAnimationFrame(() => {
+          pendingAnswers.delete(body)
+          if (!body.isConnected) return
+          const stick = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 85
+          const restoreCodeScroll = rememberCodeScroll(body)
+          renderAnswer(body, displayText(message.text), message, session)
+          restoreCodeScroll()
+          if (stick) transcript.scrollTop = transcript.scrollHeight
+        })
+      }
     }
     return
   }

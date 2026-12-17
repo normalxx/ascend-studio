@@ -617,6 +617,7 @@ button[data-loading='true'] {
 .code-block pre {
   margin: 0;
   padding: 13px;
+  max-height: min(45vh, 420px);
   overflow: auto;
   white-space: pre;
 }
