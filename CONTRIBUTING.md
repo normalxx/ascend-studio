@@ -8,6 +8,8 @@ Small, reproducible changes help the most. We welcome first-time contributors.
 4. Run `npm test` on Windows. List checks you ran and any you skipped. For UI changes, check both languages and include cropped, sanitized screenshots.
 5. Send a pull request. A maintainer reviews the change, test results, dependencies and licenses. Untrusted contributions run only after workflow approval. Direct write access is unnecessary.
 
+See the [directory guide](docs/architecture.md) for module boundaries and scoped tests.
+
 ## Where to help
 
 - Compare streaming and non-streaming provider behavior. Reproduce output limits, stop requests and malformed tool calls.

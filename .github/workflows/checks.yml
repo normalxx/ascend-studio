@@ -21,11 +21,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/check.py
-      - run: node test-core.mjs
-      - run: node test-scheduler.mjs
+      - run: node scripts/test.mjs unit
       - name: Offline transport fixtures
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path runtime/node
           Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination runtime/node/node.exe
-          node test-transport.mjs
+          node tests/integration/test-transport.mjs

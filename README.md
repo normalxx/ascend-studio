@@ -52,6 +52,12 @@ While Studio is working, press Enter to queue another message. Edit, reorder, pa
 
 Open **… → Chat settings** for collaborators, tool permissions and instructions. The same menu offers project memory, branching and Markdown export.
 
+## Project layout
+
+Shared logic lives in `src/core`, `src/agents`, `src/models` and `src/tools`. The Electron process
+in `src/desktop` exposes a small API to `src/ui`. Windows x64 is the active platform.
+See the [directory guide and test commands](docs/architecture.md).
+
 ## Model settings
 
 Click the sliders beside a GGUF model or API in the chat picker. Settings are saved per model or connection across chats. CLI clients control their own limits.
