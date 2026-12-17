@@ -2641,8 +2641,8 @@ html[lang=en] .pair > * { min-width:0 }
 #limits-form header {display:grid;gap:3px}
 #limits-model {overflow-wrap:anywhere}
 #limits-form input[type=number] {font-variant-numeric:tabular-nums}
-#limits-presets {display:flex;gap:4px;padding:4px;background:var(--subtle);border-radius:13px}
-#limits-presets button {flex:1;min-width:0;padding:6px 2px;border:0;background:none;color:var(--muted);font-size:12px}
+#limits-presets {display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:var(--subtle);border-radius:13px}
+#limits-presets button {flex:1 0 40px;min-width:0;padding:6px 2px;border:0;background:none;color:var(--muted);font-size:12px}
 #limits-presets button[aria-pressed=true] {background:var(--surface);color:var(--accent);box-shadow:0 1px 5px #17255b19;font-weight:650}
 #limits-reset {margin-right:auto}
 #limits-warning {padding:9px 12px;background:var(--subtle);border-radius:12px}

@@ -3,7 +3,9 @@ export const maxWindow = (local, limit) =>
   local ? Math.min(limit || 131072, 131072) : 4000000
 
 export function defaultTokens(local, context) {
-  return local ? Math.min(2048, Math.floor(context / 3)) : Math.min(4096, Math.floor(context / 2))
+  // Keep room for the prompt, tools and previous turns. A budget is a
+  // ceiling, not a request to generate padding or allocate a larger KV cache.
+  return local ? Math.min(32768, Math.floor(context / 3)) : Math.min(4096, Math.floor(context / 2))
 }
 
 export function modelLimits({context, max, autoContinue, effort}, local, limit) {
@@ -21,11 +23,13 @@ export function modelLimits({context, max, autoContinue, effort}, local, limit) 
 export function outputBudget(m, phase, mode, reply, taskLimit) {
   const half = Math.floor(m.context / 2)
   const cap = m.explicitMax ? m.max : m.builtin ? half : m.max
-  if (phase === 'page') return Math.min(taskLimit, cap)
+  // HTML generation and repair follow the model budget. Small planning
+  // passes still supply their own limit. Keep 4K available on 8K windows.
+  if (phase === 'page') return Math.min(taskLimit ?? Math.max(4096, m.max), cap)
   if (phase === 'memory') return Math.min(480, m.max)
   if (phase === 'final' && mode === 'chat') {
     if (reply?.length === 'short') return Math.min(m.max, 512)
-    if (reply?.length === 'long' && m.builtin && !m.explicitMax) return Math.min(4096, half)
+    if (reply?.length === 'long' && m.builtin && !m.explicitMax) return Math.min(65536, half)
   }
   return m.max
 }

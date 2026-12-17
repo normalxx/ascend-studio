@@ -1,5 +1,6 @@
 import { platform } from '../../platform/index.mjs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { ownedProcess } from '../../core/process.mjs'
 import { runtimeEnv } from './adapters.mjs'
@@ -11,19 +12,41 @@ const clientNames = Object.freeze({
 })
 // Resolve known clients from the user's installation. Never use a project-local
 // program, a shell shim or a user-supplied command line as the transport.
+const picked = new Map()
+export function setClientFile(id, file) {
+  if (!Object.hasOwn(clientNames,id)) throw Error('不支持的客户端。')
+  const names = {
+    'account-cloud': /[/\\]codex\.(exe|js)$/i,
+    'account-buddy': /[/\\](codebuddy\.exe|bin[/\\]codebuddy)$/i,
+    'account-dsh': /[/\\](dsh\.exe|dsh[/\\]lib[/\\]bin\.js)$/i,
+  }
+  if (file && (typeof file !== 'string' || !/^[a-z]:[/\\]/i.test(file) || !names[id].test(file)))
+    throw Error('请选择对应客户端的 CLI 文件。')
+  if (file) picked.set(id,file)
+  else picked.delete(id)
+  scan = null
+}
 export function clientProgram(runtime,id) {
   const name = clientNames[id]
   if (typeof name !== 'string') throw Error('不支持的客户端。')
   const cli = id === 'account-cloud' ? 'codex' : id === 'account-buddy' ? 'codebuddy' : 'dsh'
   const script = id === 'account-buddy' ? '@tencent-ai/codebuddy-code/bin/codebuddy'
       : id === 'account-dsh' ? '@deepseek-ai/dsh/lib/bin.js' : '@openai/codex/bin/codex.js'
+  if (picked.has(id)) return platform.clientProgram(runtime, cli, script, {
+    ['ASCEND_' + cli.toUpperCase() + '_PATH']: picked.get(id),
+  })
   return platform.clientProgram(runtime, cli, script)
 }
-export function clients(runtime) {
-  return Object.entries(clientNames).map(([id,label])=>({
+let scan
+export function clients(runtime, refresh = false) {
+  // Snapshots can be broadcast once per token. Never rescan PATH at that rate.
+  if (!refresh && scan?.runtime === runtime && Date.now() < scan.expires) return scan.rows
+  const rows = Object.entries(clientNames).map(([id,label])=>({
     id, label, model:label, protocol:'account',local:false,
-    installed:Boolean(clientProgram(runtime,id)),
+    installed:Boolean(clientProgram(runtime,id)), custom:picked.has(id),
   }))
+  scan = { runtime, rows, expires: Date.now() + 10000 }
+  return rows
 }
 export function accountLane(id='account-cloud') {
   if (!Object.hasOwn(clientNames,id)) throw Error('不支持的客户端。')
@@ -49,6 +72,11 @@ export async function cloudText({
   const env = runtimeEnv(runtime)
   for (const key of Object.keys(env))
     if (/^CODEX_|^OPENAI_|^OTEL_|^RUST_LOG/i.test(key)) delete env[key]
+  // WorkBuddy Desktop ships only the light bundle. Its launcher can answer
+  // --version without loading it, but print mode otherwise tries missing files.
+  if (id === 'account-buddy' && prefix.length &&
+      existsSync(join(dirname(prefix[0]), '../dist/codebuddy-lite-wb.mjs')))
+    env.CODEBUDDY_FORCE_LITE_WB_BUNDLE = '1'
   if (id==='account-dsh') {
     if(process.env.DSH_HOME) env.DSH_HOME=process.env.DSH_HOME
     if(process.env.DEEPSEEK_API_KEY) env.DEEPSEEK_API_KEY=process.env.DEEPSEEK_API_KEY

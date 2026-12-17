@@ -38,6 +38,17 @@ const local=createServer(async(req,res)=>{
 }).listen(0,'127.0.0.1')
 await once(local,'listening')
 local.unref()
+if (!macOS) {
+  const path = join(state,'fixture-80B.gguf')
+  const header = Buffer.alloc(24)
+  header.write('GGUF')
+  header.writeUInt32LE(3,4)
+  await writeFile(path,header)
+  await writeFile(join(state,'studio.json'),JSON.stringify({
+    models:[{id:'previous',label:'fixture-80B',path}],
+    defaultLocalId:'previous',selectedModel:'previous',
+  }))
+}
 const electron=await _electron.launch({executablePath:resolve(process.argv[2] ?? createRequire(import.meta.url)('electron')),
   args:process.argv[2]?[]:[resolve('.')],env,timeout:45000})
 const errors=[]
@@ -53,6 +64,15 @@ const toggle=async()=>{await Promise.all([w.waitForEvent('load'),$('#language').
 const body=async()=> (await w.locator('body').innerText()).replace(/\s+/g,' ')
 for (const language of ['zh','en']) {
  await $('[data-view="models"]').click()
+ await $('.client-fold summary').click()
+ await $('#client-refresh').click()
+ assert.equal(await $('.client-entry').count(),3)
+ assert.ok(!(await invoke('state')).clientFiles)
+ if (!macOS) {
+   assert.equal(await $('.client-entry button').count(),6)
+   await assert.rejects(invoke('chooseClient',{id:'unknown',reset:true}))
+ }
+ await $('.client-fold summary').click()
  await $('#catalog-toggle').click()
  await $('#catalog-rows button').first().waitFor()
  assert.match(await $('#catalog').innerText(),/UD-Q4_K_M/)
@@ -104,6 +124,30 @@ console.log('PASS bilingual catalog, variants and IPC allowlist')
 await $('#create-session').click()
 await w.waitForTimeout(380)
 const session=(await invoke('state')).sessions[0],sid=session.id,root=session.workspace
+if (!macOS) {
+  assert.equal(session.localId,null)
+  assert.ok(!(await invoke('state')).engine)
+  assert.doesNotMatch(await $('#quick-model').innerText(),/80B/)
+  await $('#prompt').fill('Do not auto-load')
+  assert.ok(await $('#send').isDisabled())
+  await assert.rejects(invoke('run',{id:sid,text:'Do not auto-load'}),/选择并加载模型/)
+  await $('#prompt').fill('')
+  await $('#quick-model').click()
+  const row=$('.model-line').filter({hasText:'fixture-80B'})
+  assert.match(await row.innerText(),/点击加载/)
+  assert.equal(await row.locator('.detach').count(),0)
+  await row.locator('button').last().click()
+  await $('#window-size').fill('66661')
+  await $('#limits-presets button[value="65536"]').click()
+  assert.equal(await $('#output-limit').inputValue(),'65536')
+  assert.ok(await $('#limits-presets button[value="98304"]').isHidden())
+  await $('#limits-save').click()
+  await $('#limits-dialog').waitFor({state:'hidden'})
+  const saved=await invoke('state')
+  assert.equal(saved.models[0].limits.max,65536)
+  assert.ok(!saved.engine)
+  console.log('PASS cold start, explicit load and 64K preset without loading')
+}
 await invoke('modifySession',{id:sid,roster:[],autoMemory:false,useMemory:false,policy:'chat',budget:6})
 const apiId=await invoke('saveApi',{base:'http://127.0.0.1:'+local.address().port,protocol:'chat',auth:'none',model:'demo',label:'Local test',forChat:true})
 await invoke('selectModel',{id:sid,provider:apiId})

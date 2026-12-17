@@ -1013,7 +1013,10 @@ $('memory-form').onsubmit = async (e) => {
 
 let apiSession
 const boundModel = (s) =>
-  state.models.find((m) => m.id === (s?.localId ?? state.selectedModel))
+  state.models.find((m) => m.id === (s?.localId ?? (state.engine && state.selectedModel)))
+const isLoaded = id => !!id && !!((state.engine && state.selectedModel === id) ||
+  (state.helper && state.helperId === id))
+const localReady = session => isLoaded(boundModel(session)?.id)
 const partnerFor = (s) =>
   s?.provider === 'local' &&
   s.localId &&
@@ -1024,7 +1027,8 @@ const partnerFor = (s) =>
 const modelName = (s) =>
   s.provider === 'disconnected' ? tr('选择模型') :
   s.provider === 'local'
-    ? diagnostic(boundModel(s)?.label ?? tr('选择模型')).replace(/\.gguf$/i, '')
+    ? (boundModel(s) && !localReady(s) ? tr('未加载')+' · ' : '') +
+      diagnostic(boundModel(s)?.label ?? tr('选择模型')).replace(/\.gguf$/i, '')
     : (connection(s.provider)?.local ? '' : tr('远程 · ')) +
       diagnostic(connection(s.provider)?.label ?? tr('选择模型'))
 const picker = $('model-panel')
@@ -1049,7 +1053,8 @@ function refreshLimits() {
   output.max=valid ? size-1 : ''
   output.placeholder=valid ? tr('自动')+' · '+defaultTokens(local,size) : tr('自动')
   for (const btn of $('limits-presets').children) {
-    btn.disabled=!!btn.value && (!valid || Number(btn.value)>=size)
+    btn.hidden=!!btn.value && valid && Number(btn.value)>=size
+    btn.disabled=btn.hidden || (!!btn.value && !valid)
     btn.setAttribute('aria-pressed',String(btn.value===output.value))
   }
   const restart=active && valid && active.context!==size
@@ -1077,7 +1082,7 @@ async function editLimits(id, local) {
   $('auto-continue').checked=values?.autoContinue!==false
   $('think-effort').value=values?.effort ?? 'off'
   $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
-  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384].map(value=>{
+  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384,32768,65536,98304].map(value=>{
     const b=button(value ? value/1024+'K' : tr('自动'),()=>{
       output.value=value
       refreshLimits()
@@ -1189,8 +1194,7 @@ function drawPicker() {
     const line = el('div','model-line')
     line.append(row)
     const local = provider==='local'
-    const loaded = local && ((state.engine && state.selectedModel===localId) ||
-      (state.helper && state.helperId===localId))
+    const loaded = local && isLoaded(localId)
     if (loaded || (!local && active)) {
       const detach = button(local ? tr('卸载') : tr('断开'), async () => {
         closePicker()
@@ -1208,10 +1212,7 @@ function drawPicker() {
     list.append(line)
   }
   for (const model of state.models) {
-    const ready =
-      (state.engine && state.selectedModel === model.id) ||
-      (state.helper && state.helperId === model.id)
-    add(model.label, ready ? tr('已加载') : tr('本地'), 'ModelStack', 'local', model.id)
+    add(model.label, isLoaded(model.id) ? tr('已加载') : tr('点击加载'), 'ModelStack', 'local', model.id)
   }
   for (const c of state.connections) {
     add(
@@ -1514,6 +1515,7 @@ function apiEdit(row, sessionId) {
   apiFields()
   $('api-dialog').showModal()
 }
+$('client-refresh').onclick = e => invoke('refreshClients',{},e.target)
 function renderApis() {
   const rows = state.connections.map((c) => {
     const active = c.id === state.preferred
@@ -1553,7 +1555,13 @@ function renderApis() {
   $('client-list').replaceChildren(...state.clients.map(c=>{
     const row=el('div','client-entry')
     row.append(icon('Cloud'),el('strong','',c.label),
-      el('small','muted', c.installed ? tr('使用客户端账户') : tr('未检测到 CLI')))
+      el('small','muted', c.installed ? tr('已检测到 CLI') : tr('未检测到 CLI')))
+    if (!root.macOS) {
+      const locate=button(c.custom ? tr('自动查找') : tr('指定 CLI'),
+        ()=>invoke('chooseClient',{id:c.id,reset:c.custom},locate))
+      locate.disabled=!!(state.running || state.loading)
+      row.append(locate)
+    }
     const b=button(c.id===state.preferred ? tr('默认模型') : tr('设为默认'),
       ()=>invoke('setPreferred',{id:c.id}))
     b.disabled=!c.installed || c.id===state.preferred
@@ -1770,7 +1778,7 @@ function canSend(session) {
     !state.loading &&
     (remember ||
       (session.provider === 'local'
-        ? !!boundModel(session)
+        ? localReady(session)
         : !!connection(session.provider)))
   )
 }
@@ -1853,7 +1861,7 @@ function renderWork(session) {
   $('send').disabled = !canSend(session)
   $('prompt').placeholder = (
     session?.provider === 'local'
-      ? boundModel(session)
+      ? localReady(session)
       : connection(session?.provider)
   )
     ? (state.running===selected ? tr('补充下一条要求，回车加入队列…') : tr('描述任务，输入 @ 引用工作区文件…'))
@@ -2134,8 +2142,12 @@ function renderModels() {
     ...state.models.map((model) => {
       const active = Boolean(state.engine && model.id === state.selectedModel)
       const run = button(
-        active ? tr('运行中') : tr('启动'),
+        active ? tr('卸载') : tr('启动'),
         async () => {
+          if (active) {
+            if (await invoke('stopModel',{},run)) toast(tr('模型已卸载，文件仍保留。'))
+            return
+          }
           const value = await invoke(
             'startModel',
             {
@@ -2150,7 +2162,7 @@ function renderModels() {
       )
       const helping = Boolean(state.helper && state.helperId === model.id)
       run.disabled = Boolean(
-        active || state.running || state.loading || helping,
+        state.running || state.loading || helping,
       )
       const helper = button(helping ? tr('停止协作') : tr('协作加载'), async () => {
         const result = await invoke(

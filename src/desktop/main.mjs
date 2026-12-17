@@ -6,7 +6,7 @@ import { standalone } from '../agents/web-build.mjs'
 import { setupPreview, preparePreview } from './preview.mjs'
 import { diagnostic, displayText } from '../core/privacy.mjs'
 import { createEncoder } from '../core/vectors.mjs'
-import { accountLane, clients } from '../agents/clients/cloud-worker.mjs'
+import { accountLane, clients, setClientFile } from '../agents/clients/cloud-worker.mjs'
 import { member, openUnified, needsTeam } from '../agents/unified.mjs'
 import { memoryCommand, upsertMemory, scopeKey } from '../core/context.mjs'
 import {
@@ -103,7 +103,7 @@ const downloads = new ModelDownloads({
   broadcast,
 })
 function snapshot() {
-  const {downloadDirectory, qwen4Draft, ...visible} = data
+  const {downloadDirectory, qwen4Draft, clientFiles, ...visible} = data
   return {
     ...visible,
     models: platform.managedInference ? data.models : [],
@@ -346,7 +346,7 @@ function sessionConfig(raw) {
     runtime: 'studio',
     provider,
     localId:
-      provider === 'local' ? (data.defaultLocalId ?? data.selectedModel) : null,
+      provider === 'local' && engine.active ? data.selectedModel : null,
     reply: { style: 'balanced', length: 'auto' },
     policy,
     budget: +budget,
@@ -731,6 +731,32 @@ const actions = {
     idle()
     data.connections = data.connections.filter((x) => x.id !== id)
     if (data.preferred === id) data.preferred = 'local'
+    await save()
+    return true
+  },
+  refreshClients() {
+    clients(runtime, true)
+    broadcast({ type: 'studio:state', data: snapshot() })
+    return true
+  },
+  async chooseClient({ id, reset }) {
+    idle()
+    if (!clients(runtime).some(c=>c.id===id)) throw Error('不支持的客户端。')
+    let file
+    if (!reset) {
+      const result = await dialog.showOpenDialog(win, {
+        properties: ['openFile'], filters: [{ name:'CLI', extensions:['exe','js'] },
+          { name:'All files', extensions:['*'] }],
+      })
+      if (result.canceled) return false
+      file = result.filePaths[0]
+      if (!(await stat(file)).isFile()) throw Error('请选择对应客户端的 CLI 文件。')
+    }
+    idle()
+    setClientFile(id, file)
+    data.clientFiles ??= {}
+    if (file) data.clientFiles[id] = file
+    else delete data.clientFiles[id]
     await save()
     return true
   },
@@ -1119,7 +1145,10 @@ const actions = {
       await helperEngine.close()
       delete data.helperId
       await save()
-    } else await engine.close()
+    } else {
+      await engine.close()
+      broadcast({ type:'studio:state', data:snapshot() })
+    }
     return snapshot()
   },
   async chooseWorkspace() {
@@ -1187,13 +1216,8 @@ const actions = {
       session.provider === 'local' &&
       !localSlots(session).local
     ) {
-      const localId = session.localId ?? data.selectedModel
-      if (!modelFor(localId)) throw Error('请在输入框下方选择一个可用模型。')
-      await actions.startModel({
-        id: localId,
-        backend: 'auto',
-        keepDefault: true,
-      })
+      // Sending a message must not reload an idle model or replace an active one.
+      throw Error('请在输入框下方选择并加载模型。')
     }
     if (
       activeRun ||
@@ -1475,6 +1499,11 @@ async function startDesktop() {
     data = structuredClone(initial)
   }
   data = { ...structuredClone(initial), ...data, version: 7 }
+  if (platform.windowsIntegrations) {
+    for (const [id,file] of Object.entries(data.clientFiles ?? {})) {
+      try { setClientFile(id,file) } catch { delete data.clientFiles[id] }
+    }
+  }
   // Never grant an existing third-party server the new built-in's identity.
   const collision = data.servers.find((r) => r.name === 'studio_local')
   if (collision) {
@@ -1498,7 +1527,6 @@ async function startDesktop() {
     s.runtime = 'studio'
     delete s.nativeId
     s.provider ??= 'local'
-    if (s.provider === 'local') s.localId ??= data.selectedModel
     s.reply ??= { style: 'balanced', length: 'auto' }
     Object.assign(s, teamConfig(s, s.provider))
     s.tools ??= registeredServers()
@@ -1534,7 +1562,7 @@ async function startDesktop() {
     if (!platform.managedInference && [
       'importModel', 'importDirectory', 'importDraft', 'toggleDraft',
     ].includes(method)) throw Error('请通过 API 连接本机模型服务。')
-    if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin'].includes(method))
+    if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin', 'chooseClient'].includes(method))
       throw Error('此功能仅适用于 Windows。')
     return actions[method](payload ?? {})
   })

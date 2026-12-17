@@ -228,7 +228,6 @@ export async function buildPage(o) {
             i ? '修复网页' : '生成网页',
             i ? repairSystem : pageSystem,
             prompt,
-            4096,
           )
           source = extractPage(raw)
         } catch (e) {
@@ -238,7 +237,7 @@ export async function buildPage(o) {
             ok: false,
             checks: [],
             trace: [],
-            error: e.message + ' 请缩短样式和逻辑，精简到 1500 tokens。',
+            error: e.message + ' 请精简样式和逻辑，确保文档完整。',
           }
           page.rounds.push({ model: by.model, ...report })
           publish()

@@ -47,9 +47,15 @@ The source tree includes the desktop app, inference adapter, collaboration sched
 
 ### CLI accounts
 
-Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. The desktop application alone may not include the CLI.
+Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. Some desktop apps do not include a CLI.
+
+On Windows, discovery checks PATH, common installation folders, global npm locations and versioned Codex and WorkBuddy folders. Click **Refresh** after an update. For a custom install, use **Locate CLI** to pick a trusted program. **Auto-detect** clears the override.
 
 These adapters run a text task in a temporary directory. The client applies its own authentication, permissions and billing. A subscription does not give Studio an API key. Client availability means an executable was found. Check account access with the provider. Use a model API for structured MCP tool calls.
+
+### Check the weather with a local model
+
+Enable the browser tool in the conversation and ask “Will it rain in Shanghai today?” in Auto mode. A tool-capable model can request a lookup. Review the city before approving. Studio sends the city name to the geocoder and the resulting city coordinates to [Open-Meteo](https://open-meteo.com/) for the forecast. The weather service never receives the full conversation. Supply a city if asked. Studio does not infer your location from your IP. Chat mode disables tools. The public endpoint is subject to [Open-Meteo’s noncommercial terms](https://open-meteo.com/en/terms).
 
 ## Review a task
 
@@ -98,6 +104,10 @@ model. It requires a matching Windows CUDA runtime and converter. See
 </details>
 
 ## Model settings
+
+Studio starts with local models unloaded. Pick one below the prompt to load it. Use **Unload** in the picker or model list to release the process and keep the files. Sending a message requires a loaded model.
+
+Managed local models automatically budget one third of the context window for output, up to 32,768 tokens. Detailed chat replies can use half the window, up to 65,536 tokens. Larger windows unlock 32K, 64K and 96K shortcuts. You can also type a custom limit. Regular GGUF models typically start with an 8K window. Increase it if the model and available memory allow.
 
 Click the sliders beside a GGUF model or API in the chat picker. Settings are saved per model or connection across chats. CLI clients control their own limits.
 

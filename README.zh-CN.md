@@ -45,9 +45,15 @@ npm start
 
 ### 客户端账户
 
-请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。只安装桌面应用可能没有对应命令行程序。
+请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。部分桌面应用没有附带命令行程序。
+
+Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 WorkBuddy 的版本目录。更新客户端后可点「重新检测」。自定义安装位置可点「指定 CLI」选择可信的命令行程序，点「自动查找」恢复自动检测。
 
 客户端在临时目录处理文本任务，沿用自身的登录、权限和计费方式。Studio 不会将订阅转换成 API 密钥。检测到程序只表示已安装，实际可用额度和模型取决于客户端账户。需要结构化 MCP 工具调用时，请接入支持工具的模型 API。
+
+### 用本地模型查天气
+
+在对话中启用浏览器工具，在自动模式下问「上海今天会下雨吗？」。支持工具调用的模型可以请求查询。核对城市并允许后，Studio 将城市名发给地理编码服务，再用返回的城市坐标向 [Open-Meteo](https://open-meteo.com/) 查询天气。天气接口不会收到对话全文。没有指定城市时，请补充城市，不会通过 IP 定位。普通聊天模式不启用工具。免费公共接口适用 [Open-Meteo 非商用条款](https://open-meteo.com/en/terms)。
 
 ## 查看任务和成果
 
@@ -95,6 +101,10 @@ Windows CUDA 运行时和转换组件。详见[本地部署说明](docs/qwen4.md
 </details>
 
 ## 模型参数
+
+启动时不会加载上次使用的本地模型。点对话下方的模型选择器，选择要加载的模型。使用完毕后，在选择器或「模型与 API」中点「卸载」。这会释放推理进程，保留文件。加载前无法向该模型发送新消息。
+
+本地托管模型的自动输出预算默认取上下文的三分之一，最多 32,768 个 token。详细回答模式下的普通对话最多可用一半窗口，上限为 65,536。根据窗口大小，快捷选项可选到 32K、64K 或 96K。也可直接输入数值。普通 GGUF 初始窗口通常为 8K，可在模型支持、内存充足时调大。
 
 点对话框下方的模型名，再点 GGUF 模型或 API 右侧的调节图标。参数按模型或连接保存，对使用它的所有会话生效。命令行客户端自行管理输出限制。
 
