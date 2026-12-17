@@ -6,9 +6,9 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.12.0-fly.2 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.12.0-fly.3 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe.sha256)
 
-本版修复了 Markdown 示例误触发工具、读取文件时行号越界，以及翻译和取消请求被误判为天气查询的问题。
+长代码块现在可以独立滚动。回复生成时，向上翻阅也能保留阅读位置。点击「复制」即可复制整段代码。
 
 下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
 这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、
