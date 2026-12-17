@@ -443,6 +443,8 @@ const labels = {
   "移除连接": "Remove connection",
   "将删除此连接的配置和密钥，已有会话可切换到其他模型。": "Delete the saved configuration and key. Existing chats can switch models.",
   "使用客户端账户": "Use CLI account",
+  "文件行号必须为正整数，结束行不能早于起始行。": "Line numbers must be positive integers in ascending order.",
+  "工具调用或参数无效，本批次未执行。": "Invalid tool or arguments. No calls in this batch were run.",
   "已检测到 CLI": "CLI detected",
   "自动查找": "Auto-detect",
   "指定 CLI": "Locate CLI",

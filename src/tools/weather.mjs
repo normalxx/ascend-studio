@@ -1,20 +1,29 @@
-const weather = /天气|气温|气象预报|(?:会|要|在|是否|今天|明天)下[雨雪]|降雨概率|要带伞|\b(?:weather|temperature outside|will it (?:rain|snow))\b/i
-const offline = /(?:不要|不用|别|禁止|无需)\s*(?:上网|联网|搜索)|离线|\b(?:offline|without (?:internet|search)|do not browse)\b/i
-const other = /https?:\/\/|浏览器|教程|原理|解释|代码|网页|翻译|写一|创作|文件|应用|接口|项目|程序|(?:开发|制作|生成|实现|设计)|\b(?:api|app|website|code|translate|explain|write|build|browser)\b/i
+const offline = /(?:不要|不用|别|禁止|无需)\s*(?:上网|联网|搜索|查询|查)|离线|\b(?:offline|without (?:internet|search)|do not browse)\b/i
+const other = /https?:\/\/|浏览器|教程|原理|解释|代码|网页|翻译|怎么(?:说|写|读|拼|翻)|(?:英语|英文|中文|日语|法语)|什么意思|是什么(?:意思)?|定义|词汇|造句|写一|创作|文件|应用|接口|项目|程序|开发|制作|生成|实现|设计|\b(?:api|app|website|code|translate|explain|write|build|browser|meaning|pronounce|spell|define|how (?:do|to) (?:you )?say|in (?:english|chinese))\b/i
+const topic = /天气|气温|气象预报|降雨概率|下[雨雪]|带伞|\b(?:weather|forecast|temperature outside|rain|snow)\b/i
+const query = /查[询一下查看]|预报一下|怎么样|如何|多少度|会下[雨雪]|要带伞|下[雨雪]吗|气温多少|天气.*[吗呢]$|\b(?:today|tomorrow|tonight|current|this week|check|will it|what(?:'s| is) the weather|how(?:'s| is) the weather|(?:weather|forecast) (?:in|for|at))\b/i
+const shortRequest = /^(?:[\p{Script=Han}]{0,10}(?:天气(?:预报)?|气温|降雨概率)|(?:[\p{Script=Latin} .'-]+ )?weather(?: forecast)?)$/iu
+const statement = /喜欢|讨厌|这种|好天气|赞美|形容|关于|讨论|描写|这句话|这个词|含义|意思|\b(?:love|hate|like the|about|describe|what is a|means?)\b/i
 
-// Only the latest complete turn can supply a missing weather intent, e.g.
-// "今天天气怎么样" -> "上海". A location must still be approved before use.
+function liveRequest(q) {
+  return topic.test(q) && !other.test(q) && !offline.test(q) && !statement.test(q) &&
+    (query.test(q) || shortRequest.test(q))
+}
+
+// Only a short answer to a specific pending city question can continue it.
+// Don't route a new topic, translation or cancellation into the forecast flow.
+const changeTopic = /算了|谢谢|不用|不查|不必|不需要|取消|停[止下]|换个|别[了查]|再见|你好|讲个|请|帮我|什么|怎么|为什么|今天|明天|后天|好的|不想|再说|聊聊|\b(?:cancel|stop|thanks?|thank you|never ?mind|no|skip|instead|hello|bye|tell|what|why|how|please|tomorrow|today)\b/i
+const cityReply = /^(?:[\p{Script=Han}]{2,7}|[\p{Script=Latin}][\p{Script=Latin}.'-]+(?: [\p{Script=Latin}.'-]+){0,3})$/u
 export function weatherIntent(text, history = []) {
-  const q = text.trim()
-  if (q.length > 160 || offline.test(q) || other.test(q)) return false
-  if (weather.test(q)) return true
+  const q = text.trim().replace(/[？?。!！.]+$/u,'').trim()
+  if (!q || q.length > 160 || offline.test(q) || other.test(q)) return false
+  if (liveRequest(q)) return true
+  if (q.length > 48 || changeTopic.test(q) || !cityReply.test(q)) return false
   const previous = history.at(-2), reply = history.at(-1)
   return reply?.role === 'assistant' && (!reply.state || reply.state === 'completed') &&
     previous?.role === 'user' && !previous.localOnly && !previous.privateContext &&
-    !reply.localOnly && !reply.privateContext && weather.test(previous.text) &&
-    !offline.test(previous.text) && !other.test(previous.text) &&
-    /^(?:[\p{L} .'-]{2,40}|明天|后天|今天)[？?。!！]?$/u.test(q) &&
-    /城市|地点|地区|位置|哪[里儿]|which (?:city|location)|what city/i.test(reply.text)
+    !reply.localOnly && !reply.privateContext && liveRequest(previous.text.replace(/[？?。!！.]+$/u,'')) &&
+    /(?:哪[个座]?(?:城市|地区|地方)|请.*(?:城市|地点|地区|位置)|哪[里儿]|which (?:city|location)|what city)/i.test(reply.text)
 }
 
 const conditions = new Map([

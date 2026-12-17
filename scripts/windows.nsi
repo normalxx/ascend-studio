@@ -53,6 +53,13 @@ Section "Ascend Studio"
   CreateShortcut "$DESKTOP\Ascend Studio.lnk" "$INSTDIR\Ascend Studio.exe"
   WriteRegDWORD HKCU "${KEY}" "Shortcuts" 1
   registry:
+  ; A silent staging install must not replace a user's existing uninstall entry.
+  IfSilent 0 registerProduct
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/NOREGISTER" $1
+  IfErrors registerProduct installed
+  registerProduct:
   WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT} (fly)"
   WriteRegStr HKCU "${KEY}" "Publisher" "Ascend Studio contributors"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VER}"
@@ -62,6 +69,7 @@ Section "Ascend Studio"
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${KIB}
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  installed:
 SectionEnd
 
 Section "Uninstall"

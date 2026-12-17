@@ -6,7 +6,9 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.12.0-fly.1 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.1/Ascend-Studio-0.12.0-fly.1-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.12.0-fly.2 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe.sha256)
+
+This build keeps Markdown examples as text, checks file line ranges before tool execution and distinguishes weather lookups from translation requests.
 
 Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
 for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2

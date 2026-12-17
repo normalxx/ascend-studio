@@ -49,7 +49,12 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     },
   }
 }
+// A request for an example must not grant the model permission to run it.
+const textOnlyRequest = q =>
+  /(?:不要|禁止|别|无需|不用|不允许)\s*(?:实际|真的|真正|直接)?\s*(?:(?:执行|运行|调用|使用)(?:任何|任何的|这些|这个|此)?(?:工具|命令|调用|示例|操作|函数)|(?:执行|运行|调用)(?=[\s。！!，,；;？?]|$))|\b(?:do not|don['’]t|never)\s+(?:actually\s+)?(?:execute|run|invoke|call|use\s+(?:any\s+)?tools?)\b/i.test(q)
+
 export function toolsFor(q, history = []) {
+  if (textOnlyRequest(q)) return 'chat'
   // A standalone page requested as a deliverable is a local write.
   if (standalone(q)) return 'build'
   if (
@@ -473,7 +478,8 @@ export function openUnified(o) {
   }
   async function execute(input) {
     const q = o.question ?? input
-    const effective = policy === 'auto' ? toolsFor(q, history) : policy
+    const effective = policy === 'auto' ? toolsFor(q, history) :
+      textOnlyRequest(q) ? 'chat' : policy
     flow.permissions = effective
     const team =
       needsTeam(q) &&

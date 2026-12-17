@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
+import { validArguments, validReadRange } from '../tools/arguments.mjs'
 import { getWeather } from '../tools/weather.mjs'
 import { connectMcp, pages } from '../tools/mcp.mjs'
 import { applyChange, browse, readProject, search } from '../core/project.mjs'
@@ -355,10 +356,11 @@ export async function openStudio(options) {
       case 'list_files':
         return browse(workspace, a.path || '.')
       case 'read_file':
+        if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         return (await readProject(workspace, a.path))
           .split('\n')
           .slice(
-            Math.max(0, (a.start ?? 1) - 1),
+            (a.start ?? 1) - 1,
             a.end ?? Number.MAX_SAFE_INTEGER,
           )
           .join('\n')
@@ -814,6 +816,10 @@ export async function openStudio(options) {
           throw Error('未收到可显示的文本。')
         return { status: 'completed' }
       }
+      // Validate the full batch before the first tool event or filesystem access.
+      // Structured APIs bypass the text adapter entirely.
+      if (requested.some(t => !validArguments(tools.find(x => x.name === t.name), t.arguments)))
+        throw Error('工具调用或参数无效，本批次未执行。')
       if (result.content.some((p) => p.type === 'text' && p.text))
         notify({ type: 'agent:delta', delta: '\n\n' })
       for (const t of requested) {

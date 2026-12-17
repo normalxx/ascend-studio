@@ -10,12 +10,7 @@ import {
   folderLabel,
 } from '../core/privacy.mjs'
 import icons from './vendor/icons.mjs'
-import MarkdownIt from './vendor/markdown.mjs'
-const md = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true,
-}).disable(['image'])
+import { md } from './markdown.mjs'
 document.addEventListener('click', (e) => {
   const link = e.target.closest('.prose a')
   if (!link) return

@@ -40,11 +40,14 @@ try {
 }
 console.log('PASS versioned Windows clients, npm prefix and shell boundaries')
 
-for (const q of ['今天天气','上海明天要带伞吗','Will it rain in London?']) assert.ok(weatherIntent(q))
-for (const q of ['写一个天气应用','不要联网，讲讲天气','explain weather patterns','天气 API'])
-  assert.ok(!weatherIntent(q))
+for (const q of ['今天天气','上海明天要带伞吗','Will it rain in London?', '北京天气预报', '天气怎么样？', 'Weather in Tokyo']) assert.ok(weatherIntent(q))
+for (const q of ['写一个天气应用','不要联网，讲讲天气','explain weather patterns','天气 API', '天气预报用英语怎么说？',
+  'How do you say weather in Chinese?', '我喜欢这种天气。','今天天气真好','What is a weather forecast?', '天气预报是什么意思？'])
+  assert.ok(!weatherIntent(q),q)
 const history=[{role:'user',text:'今天天气'},{role:'assistant',text:'请问是哪个城市？'}]
 assert.ok(weatherIntent('上海',history))
+for (const q of ['算了谢谢','不用了','换个话题','讲个笑话','never mind','no thanks','今天天气用英语怎么说'])
+  assert.ok(!weatherIntent(q,history),q)
 assert.ok(!weatherIntent('上海',[history[0],{...history[1],localOnly:true}]))
 const requests=[], permissions=[]
 const opts={signal:new AbortController().signal,ask:async a=>{permissions.push(a);return true}}

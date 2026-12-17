@@ -1,3 +1,5 @@
+import { md } from '../ui/markdown.mjs'
+import { validArguments } from '../tools/arguments.mjs'
 import { randomUUID } from 'node:crypto'
 
 function textOf(value) {
@@ -118,23 +120,6 @@ function uniqueJson(source) {
   return parsed
 }
 
-function matches(value, schema = {}) {
-  if (schema.enum && !schema.enum.includes(value)) return false
-  const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value
-  const types = [schema.type].flat()
-  if (schema.type && !types.includes(type) &&
-      !(types.includes('integer') && Number.isSafeInteger(value))) return false
-  if (type === 'number') return Number.isFinite(value)
-  if (type === 'array') return value.every(v=>matches(v,schema.items))
-  if (type !== 'object') return true
-  if (schema.required?.some(k=>!Object.hasOwn(value,k))) return false
-  return Object.entries(value).every(([key,v])=>{
-    if (['__proto__','prototype','constructor'].includes(key)) return false
-    if (Object.hasOwn(schema.properties ?? {},key)) return matches(v,schema.properties[key])
-    return schema.additionalProperties !== false
-  })
-}
-
 function xmlArgs(source, schema) {
   const args = Object.create(null)
   const parameter = /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
@@ -163,18 +148,33 @@ function xmlArgs(source, schema) {
   return args
 }
 
+// Parse the marker in its original Markdown context using the same rules as
+// the transcript. Quoted continuation lines, lists and tab stops are contextual.
+function topLevelMarker(prefix) {
+  if (!prefix) return true
+  if (prefix.includes('</tool_call>') || /[`]|~~~|[\\'"]$/.test(prefix)) return false
+  if (/(?:^|[\r\n])(?: {4}| {0,3}\t)[^\r\n]*$/.test(prefix)) return false
+  const marker = '<tool_call>'
+  const tokens = md.parse(prefix + marker, {})
+  const inline = tokens.at(-2)
+  return tokens.at(-1)?.type === 'paragraph_close' &&
+    inline?.type === 'inline' && inline.level === 1 &&
+    inline.children.at(-1)?.type === 'text' &&
+    inline.children.at(-1).content.endsWith(marker)
+}
+
 export function parseToolCalls(text, tools) {
   if (!tools.length || !text.includes('<tool_call>')) return []
   // A tool batch must consume the entire suffix. Fail closed on Markdown
   // examples, orphan delimiters, malformed siblings and unknown functions.
   const [prefix,...blocks] = text.split('<tool_call>')
-  if (prefix.includes('</tool_call>') || /`|~~~/.test(prefix) ||
-      /(?:^|\n)(?: {4}|\t|[ \t]*>)[^\n]*$/.test(prefix) || /[\\'"]$/.test(prefix)) return []
   const calls = []
   try {
-    for (const raw of blocks) {
+    if (!topLevelMarker(prefix)) return []
+    for (const [index, raw] of blocks.entries()) {
       const end = raw.indexOf('</tool_call>')
-      if (end<0 || raw.slice(end+'</tool_call>'.length).trim()) return []
+      const gap = raw.slice(end+'</tool_call>'.length)
+      if (end<0 || gap.trim() || (index+1 < blocks.length && !topLevelMarker(gap))) return []
       const body = raw.slice(0,end).trim()
       const xml = /^<function=([^\s<>]+)>([\s\S]*)<\/function>$/.exec(body)
       const data = xml ? null : uniqueJson(body)
@@ -183,7 +183,7 @@ export function parseToolCalls(text, tools) {
       if (!tool) return []
       const args = xml ? xmlArgs(xml[2],tool.parameters) :
         typeof data.arguments==='string' ? uniqueJson(data.arguments) : data.arguments
-      if (!args || typeof args!=='object' || Array.isArray(args) || !matches(args,tool.parameters)) return []
+      if (!validArguments(tool,args)) return []
       calls.push({id:'call_'+randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}})
     }
   } catch { return [] }

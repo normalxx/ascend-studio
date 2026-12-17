@@ -7,6 +7,7 @@ import { member, openUnified } from '../../src/agents/unified.mjs'
 const runtime = resolve('runtime'),
   workspace = resolve('.test-output/v8/continue-' + Date.now())
 await mkdir(workspace, { recursive: true })
+let toolEvents = []
 let replies = [],
   calls = [],
   history = [],
@@ -52,6 +53,7 @@ const active = {
 }
 const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits = {}, servers = []) => {
   calls = []
+  toolEvents = []
   replies = queue
   const message = { role: 'assistant', state: 'running', text: '' }
   const profile = {
@@ -85,6 +87,7 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits =
       return allowWeather
     },
     notify: (e) => {
+      if (e.type === 'agent:tool') toolEvents.push(e)
       if (e.type === 'agent:delta') message.text += e.delta
       if (e.type === 'agent:resume') message.resumeText = true
     },
@@ -190,6 +193,22 @@ try {
   await run('请列出文件并写入文件', [[batch,'length'],['do not resume','stop']], 'build')
   assert.equal(calls.length,1)
   assert.equal(approvals,0)
+  history = []
+  for (const [start,end] of [[1,-1],[0,3],[2,1]]) {
+    history = []
+    const turn = await run('检查 docs',[[
+      {role:'assistant',tool_calls:[
+        {index:0,id:'a',type:'function',function:{name:'list_files',arguments:'{}'}},
+        {index:1,id:'b',type:'function',function:{name:'read_file',
+          arguments:JSON.stringify({path:'docs/sample.txt',start,end})}},
+      ]},'tool_calls',
+    ]], 'plan',3,false)
+    assert.equal(turn.state,'failed')
+    assert.match(turn.error,/本批次未执行/)
+    assert.deepEqual(toolEvents,[])
+    assert.equal(calls.length,1)
+  }
+  console.log('PASS structured API rejects invalid batches before workspace access')
   history = []
   const browser = [{name:'browser', enabled:true}]
   const weatherCall = {role:'assistant',tool_calls:[{
