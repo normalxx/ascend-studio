@@ -1,10 +1,12 @@
+import { inspectMtp } from '../models/mtp.mjs'
+import { ModelDownloads } from './downloads.mjs'
 import { platform } from '../platform/index.mjs'
 import { testPreview } from './web-preview.mjs'
 import { standalone } from '../agents/web-build.mjs'
 import { setupPreview, preparePreview } from './preview.mjs'
 import { diagnostic, displayText } from '../core/privacy.mjs'
 import { createEncoder } from '../core/vectors.mjs'
-import { accountLane, clients } from '../agents/clients/cloud-worker.mjs'
+import { accountLane, clients, setClientFile } from '../agents/clients/cloud-worker.mjs'
 import { member, openUnified, needsTeam } from '../agents/unified.mjs'
 import { memoryCommand, upsertMemory, scopeKey } from '../core/context.mjs'
 import {
@@ -27,7 +29,7 @@ import {
   shell,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import {
   mkdir,
   readFile,
@@ -50,7 +52,7 @@ const runtime =
   join(app.isPackaged ? process.resourcesPath : projectRoot, 'runtime')
 const encoder = createEncoder(runtime)
 const home = app.isPackaged ? dirname(process.execPath) : projectRoot
-const preferred = join(home, 'Ascend-data')
+const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
 const settingsFile = join(statePath, 'studio.json')
 const initial = {
@@ -82,13 +84,31 @@ let data,
   quit = false,
   persistQueue = Promise.resolve()
 const approvals = new Map()
+let draftChange = Promise.resolve()
+function updateDraft(change) {
+  const pending = draftChange.then(change)
+  draftChange = pending.catch(() => {})
+  return pending
+}
 
 function broadcast(event) {
   if (win && !win.isDestroyed()) win.webContents.send('studio:event', event)
 }
+const downloads = new ModelDownloads({
+  cacheRoot:statePath,
+  packed: () => platform.managedInference && existsSync(platform.qwen4Host(runtime)),
+  directory: () => data.downloadDirectory || join(statePath, 'models'),
+  models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
+  register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
+  broadcast,
+})
 function snapshot() {
+  const {downloadDirectory, qwen4Draft, clientFiles, ...visible} = data
   return {
-    ...data,
+    ...visible,
+    models: platform.managedInference ? data.models : [],
+    draftName: qwen4Draft ? basename(qwen4Draft) : null,
+    draftEnabled: Boolean(qwen4Draft && data.enableDraft),
     memories: data.memories.map(({ embedding, fingerprint, ...item }) => ({
       ...item,
       indexed: !!embedding,
@@ -118,6 +138,11 @@ async function save() {
 }
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
+function launchProfile(model, backend) {
+  if (backend === 'vulkan' || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
+    return model
+  return {...model, mtp:data.qwen4Draft}
+}
 
 function updateSession(s, message, event) {
   if (event.type === 'agent:flow') {
@@ -197,7 +222,7 @@ function npxServer(item, args) {
   return {
     ...item,
     command: platform.nodePath(runtime),
-    args: [join(runtime, 'node/node_modules/npm/bin/npx-cli.js'), ...args],
+    args: [join(platform.npmRoot(runtime), 'bin/npx-cli.js'), ...args],
     env: {
       npm_config_cache: join(statePath, 'npm-cache'),
       npm_config_update_notifier: 'false',
@@ -278,6 +303,7 @@ function teamConfig(raw, provider) {
   const roster = [...new Set(raw.roster ?? ['helper'])].filter(
     (id) =>
       id !== provider &&
+      (platform.managedInference || !['local','helper'].includes(id)) &&
       (['local', 'helper', 'account-cloud'].includes(id) || connectionFor(id)),
   )
   const width = Number(raw.width ?? 3)
@@ -320,7 +346,7 @@ function sessionConfig(raw) {
     runtime: 'studio',
     provider,
     localId:
-      provider === 'local' ? (data.defaultLocalId ?? data.selectedModel) : null,
+      provider === 'local' && engine.active ? data.selectedModel : null,
     reply: { style: 'balanced', length: 'auto' },
     policy,
     budget: +budget,
@@ -498,10 +524,27 @@ const titleOverlay = (dark) => ({
   symbolColor: dark ? '#e4e6ef' : '#393e50',
   height: 52,
 })
+async function draftAvailable() {
+  if (!platform.managedInference || !existsSync(platform.mtpConverter(runtime))) return false
+  const gpu = await platform.cudaMemory()
+  return Boolean(gpu && gpu.capability >= 10 && gpu.capability < 13)
+}
+
+function registerDraft(path) {
+  return updateDraft(async () => {
+    const draft = await inspectMtp(path)
+    const available = await draftAvailable()
+    data.qwen4Draft = draft.path
+    data.enableDraft = available
+    await save()
+    return snapshot()
+  })
+}
+
 async function registerModels(paths) {
   const {found, skipped} = await inspectModels(paths)
   const imported = []
-  for (const {path,label,size,shards} of found) {
+  for (const {path,label,size,shards,family} of found) {
     const key = modelGroup(path).key
     let model = data.models.find(row=>{
       try { return modelGroup(row.path).key===key }
@@ -511,7 +554,7 @@ async function registerModels(paths) {
       model = {id:randomUUID(),label}
       data.models.push(model)
     }
-    Object.assign(model,{path,size,shards})
+    Object.assign(model,{path,size,shards,family})
     imported.push(model.id)
   }
   data.selectedModel ??= data.models[0]?.id ?? null
@@ -688,6 +731,32 @@ const actions = {
     idle()
     data.connections = data.connections.filter((x) => x.id !== id)
     if (data.preferred === id) data.preferred = 'local'
+    await save()
+    return true
+  },
+  refreshClients() {
+    clients(runtime, true)
+    broadcast({ type: 'studio:state', data: snapshot() })
+    return true
+  },
+  async chooseClient({ id, reset }) {
+    idle()
+    if (!clients(runtime).some(c=>c.id===id)) throw Error('不支持的客户端。')
+    let file
+    if (!reset) {
+      const result = await dialog.showOpenDialog(win, {
+        properties: ['openFile'], filters: [{ name:'CLI', extensions:['exe','js'] },
+          { name:'All files', extensions:['*'] }],
+      })
+      if (result.canceled) return false
+      file = result.filePaths[0]
+      if (!(await stat(file)).isFile()) throw Error('请选择对应客户端的 CLI 文件。')
+    }
+    idle()
+    setClientFile(id, file)
+    data.clientFiles ??= {}
+    if (file) data.clientFiles[id] = file
+    else delete data.clientFiles[id]
     await save()
     return true
   },
@@ -918,11 +987,52 @@ const actions = {
     return content.join('\n\n')
   },
   state: () => snapshot(),
-  devices: () => engine.devices(),
+  async devices() {
+    const devices = await engine.devices()
+    if (platform.managedInference && !devices.some(d=>d.backend==='cuda' && d.names.length) &&
+        existsSync(platform.qwen4Host(runtime))) {
+      const gpu = await platform.cudaMemory()
+      if (gpu?.capability >= 12 && gpu.capability < 13)
+        return [...devices,{backend:'CUDA · DFlash2',names:['DFlash2']}]
+    }
+    return devices
+  },
+  modelCatalog: async () => downloads.list(await engine.devices()),
+  async openModelFolder() {
+    const dir = downloads.directory()
+    await mkdir(dir, {recursive:true})
+    if (await shell.openPath(dir)) throw Error('无法打开下载目录。')
+  },
+  async chooseModelFolder() {
+    if (downloads.controller) return false
+    const result = await dialog.showOpenDialog(win, {properties:['openDirectory','createDirectory']})
+    if (result.canceled || downloads.controller) return false
+    data.downloadDirectory = result.filePaths[0]
+    downloads.status = null
+    await persist()
+    return true
+  },
+  downloadModel: args => downloads.start(args),
+  pauseDownload: () => downloads.pause(),
+  async importDraft() {
+    const result = await dialog.showOpenDialog(win, {
+      properties:['openFile'], filters:[{name:'Qwen4 MTP GGUF',extensions:['gguf']}],
+    })
+    if (result.canceled) return
+    return registerDraft(result.filePaths[0])
+  },
+  toggleDraft: ({enabled}) => updateDraft(async () => {
+    if (typeof enabled !== 'boolean' || !data.qwen4Draft) return
+    if (enabled && !(await draftAvailable()))
+      throw Error('MTP 需要支持 NVFP4 的 CUDA 显卡和配套转换组件。')
+    data.enableDraft = enabled
+    await save()
+    return snapshot()
+  }),
   async importModel() {
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile','multiSelections'],
-      filters: [{name:'GGUF',extensions:['gguf']}],
+      filters: [{name:'GGUF / Qwen4 NVFP4',extensions:['gguf','ascend','nvfp4','basalt']}],
     })
     if (result.canceled) return snapshot()
     return registerModels(result.filePaths)
@@ -932,9 +1042,10 @@ const actions = {
     if (result.canceled) return snapshot()
     const folder = result.filePaths[0]
     const entries = await readdir(folder,{withFileTypes:true})
-    return registerModels(entries.filter(e=>e.isFile()).map(e=>join(folder,e.name)))
+    return registerModels(entries.filter(e=>e.isFile() && e.name.toLowerCase()!=='experts.ascend').map(e=>join(folder,e.name)))
   },
   async saveLimits({id, local, context, max, autoContinue, effort}) {
+    await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
     if (!row) throw Error('连接已移除。')
@@ -947,7 +1058,7 @@ const actions = {
       if (local) {
         if (runner && context !== runner.active.context) {
           broadcast({type:'studio:state',data:snapshot()})
-          await runner.switchModel(row,runner.active.backend,context,row)
+          await runner.switchModel(launchProfile(row,runner.active.backend),runner.active.backend,context,row)
         }
         row.limits=settings
       } else {
@@ -986,7 +1097,9 @@ const actions = {
     helper = false,
     keepDefault = false,
   }) {
-    if (activeRun || operation) throw new Error('请等当前操作完成。')
+    if (!platform.managedInference) throw Error('请通过 API 连接本机模型服务。')
+    await draftChange
+    if (activeRun || operation || quit) throw new Error('请等当前操作完成。')
     const model = modelFor(id)
     if (
       !model ||
@@ -997,20 +1110,21 @@ const actions = {
       throw new Error('检查模型、后端或上下文配置。')
     }
     context ??= model.limits?.context ?? null
+    const launch = launchProfile(model,backend)
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
       if (helper) {
         if (engine.active && data.selectedModel === id)
           throw Error('请选择另一份模型作为协作模型。')
-        await helperEngine.switchModel(model, backend, context, modelFor(data.helperId))
+        await helperEngine.switchModel(launch, backend, context, modelFor(data.helperId))
         data.helperId = id
         await save()
         return snapshot()
       }
       if (helperEngine.active && data.helperId === id)
         throw Error('请先停止该模型的协作实例。')
-      await engine.switchModel(model, backend, context, modelFor(data.selectedModel))
+      await engine.switchModel(launch, backend, context, modelFor(data.selectedModel))
       if (!keepDefault) {
         data.preferred = 'local'
         data.defaultLocalId = id
@@ -1031,7 +1145,10 @@ const actions = {
       await helperEngine.close()
       delete data.helperId
       await save()
-    } else await engine.close()
+    } else {
+      await engine.close()
+      broadcast({ type:'studio:state', data:snapshot() })
+    }
     return snapshot()
   },
   async chooseWorkspace() {
@@ -1099,13 +1216,8 @@ const actions = {
       session.provider === 'local' &&
       !localSlots(session).local
     ) {
-      const localId = session.localId ?? data.selectedModel
-      if (!modelFor(localId)) throw Error('请在输入框下方选择一个可用模型。')
-      await actions.startModel({
-        id: localId,
-        backend: 'auto',
-        keepDefault: true,
-      })
+      // Sending a message must not reload an idle model or replace an active one.
+      throw Error('请在输入框下方选择并加载模型。')
     }
     if (
       activeRun ||
@@ -1387,6 +1499,11 @@ async function startDesktop() {
     data = structuredClone(initial)
   }
   data = { ...structuredClone(initial), ...data, version: 7 }
+  if (platform.windowsIntegrations) {
+    for (const [id,file] of Object.entries(data.clientFiles ?? {})) {
+      try { setClientFile(id,file) } catch { delete data.clientFiles[id] }
+    }
+  }
   // Never grant an existing third-party server the new built-in's identity.
   const collision = data.servers.find((r) => r.name === 'studio_local')
   if (collision) {
@@ -1398,7 +1515,7 @@ async function startDesktop() {
   data.servers = data.servers.map((row) =>
     row.transport === 'stdio' &&
     row.env?.npm_config_cache &&
-    /[\\/]node[\\/]node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/i.test(
+    /[\\/]node[\\/](?:lib[\\/])?node_modules[\\/]npm[\\/]bin[\\/]npx-cli\.js$/i.test(
       row.args?.[0],
     )
       ? npxServer(row, row.args.slice(1))
@@ -1410,7 +1527,6 @@ async function startDesktop() {
     s.runtime = 'studio'
     delete s.nativeId
     s.provider ??= 'local'
-    if (s.provider === 'local') s.localId ??= data.selectedModel
     s.reply ??= { style: 'balanced', length: 'auto' }
     Object.assign(s, teamConfig(s, s.provider))
     s.tools ??= registeredServers()
@@ -1443,6 +1559,11 @@ async function startDesktop() {
       !Object.hasOwn(actions, method)
     )
       throw new Error('操作不可用。')
+    if (!platform.managedInference && [
+      'importModel', 'importDirectory', 'importDraft', 'toggleDraft',
+    ].includes(method)) throw Error('请通过 API 连接本机模型服务。')
+    if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin', 'chooseClient'].includes(method))
+      throw Error('此功能仅适用于 Windows。')
     return actions[method](payload ?? {})
   })
   win = new BrowserWindow({
@@ -1471,24 +1592,28 @@ async function startDesktop() {
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   await win.loadFile(join(here, '../ui/index.html'))
   app.on('window-all-closed', () => app.quit())
+  let cleaned = false
   app.on('before-quit', (event) => {
-    if (quit) return
+    if (cleaned) return
     event.preventDefault()
+    if (quit) return
     quit = true
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
+      downloads.pause(),
+      draftChange,
       run?.client?.close(),
       helperEngine.close(),
       oauthClient?.close(),
       engine.close(),
       persistQueue,
-    ]).finally(() => app.quit())
+    ]).finally(() => { cleaned = true; app.quit() })
   })
 }
 
-mkdirSync(join(statePath, 'desktop'), { recursive: true })
+mkdirSync(join(statePath, 'desktop'), { recursive: true, mode: 0o700 })
 app.setPath('userData', join(statePath, 'desktop'))
 if (!app.requestSingleInstanceLock()) app.quit()
 else {

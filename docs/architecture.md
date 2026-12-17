@@ -15,13 +15,15 @@
 
 ## Platform boundaries / 平台边界
 
-[Platform selection](../src/platform/index.mjs) currently enables Windows x64.
-Keep host-specific paths and device discovery in `src/platform/windows/`. CUDA and Vulkan
-share the model protocol. Native binaries and model weights are installed separately.
-[macOS](../src/platform/macos/README.md) is reserved for future work. No Mac build runs in CI.
+[Platform selection](../src/platform/index.mjs) enables Windows x64 and
+[Apple Silicon macOS](../src/platform/macos/README.md). Platform modules handle
+executable paths, native windows and device detection. Windows can run optional
+Ascend Core backends. On Mac, verified GGUF downloads are for external servers.
+The pull request workflow runs on Windows.
 
-当前仅启用 Windows x64。操作系统相关的路径和设备探测集中在平台层。CUDA 和 Vulkan
-共用模型服务接口。原生程序与模型权重单独安装。macOS 只预留目录，不参与构建。
+支持 Windows x64 和 Apple 芯片 Mac。平台层负责程序路径、窗口和设备探测。
+Windows 可选装本地推理组件。Mac 可下载校验 GGUF，再通过外部模型服务接入。
+当前 PR 自动检查运行在 Windows。
 
 ## Checks / 验证
 

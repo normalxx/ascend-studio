@@ -156,7 +156,7 @@
               </button>
               <button data-go="models">
                 <i data-i="HardDrive"></i><strong>本地推理</strong
-                ><small>导入 GGUF 模型</small><i data-i="ArrowRight"></i>
+                ><small>导入本地模型</small><i data-i="ArrowRight"></i>
               </button>
             </div>
             <button class="primary" id="empty-session">
@@ -244,6 +244,7 @@
         <details class="client-fold">
           <summary>客户端账户</summary>
           <p class="muted">通过本机命令行客户端生成文本。请先登录，调用可能消耗账户额度。每轮发送前确认。</p>
+          <button type="button" id="client-refresh">重新检测</button>
           <div id="client-list"></div>
         </details>
         <div class="section-head local-head">
@@ -251,16 +252,55 @@
             <h2>本地模型</h2>
           </div>
           <div class="actions">
+            <button id="catalog-toggle" aria-expanded="false" aria-controls="catalog" class="secondary"><i data-i="Download"></i>下载模型</button>
             <button id="add-model-dir" class="secondary">导入目录</button
-            ><button id="add-model" class="primary">导入 GGUF</button>
+            ><button id="add-model" class="primary">导入模型</button>
           </div>
         </div>
+        <section id="catalog" class="surface" aria-labelledby="catalog-title" hidden>
+          <div class="catalog-line">
+            <h2 id="catalog-title">模型空间</h2>
+            <button type="button" id="catalog-refresh" class="secondary">重新检测</button>
+          </div>
+          <p id="catalog-hardware" class="muted">检测本机配置…</p>
+          <div class="catalog-line catalog-picker">
+            <div id="catalog-kinds" role="group" aria-label="下载类型">
+              <button id="catalog-main" aria-pressed="true" aria-controls="catalog-rows">主模型</button>
+              <button id="catalog-draft" aria-pressed="false" aria-controls="catalog-rows">草稿头</button>
+            </div>
+            <label id="catalog-variants"><input type="checkbox" id="catalog-all" />显示所有规格</label>
+          </div>
+          <div id="catalog-options" class="catalog-line">
+            <label>下载源
+              <select id="catalog-source">
+                <option value="mirror">中国镜像（hf-mirror.com）</option>
+                <option value="huggingface">官方源（Hugging Face）</option>
+              </select>
+            </label>
+            <button type="button" id="catalog-folder" class="secondary">更改目录</button>
+            <button type="button" id="catalog-open" class="secondary" hidden>打开下载目录</button>
+          </div>
+          <div id="catalog-rows"></div>
+          <p id="catalog-note" class="muted">DFlash2 默认使用 66,661 上下文，GGUF 默认使用 8K。</p>
+          <p id="catalog-cache" class="muted">GGUF 首次转换建议额外预留 17 GiB。</p>
+          <p id="catalog-draft-note" class="muted" hidden>草稿头不能独立运行。MTP 转换需额外 2 GiB。DFlash2 已包含草稿头。</p>
+        </section>
         <div class="surface engine-config">
           <div>
             <h2>本地运行</h2>
             <div id="devices" class="muted">正在检测本机 GPU…</div>
           </div>
           <button id="stop-model" class="secondary" disabled>停止模型</button>
+        </div>
+        <div id="draft-control" class="surface" hidden>
+          <div>
+            <strong>Qwen4 · MTP</strong>
+            <div class="muted" id="draft-status"></div>
+          </div>
+          <div class="actions">
+            <button type="button" class="secondary" id="draft-file">导入 MTP</button>
+            <button type="button" class="secondary" id="draft-toggle" hidden></button>
+          </div>
         </div>
         <div id="model-list" class="stack"></div>
       </section>
@@ -362,7 +402,7 @@
       <div id="model-choices"></div>
       <div class="picker-add">
         <button id="quick-import" type="button">
-          <i data-i="Plus"></i>导入 GGUF
+          <i data-i="Plus"></i>导入模型
         </button>
         <button id="quick-api" type="button">
           <i data-i="ModelStack"></i>连接 API
@@ -624,7 +664,7 @@
           <label
             >授权方式<select name="auth" id="auth">
               <option value="none">免密钥</option>
-              <option value="key">Windows 加密保存</option>
+              <option value="key">系统加密保存</option>
               <option value="env">读取环境变量</option>
             </select></label
           >

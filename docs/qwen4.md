@@ -1,0 +1,192 @@
+# Qwen4 on Windows / Windows 本地部署
+
+## Choose a download / 选择下载
+
+| Qwen4-35B-A3B | Files | Download | Use |
+| --- | ---: | ---: | --- |
+| NVFP4 · DFlash2 | 1 | 34.38 GB | Complete model / 完整模型 |
+| UD-Q4_K_M | 2 | 35.18 GB | Main model / 主模型 |
+| Q8_0 | 2 | 59.99 GB | Larger main model / 较大规格 |
+| MTP Q8_0 | 1 | 2.01 GB | Optional draft / 可选草稿 |
+
+The [catalog](../src/models/catalog.mjs) pins a revision of
+[Unsloth's Qwen4 GGUF repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+and verifies each part against the same SHA-256 on both download sources. Select
+Hugging Face or hf-mirror.com before starting. The selected service can redirect to a shared CDN, including
+`cas-bridge.xethub.hf.co`. Studio rejects redirects between the two source sites
+and destinations outside its CDN list. It verifies each file from disk before
+import and allows only one writer per download folder on this machine. Review the upstream model license before use.
+
+Studio keeps partial downloads in `.part` files. To resume, select the same folder.
+Existing complete files are verified before import. When contents conflict, choose
+another folder. Removing a model from the library leaves the files on disk.
+
+模型清单固定上游版本及每个分片的 SHA-256。可在开始前选择 Hugging Face 或
+hf-mirror.com。下载源可能跳转到共享 CDN（含 `cas-bridge.xethub.hf.co`）。
+下载器拒绝两个主站互跳及清单外的目标，单个模型目录同一时间只允许一个进程写入。
+请先确认模型许可。下载中断后，选择相同目录
+继续。已有完整文件会重新校验，冲突时请更换目录。从列表移出模型会保留磁盘上的文件。
+
+## DFlash2 on CUDA / CUDA 高速模式
+
+Choose **NVFP4 · DFlash2** in Models & API, then start the model with Auto or CUDA.
+The [complete model](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/e986e975935d96b01f491dd9f9bf4ca9dce112d5)
+downloads to `Qwen4-35B-A3B-NVFP4.ascend`. Studio verifies the pinned SHA-256
+before publishing it. The original bytes contain the calibrated experts,
+INT8 projections, tokenizer and five-layer DFlash2 draft. Existing compatible
+v2 models can also be imported directly. Import checks the section layout and
+metadata. Only use files from a trusted source.
+
+The Windows installer includes the worker. For a source checkout, install the matching Windows x64 CUDA worker as
+`runtime/ascend/cuda/qwen4/ascend-qwen4.exe` with its matching CUDA libraries
+beside it. The tested build uses CUDA 13, cuBLAS and cuBLASLt on a Blackwell
+RTX 5060 Ti 8 GB with 32 GB RAM. It is a separate dependency. The worker must
+support the line protocol in [qwen4-worker.mjs](../src/models/qwen4-worker.mjs),
+including text input with literal byte ranges, token input, cancellation,
+readiness and generation counters. The GGUF server has a different protocol.
+
+Startup uses one session, a default context of 66,661 tokens, INT8 KV,
+an eight-token DFlash2 window, automatic prefill chunking and an automatic
+expert budget. Experts are backed by resident host RAM. The GPU tier adjusts
+to routing and KV growth. Startup checks the actual session, INT8 KV, NVFP4,
+draft window, GPU slots and host residency. A failed check stops the launch.
+This mode supports text, streaming and function tools. It disables prompt
+and conversation caches and does not persist KV across restarts.
+
+在「模型与 API」中下载 **NVFP4 · DFlash2**，使用自动或 CUDA 启动。
+下载后保存为完整的 `Qwen4-35B-A3B-NVFP4.ascend`，校验通过后自动导入。
+已有完整模型也可以直接导入。Windows 安装包已内置运行时。从源码运行时需要自行准备上述组件。
+此模式默认使用 66,661 上下文、INT8 KV、8 词元草稿窗口和自动预填充分块。
+专家常驻主机内存，显存驻留数量按可用空间和路由动态调整，长上下文会占用部分显存。
+支持文本对话、流式输出和函数工具。关闭提示词及会话缓存，重启后不复用 KV。
+
+The GGUF path remains independent. Its `experts.ascend` holds only converted
+experts. It cannot supply the DFlash2 draft or replace a full model.
+The optional MTP draft applies only to GGUF. Renaming a GGUF or an expert
+cache cannot enable the fast path.
+
+GGUF 仍可直接加载并复用 `experts.ascend`。这个文件只保存转换后的专家，
+不含 DFlash2 草稿和完整模型。MTP 用于 GGUF 模式。仅修改文件后缀无法切换推理路径。
+
+## GGUF hardware and cache / GGUF 硬件与缓存
+
+The 8K estimate is a guide. A Windows system with 32 GB RAM and an 8 GB RTX 5060 Ti
+has run the two-part UD-Q4_K_M with the matching CUDA runtime. Q8_0 is a larger
+alternative with a conservative 64 GB system memory recommendation. Its speed has
+not been validated here. Background applications, longer contexts and parallel
+models change the available memory. Missing GPU information is shown as unknown.
+
+Keep the original GGUF. On supported CUDA hardware, Ascend Core can convert the
+routed experts at load time. The matching cache build creates `experts.ascend`
+under the Studio data directory in `cache/qwen4-nvfp4/`. Reserve at least 17 GiB
+per main model. Source identity and expert layout determine reuse. The runtime
+may choose a different path when conversion is unavailable. This cache contains
+expert weights only. It is separate from the chat history and KV cache.
+
+Use **Import MTP** for a standalone Qwen4 draft or download it in the catalog.
+When the compatible converter and GPU are detected, the draft is enabled on the
+next load of Qwen4 GGUF. Disable MTP and reload for a baseline. Conversion requires
+an NTFS data volume with about 2 GiB of temporary space. Under `cache/qwen4-mtp/`,
+the draft has separate dense tensors and a 432 MiB NVFP4 expert payload.
+`experts.bin` is the native draft reader's hard link to `experts.ascend`.
+The two names refer to one allocation. No additional model container is required.
+Verify actual speculative decoding using the server's draft counters.
+
+当前按 8K 上下文估算。UD-Q4_K_M 在 32 GB 内存、RTX 5060 Ti 8 GB 和配套 CUDA
+运行时上通过了本地验证。Q8_0 主模型的 64 GB 内存建议为保守估算，尚未实测速度。
+长上下文、后台程序和并行加载都会改变占用。
+
+请保留原始 GGUF。支持的 CUDA 运行时可在加载时转换路由专家。主模型缓存位于数据目录
+`cache/qwen4-nvfp4/`，每份建议额外预留 17 GiB。引擎按源文件身份和专家布局校验复用。
+`experts.ascend` 只包含专家权重，聊天记录和 KV 缓存另行管理。
+
+可以下载或导入独立 MTP。检测到支持的显卡及转换组件后，下次加载 Qwen4 GGUF 主模型时启用。
+关闭 MTP 后重新加载即可对照。转换时请在 NTFS 数据盘预留约 2 GiB。草稿模型缓存在
+`cache/qwen4-mtp/` 下，稠密权重独立保存，256 个专家转换为约 432 MiB 的 NVFP4 数据。
+`experts.bin` 与 `experts.ascend` 为同一份数据的两个硬链接。速度取决于任务和草稿接受率。
+
+## Runtime maintainers / 运行时维护者
+
+This repository contains Studio and integration code. Model weights, GPU libraries
+and the separately distributed native runtime sources are not bundled. Building
+Studio alone enables API mode and downloads. Local inference requires a matching
+Ascend Core installation. MTP here targets the Windows CUDA Qwen4 35B adapter.
+
+1. Run `python scripts/prepare-ascend-cache.py <native-source> <separate-overlay>`
+   on the matching generated Qwen4 runtime tree. Compile its expert reader from
+   the overlay and put the overlay include directory before native includes when
+   compiling the generator. Relink the Qwen4 libraries into Core. The script
+   stops on an unknown layout and leaves the original checkout unchanged.
+2. Configure [the converter](../src/platform/windows/CMakeLists.txt) with
+   `ASCEND_CORE_ADAPTER`, `GGML_INCLUDE_DIR` and `GGML_BASE_LIB` from the same
+   Core build. With MSVC x64, build `ascend-mtp` in Release and place it beside
+   the CUDA engine library in `runtime/ascend/cuda/engines/infflow/`.
+3. Test with an empty Studio data folder and again after a full process restart.
+   Confirm the main cache is reused, verify draft metadata and check the
+   accepted token counter on real text. Test disabled MTP as a separate control.
+
+仓库提供 Studio 与接入代码。模型、显卡库及单独分发的原生运行时源码需另行准备。
+仅运行本仓库即可使用 API 与下载功能。直接推理需要配套的 Ascend Core。
+本次 MTP 适配范围为 Windows CUDA 上的 Qwen4 35B。
+
+## Optional hardware test / 可选硬件测试
+
+Set `ASCEND_TEST_QWEN4` to the first main shard, `ASCEND_TEST_MTP` to the
+standalone MTP GGUF and `ASCEND_TEST_CACHE` to a dedicated writable test folder.
+Run `npm run test:qwen4` on an idle supported GPU. The test starts two successive
+server processes, requires accepted draft tokens and checks cache file identity
+and timestamps. Keep the test cache for subsequent runs.
+
+指定主模型第一片、独立 MTP 和专用可写测试目录后，在显卡空闲时运行硬件测试。
+测试启动两次独立服务，检查实际接受的草稿词元及缓存文件是否被重写。测试目录会保留。
+
+## DFlash2 parity test / 高速模式复测
+
+Set `ASCEND_TEST_NVFP4` to the complete model, `ASCEND_TEST_CACHE` to a
+dedicated writable folder and `ASCEND_TEST_BENCH` to the external benchmark
+directory containing `conv.ids`, `prefill.ids`, `struct.ids` and `prose.ids`.
+Run `npm run test:dflash2` on an idle GPU. The harness checks the six original
+prompt hashes, runs them in sequence in one fresh Studio worker and writes
+`results.json`. The 16K and 64K rows use prompt tokens per second. The other
+four use generated tokens per second. Both exclude loading and UI time.
+The structured task checks 7,230 tokens and every field in 200 records.
+Compare initial expert slots and output hashes before interpreting differences
+in sampled text. For strict comparison, set `ASCEND_TEST_REFERENCE` to an
+external folder of six matching output token arrays in JSON format
+(`conv.ids`, `pp16.ids`, `pp64.ids`, `struct.ids`, `prose.ids`, `zh.ids`).
+
+用完整权重、原题目录和独立测试目录设置上述环境变量，在 GPU 空闲时运行
+`npm run test:dflash2`。测试按固定顺序核对六组原始输入并记录输出哈希、
+草稿接受数、初始驻留槽数与推理计时。可指定原始输出目录逐个核对生成的词元。
+预填充统计输入速度，生成题统计解码速度，均不计模型启动和界面耗时。
+
+### Windows reference run / Windows 实测
+
+Qwen4-35B-A3B NVFP4 on RTX 5060 Ti 8 GB, Core Ultra 7 251HX and 32 GB RAM.
+Studio used the same worker build and model bytes as the native reference.
+An idle graphics allocation reproduced the reference desktop's memory use
+(438 MiB). The engine automatically selected 1,898 slots in both runs.
+No slot count was forced. One run imported the existing model, the other
+used the verified `.ascend` download. All six input and output token hashes
+matched the reference retest. Values are tokens per second.
+
+| Workload | Input → output | Reference | Run 1 | Run 2 | Mean | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16K prefill | 16,676 → 32 | 7,760.97 | 7,785.97 | 7,764.95 | 7,775.46 | +0.19% |
+| 64K prefill | 66,617 → 1 | 8,746.75 | 8,817.14 | 8,788.29 | 8,802.71 | +0.64% |
+| Conversation | 38 → 1,168 | 110.54 | 109.12 | 110.22 | 109.67 | −0.78% |
+| Structured JSON | 98 → 7,230 | 254.56 | 247.84 | 247.42 | 247.63 | −2.72% |
+| Essay | 19 → 1,058 | 107.19 | 105.97 | 106.35 | 106.16 | −0.96% |
+| Chinese | 47 → 740 | 82.55 | 81.33 | 81.68 | 81.50 | −1.27% |
+
+With less desktop VRAM in use, the same command selected 1,919 slots.
+Two runs averaged 7,759.89 and 8,809.51 for prefill and 105.64, 256.91,
+105.59 and 80.16 for the four decode tasks. The sampled answers had different
+lengths. These measurements apply only to the complete model and tested
+runtime. They do not predict GGUF performance or end-to-end agent latency.
+
+两轮都用少量空闲图形内存模拟原测试的桌面占用，保持引擎参数不变，自动得到
+1,898 个驻留槽。六项输入、输出词元哈希与原始复测记录一致。JSON 的 200 条记录
+逐字段通过，专家命中率为 82.2%。桌面占用较少时，自动分配到 1,919 个槽，
+开放题的输出长度随之改变。表中为完整 NVFP4 模型的引擎速度，GGUF 和端到端
+智能体响应速度需单独测试。

@@ -22,6 +22,8 @@ jobs:
           python-version: '3.12'
       - run: python scripts/check.py
       - run: node scripts/test.mjs unit
+      - name: Gateway and DFlash2 stream regressions
+        run: node tests/integration/test-qwen4-stream.mjs
       - name: Offline transport fixtures
         shell: pwsh
         run: |

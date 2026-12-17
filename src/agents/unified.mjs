@@ -10,6 +10,7 @@ import { openCodex, openDeepSeek } from './clients/adapters.mjs'
 import { externalAcp, openCode } from './clients/opencode.mjs'
 import { estimate, limitText, fitHistory, contextFailure } from '../core/context.mjs'
 
+import {weatherIntent} from '../tools/weather.mjs'
 import {defaultTokens, outputBudget} from '../models/model-settings.mjs'
 export function member({ id, profile, key, active, limits, sessionId, preference }) {
   if (!profile && !active) throw Error('没有可用的模型实例。')
@@ -48,7 +49,12 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     },
   }
 }
-export function toolsFor(q) {
+// A request for an example must not grant the model permission to run it.
+const textOnlyRequest = q =>
+  /(?:不要|禁止|别|无需|不用|不允许)\s*(?:实际|真的|真正|直接)?\s*(?:(?:执行|运行|调用|使用)(?:任何|任何的|这些|这个|此)?(?:工具|命令|调用|示例|操作|函数)|(?:执行|运行|调用)(?=[\s。！!，,；;？?]|$))|\b(?:do not|don['’]t|never)\s+(?:actually\s+)?(?:execute|run|invoke|call|use\s+(?:any\s+)?tools?)\b/i.test(q)
+
+export function toolsFor(q, history = []) {
+  if (textOnlyRequest(q)) return 'chat'
   // A standalone page requested as a deliverable is a local write.
   if (standalone(q)) return 'build'
   if (
@@ -78,7 +84,9 @@ export function toolsFor(q) {
     /开发|并行改码|分工编码|补全|增加功能|implement|programming/i.test(q)
   )
     return 'build'
-  if (external) return 'research'
+  if (weatherIntent(q, history) || external ||
+      /最新(?:消息|新闻|报道|发布|资讯)|今日新闻|实时(?:汇率|路况|行情)|搜一下|上网查|查一查|\b(?:latest news|live exchange rate|search (?:the )?web)\b/i.test(q))
+    return 'research'
   return files ? 'plan' : 'chat'
 }
 export function needsTeam(q) {
@@ -334,6 +342,8 @@ export function openUnified(o) {
         protocol: m.protocol,
         modelId: m.modelId,
         servers: main ? o.servers : [],
+        weatherOnly: opts.weatherOnly,
+        question: o.question ?? input,
         history: main ? history : [],
         mode: opts.mode ?? 'chat',
         budget: opts.limit ?? Math.max(1, budget - spent),
@@ -468,7 +478,8 @@ export function openUnified(o) {
   }
   async function execute(input) {
     const q = o.question ?? input
-    const effective = policy === 'auto' ? toolsFor(q) : policy
+    const effective = policy === 'auto' ? toolsFor(q, history) :
+      textOnlyRequest(q) ? 'chat' : policy
     flow.permissions = effective
     const team =
       needsTeam(q) &&
@@ -763,6 +774,7 @@ export function openUnified(o) {
               o.seed
             : ''),
         mode: effective,
+        weatherOnly: effective === 'research' && !team && weatherIntent(q, history),
       })
       if (
         flow.pages?.some(

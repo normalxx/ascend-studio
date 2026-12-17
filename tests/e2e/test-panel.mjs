@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
+const macOS=process.platform==='darwin'
 const state=await mkdtemp(join(tmpdir(),'ascend-panel-'))
 const rev=process.env.ASCEND_TEST_CAPTURES||state
 await mkdir(rev,{recursive:true})
@@ -15,6 +16,8 @@ delete env.ASCEND_RUNTIME_ROOT
 let calls=0
 const prompts=[],blocked=[]
 const hold=()=>new Promise(ok=>blocked.push(ok))
+const longCode = '<!doctype html>\n  <!--' + 'x'.repeat(220) + '-->\n' +
+  Array.from({length:100},(_,i)=>'<p>Line '+(i+1)+'</p>').join('\n') + '\n'
 const local=createServer(async(req,res)=>{
  if(req.url!=='/v1/chat/completions'){res.writeHead(404).end();return}
  calls++
@@ -23,6 +26,18 @@ const local=createServer(async(req,res)=>{
  const msg=JSON.parse(body).messages.at(-1)
  const last=JSON.stringify(msg)
  prompts.push(last)
+ if(last.includes('code-scroll-check')){
+   res.writeHead(200,{'content-type':'text/event-stream'})
+   const chunk=(content,finish_reason=null)=>res.write('data: '+JSON.stringify({
+     id:'code',model:'demo',object:'chat.completion.chunk',
+     choices:[{index:0,delta:{role:'assistant',content},finish_reason}],
+   })+'\n\n')
+   chunk('~~~html\n'+longCode)
+   await hold()
+   chunk('~~~\n\n~~~js\nconst short = 1\n~~~\n\nDone.')
+   chunk('','stop')
+   return res.end('data: [DONE]\n\n')
+ }
  if(last.includes('hold'))await hold()
  if(res.destroyed)return
  const edit=msg.role==='user' && last.includes('stock report')
@@ -37,6 +52,17 @@ const local=createServer(async(req,res)=>{
 }).listen(0,'127.0.0.1')
 await once(local,'listening')
 local.unref()
+if (!macOS) {
+  const path = join(state,'fixture-80B.gguf')
+  const header = Buffer.alloc(24)
+  header.write('GGUF')
+  header.writeUInt32LE(3,4)
+  await writeFile(path,header)
+  await writeFile(join(state,'studio.json'),JSON.stringify({
+    models:[{id:'previous',label:'fixture-80B',path}],
+    defaultLocalId:'previous',selectedModel:'previous',
+  }))
+}
 const electron=await _electron.launch({executablePath:resolve(process.argv[2] ?? createRequire(import.meta.url)('electron')),
   args:process.argv[2]?[]:[resolve('.')],env,timeout:45000})
 const errors=[]
@@ -50,9 +76,92 @@ await w.waitForFunction(async()=> (await window.studio.invoke("state")).sessions
 await w.waitForTimeout(550)
 const toggle=async()=>{await Promise.all([w.waitForEvent('load'),$('#language').click()]);await w.waitForTimeout(650)}
 const body=async()=> (await w.locator('body').innerText()).replace(/\s+/g,' ')
+for (const language of ['zh','en']) {
+ await $('[data-view="models"]').click()
+ await $('.client-fold summary').click()
+ await $('#client-refresh').click()
+ assert.equal(await $('.client-entry').count(),3)
+ assert.ok(!(await invoke('state')).clientFiles)
+ if (!macOS) {
+   assert.equal(await $('.client-entry button').count(),6)
+   await assert.rejects(invoke('chooseClient',{id:'unknown',reset:true}))
+ }
+ await $('.client-fold summary').click()
+ await $('#catalog-toggle').click()
+ await $('#catalog-rows button').first().waitFor()
+ assert.match(await $('#catalog').innerText(),/UD-Q4_K_M/)
+ assert.doesNotMatch(await $('#catalog').innerText(),/MTP/i)
+ assert.equal(await $('#catalog-main').getAttribute('aria-pressed'),'true')
+ assert.equal(await $('#catalog-source').inputValue(),'mirror')
+ assert.equal(await $('#catalog-source option[value=mirror]').textContent(),language==='zh'?'中国镜像（hf-mirror.com）':'China mirror (hf-mirror.com)')
+ if (macOS) {
+   assert.ok(await $('#catalog-kinds').isHidden())
+   assert.match(await $('#catalog-hardware').innerText(),language==='zh'?/统一内存/:/Unified memory/)
+   assert.ok(await $('#catalog-open').isVisible())
+   assert.ok(await $('#add-model').isHidden())
+   assert.ok(await $('.engine-config').isHidden())
+   for (const name of ['importDraft','importModel','startModel','chooseAgent','mcpLogin'])
+     await assert.rejects(invoke(name,{}))
+   for (const suffix of ['nvfp4','mtp-q8_0'])
+     await assert.rejects(invoke('downloadModel',{id:'qwen4-35b-a3b-'+suffix,source:'mirror'}))
+ } else {
+   assert.match(await $('#catalog').innerText(),/NVFP4 · DFlash2/)
+ }
+ assert.equal(await $('#catalog-rows > div').count(),macOS ? 1 : 2)
+ await $('#catalog-all').check()
+ assert.equal(await $('#catalog-rows > div').count(),macOS ? 2 : 3)
+ assert.match(await $('#catalog').innerText(),/Q8_0/)
+ if (macOS) assert.doesNotMatch(await $('#catalog').innerText(),/MTP|DFlash2|CUDA|NVFP4/)
+ await assert.rejects(invoke('downloadModel',{id:'invalid',source:'mirror'}))
+ assert.equal(await $('#catalog-title').textContent(),language==='zh'?'模型空间':'Model catalog')
+ if (process.env.ASCEND_TEST_CAPTURES)
+  await $('#catalog').screenshot({path:join(rev,'catalog-'+language+'.png')})
+ if (!macOS) {
+   await $('#catalog-draft').click()
+   assert.equal(await $('#catalog-rows > div').count(),1)
+   assert.match(await $('#catalog-rows').innerText(),/MTP/)
+   assert.doesNotMatch(await $('#catalog-rows').innerText(),/UD-Q4_K_M|DFlash2/)
+   assert.equal(await $('#catalog-all').isVisible(),false)
+   await $('#catalog-source').selectOption('huggingface')
+   assert.equal(await $('#catalog-source').inputValue(),'huggingface')
+   assert.match(await $('#catalog-source option[value=huggingface]').textContent(),/Hugging Face/)
+   await $('#catalog-source').selectOption('mirror')
+   if (process.env.ASCEND_TEST_CAPTURES)
+    await $('#catalog').screenshot({path:join(rev,'drafts-'+language+'.png')})
+   await $('#catalog-main').click()
+   assert.equal(await $('#catalog-rows > div').count(),3)
+ }
+ await $('[data-view="workspace"]').click()
+ await toggle()
+}
+console.log('PASS bilingual catalog, variants and IPC allowlist')
 await $('#create-session').click()
 await w.waitForTimeout(380)
 const session=(await invoke('state')).sessions[0],sid=session.id,root=session.workspace
+if (!macOS) {
+  assert.equal(session.localId,null)
+  assert.ok(!(await invoke('state')).engine)
+  assert.doesNotMatch(await $('#quick-model').innerText(),/80B/)
+  await $('#prompt').fill('Do not auto-load')
+  assert.ok(await $('#send').isDisabled())
+  await assert.rejects(invoke('run',{id:sid,text:'Do not auto-load'}),/选择并加载模型/)
+  await $('#prompt').fill('')
+  await $('#quick-model').click()
+  const row=$('.model-line').filter({hasText:'fixture-80B'})
+  assert.match(await row.innerText(),/点击加载/)
+  assert.equal(await row.locator('.detach').count(),0)
+  await row.locator('button').last().click()
+  await $('#window-size').fill('66661')
+  await $('#limits-presets button[value="65536"]').click()
+  assert.equal(await $('#output-limit').inputValue(),'65536')
+  assert.ok(await $('#limits-presets button[value="98304"]').isHidden())
+  await $('#limits-save').click()
+  await $('#limits-dialog').waitFor({state:'hidden'})
+  const saved=await invoke('state')
+  assert.equal(saved.models[0].limits.max,65536)
+  assert.ok(!saved.engine)
+  console.log('PASS cold start, explicit load and 64K preset without loading')
+}
 await invoke('modifySession',{id:sid,roster:[],autoMemory:false,useMemory:false,policy:'chat',budget:6})
 const apiId=await invoke('saveApi',{base:'http://127.0.0.1:'+local.address().port,protocol:'chat',auth:'none',model:'demo',label:'Local test',forChat:true})
 await invoke('selectModel',{id:sid,provider:apiId})
@@ -93,6 +202,12 @@ await shot('mention')
 await $('#prompt').press('Escape')
 await $('#prompt').fill('')
 console.log('PASS session menu, @ path completion, no automatic send')
+if (macOS) {
+  await w.keyboard.press('Meta+j')
+  await $('#work-dock').waitFor()
+  await w.keyboard.press('Meta+j')
+  await $('#work-dock').waitFor({state:'hidden'})
+}
 await w.keyboard.press('Control+j')
 await $('#work-dock').waitFor()
 await tab('files')
@@ -252,6 +367,33 @@ assert.equal(after.queuePaused,true)
 assert.ok(!prompts.some(p=>p.includes('blocked-after-rejection')))
 await assert.rejects(stat(join(root,'stock.md')))
 console.log('PASS rejection paused the queue')
+await invoke('queuePrompt',{id:sid,action:'remove',key:after.queue[0].id})
+await invoke('modifySession',{id:sid,policy:'chat'})
+await send('code-scroll-check')
+const blocks=$('#transcript .assistant').last().locator('.code-block')
+const code=blocks.first().locator('pre')
+await code.waitFor()
+assert.ok(await code.evaluate(p=>p.clientHeight<=Math.min(innerHeight*.45,420)+1 &&
+  p.scrollHeight>p.clientHeight && p.scrollWidth>p.clientWidth))
+await code.hover()
+await w.mouse.wheel(0,240)
+await w.waitForFunction(()=>document.querySelector('#transcript .assistant:last-of-type .code-block pre')?.scrollTop>0)
+const offset=await code.evaluate(p=>p.scrollTop)
+blocked.shift()()
+await wait(s=>!s.running)
+await blocks.nth(1).waitFor()
+assert.equal(await code.evaluate(p=>p.scrollTop),offset)
+assert.ok(await blocks.nth(1).locator('pre').evaluate(p=>p.scrollHeight===p.clientHeight))
+assert.equal(await code.textContent(),longCode)
+// Capture the copy action without overwriting the user's clipboard.
+await electron.evaluate(({clipboard})=>{
+  clipboard.writeText=text=>{globalThis.copiedCode=text}
+})
+await blocks.first().locator('.code-bar button').first().click()
+assert.equal(await electron.evaluate(()=>globalThis.copiedCode),longCode)
+await blocks.first().locator('.page-run').click()
+await w.frameLocator('#preview-slot iframe').getByText('Line 100',{exact:true}).waitFor()
+console.log('PASS scrollable streamed code, preserved position, short code, full copy and HTML preview')
 assert.deepEqual(errors,[])
 }finally{
   for(const ok of blocked)ok()

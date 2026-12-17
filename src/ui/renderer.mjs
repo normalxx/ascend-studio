@@ -1,4 +1,5 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
+import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from '../models/model-settings.mjs'
@@ -9,12 +10,7 @@ import {
   folderLabel,
 } from '../core/privacy.mjs'
 import icons from './vendor/icons.mjs'
-import MarkdownIt from './vendor/markdown.mjs'
-const md = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true,
-}).disable(['image'])
+import { md } from './markdown.mjs'
 document.addEventListener('click', (e) => {
   const link = e.target.closest('.prose a')
   if (!link) return
@@ -57,6 +53,28 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
+const macLocalHelp = tr('Mac 版通过 API 使用本地模型。可下载 GGUF 供兼容的模型服务加载。')
+const macApiHint = tr('通过 API 连接本机服务或云端模型。')
+if (root.macOS) {
+  for (const [id, key] of [['create-session', 'N'], ['command', 'K'], ['dock-toggle', 'J']]) {
+    const button = $(id)
+    button.title = button.title.replace(/Ctrl\s*\+?\s*/, '⌘')
+    button.setAttribute('aria-keyshortcuts', `Meta+${key} Control+${key}`)
+  }
+  $('create-session').querySelector('kbd').textContent = '⌘N'
+  for (const id of ['add-model', 'add-model-dir', 'quick-import']) {
+    $(id).hidden = true
+    $(id).disabled = true
+    $(id).title = macLocalHelp
+  }
+  document.querySelector('.engine-config').hidden = true
+  // The upstream ACP picker and Codex OAuth launcher require Windows binaries.
+  $('add-agent').disabled = true
+  $('add-agent').title = tr('当前版本仅支持 Windows 版 ACP 扩展。')
+  const local = document.querySelector('.welcome-actions [data-go="models"]')
+  local.querySelector('strong').textContent = tr('模型与 API')
+  local.querySelector('small').textContent = tr('下载模型')
+}
 const names = {
   workspace: tr('工作台'),
   models: tr('模型与 API'),
@@ -532,6 +550,7 @@ function teamForm(container, provider, s, edit = false) {
     count.textContent = n ? tr('主模型 + ') + n + tr(' 个协作模型') : tr('主模型独立分工')
   }
   for (const [id, name] of rows) {
+    if (root.macOS && (id === 'local' || id === 'helper')) continue
     const row = el('div', 'team-row')
     const pick = el('label', 'tick')
     if (id === provider) pick.append(icon('Cpu'))
@@ -989,7 +1008,10 @@ $('memory-form').onsubmit = async (e) => {
 
 let apiSession
 const boundModel = (s) =>
-  state.models.find((m) => m.id === (s?.localId ?? state.selectedModel))
+  state.models.find((m) => m.id === (s?.localId ?? (state.engine && state.selectedModel)))
+const isLoaded = id => !!id && !!((state.engine && state.selectedModel === id) ||
+  (state.helper && state.helperId === id))
+const localReady = session => isLoaded(boundModel(session)?.id)
 const partnerFor = (s) =>
   s?.provider === 'local' &&
   s.localId &&
@@ -1000,7 +1022,8 @@ const partnerFor = (s) =>
 const modelName = (s) =>
   s.provider === 'disconnected' ? tr('选择模型') :
   s.provider === 'local'
-    ? diagnostic(boundModel(s)?.label ?? tr('选择模型')).replace(/\.gguf$/i, '')
+    ? (boundModel(s) && !localReady(s) ? tr('未加载')+' · ' : '') +
+      diagnostic(boundModel(s)?.label ?? tr('选择模型')).replace(/\.gguf$/i, '')
     : (connection(s.provider)?.local ? '' : tr('远程 · ')) +
       diagnostic(connection(s.provider)?.label ?? tr('选择模型'))
 const picker = $('model-panel')
@@ -1025,7 +1048,8 @@ function refreshLimits() {
   output.max=valid ? size-1 : ''
   output.placeholder=valid ? tr('自动')+' · '+defaultTokens(local,size) : tr('自动')
   for (const btn of $('limits-presets').children) {
-    btn.disabled=!!btn.value && (!valid || Number(btn.value)>=size)
+    btn.hidden=!!btn.value && valid && Number(btn.value)>=size
+    btn.disabled=btn.hidden || (!!btn.value && !valid)
     btn.setAttribute('aria-pressed',String(btn.value===output.value))
   }
   const restart=active && valid && active.context!==size
@@ -1053,7 +1077,7 @@ async function editLimits(id, local) {
   $('auto-continue').checked=values?.autoContinue!==false
   $('think-effort').value=values?.effort ?? 'off'
   $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
-  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384].map(value=>{
+  $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384,32768,65536,98304].map(value=>{
     const b=button(value ? value/1024+'K' : tr('自动'),()=>{
       output.value=value
       refreshLimits()
@@ -1165,8 +1189,7 @@ function drawPicker() {
     const line = el('div','model-line')
     line.append(row)
     const local = provider==='local'
-    const loaded = local && ((state.engine && state.selectedModel===localId) ||
-      (state.helper && state.helperId===localId))
+    const loaded = local && isLoaded(localId)
     if (loaded || (!local && active)) {
       const detach = button(local ? tr('卸载') : tr('断开'), async () => {
         closePicker()
@@ -1184,10 +1207,7 @@ function drawPicker() {
     list.append(line)
   }
   for (const model of state.models) {
-    const ready =
-      (state.engine && state.selectedModel === model.id) ||
-      (state.helper && state.helperId === model.id)
-    add(model.label, ready ? tr('已加载') : tr('本地'), 'ModelStack', 'local', model.id)
+    add(model.label, isLoaded(model.id) ? tr('已加载') : tr('点击加载'), 'ModelStack', 'local', model.id)
   }
   for (const c of state.connections) {
     add(
@@ -1200,7 +1220,7 @@ function drawPicker() {
   for (const c of state.clients.filter(c=>c.installed))
     add(c.label,tr('客户端'),'Cloud',c.id)
   if (!list.children.length)
-    list.append(el('p', 'muted', tr('导入本地模型，或连接已有的模型服务。')))
+    list.append(el('p', 'muted', root.macOS ? macApiHint : tr('导入本地模型，或连接已有的模型服务。')))
   renderReply(s)
   positionPicker()
 }
@@ -1211,7 +1231,7 @@ picker.addEventListener('toggle', () => {
   if (picker.matches(':popover-open'))
     (
       picker.querySelector('.model-choice[aria-pressed=true]') ??
-      picker.querySelector('.model-choice,#quick-import')
+      picker.querySelector('.model-choice,#quick-import:enabled,#quick-api')
     )?.focus()
 })
 window.addEventListener('resize', () => {
@@ -1282,7 +1302,9 @@ async function newSession(fork, until) {
   selectedFolder = fork.workspace
   $('chosen-workspace').value = folderLabel(selectedFolder)
   const connections = {
-    local: fork.provider === 'local' ? modelName(fork) : labelFor('local'),
+    ...(root.macOS
+      ? Object.fromEntries(state.clients.filter(c=>c.installed).map(c=>[c.id,c.label]))
+      : {local: fork.provider === 'local' ? modelName(fork) : labelFor('local')}),
   }
   for (const c of state.connections)
     connections[c.id] =
@@ -1291,7 +1313,7 @@ async function newSession(fork, until) {
   opts($('provider'), connections)
   $('provider').value = connections[fork?.provider]
     ? fork.provider
-    : state.preferred
+    : connections[state.preferred] ? state.preferred : Object.keys(connections)[0] ?? ''
   opts($('policy'), policies)
   $('policy').value = fork?.policy ?? 'auto'
   chooseTools('tool-picks', fork?.tools)
@@ -1322,7 +1344,7 @@ function renderExtras(s) {
   $('welcome-text').textContent =
     state.engine || state.connections.length
       ? tr('新建任务后即可输入内容、切换模型或选择工作区。')
-      : tr('用本地模型或已有 API 开始。')
+      : root.macOS ? macApiHint : tr('用本地模型或已有 API 开始。')
   if (!s) return
 
   $('quick-model').querySelector('span').textContent = state.loading
@@ -1484,10 +1506,11 @@ function apiEdit(row, sessionId) {
     if (row?.[k] != null) apiForm.elements[k].value = row[k]
   $('secret').placeholder = row?.hasKey
     ? tr('已保存，留空沿用')
-    : tr('仅供当前 Windows 账户使用')
+    : tr('仅供当前系统账户使用')
   apiFields()
   $('api-dialog').showModal()
 }
+$('client-refresh').onclick = e => invoke('refreshClients',{},e.target)
 function renderApis() {
   const rows = state.connections.map((c) => {
     const active = c.id === state.preferred
@@ -1527,7 +1550,13 @@ function renderApis() {
   $('client-list').replaceChildren(...state.clients.map(c=>{
     const row=el('div','client-entry')
     row.append(icon('Cloud'),el('strong','',c.label),
-      el('small','muted', c.installed ? tr('使用客户端账户') : tr('未检测到 CLI')))
+      el('small','muted', c.installed ? tr('已检测到 CLI') : tr('未检测到 CLI')))
+    if (!root.macOS) {
+      const locate=button(c.custom ? tr('自动查找') : tr('指定 CLI'),
+        ()=>invoke('chooseClient',{id:c.id,reset:c.custom},locate))
+      locate.disabled=!!(state.running || state.loading)
+      row.append(locate)
+    }
     const b=button(c.id===state.preferred ? tr('默认模型') : tr('设为默认'),
       ()=>invoke('setPreferred',{id:c.id}))
     b.disabled=!c.installed || c.id===state.preferred
@@ -1646,10 +1675,10 @@ async function invoke(name, payload, source) {
     return await root.invoke(name, payload)
   } catch (error) {
     toast(
-      error.message.replace(
+      statusText(error.message.replace(
         /^Error invoking remote method '[^']+': (Error: )?/,
         '',
-      ),
+      )),
       true,
     )
     return undefined
@@ -1744,9 +1773,24 @@ function canSend(session) {
     !state.loading &&
     (remember ||
       (session.provider === 'local'
-        ? !!boundModel(session)
+        ? localReady(session)
         : !!connection(session.provider)))
   )
+}
+// Transcript refreshes and streamed replies both replace the code elements.
+function rememberCodeScroll(container) {
+  const positions = new Map()
+  for (const pre of container.querySelectorAll('.code-block pre')) {
+    if (pre.scrollTop || pre.scrollLeft)
+      positions.set(pre.dataset.codeKey, [pre.scrollLeft, pre.scrollTop])
+  }
+  return () => {
+    if (!positions.size) return
+    for (const pre of container.querySelectorAll('.code-block pre')) {
+      const position = positions.get(pre.dataset.codeKey)
+      if (position) pre.scrollTo(...position)
+    }
+  }
 }
 function renderWork(session) {
   const title = diagnostic(tr(session?.title) ?? tr('工作台'))
@@ -1769,6 +1813,7 @@ function renderWork(session) {
       (row) => row.dataset.key,
     ),
   )
+  const restoreCodeScroll = rememberCodeScroll(transcript)
   transcript.replaceChildren(
     ...(session?.messages ?? []).map((message) => {
       const article = el('article', `message ${message.role}`)
@@ -1777,7 +1822,7 @@ function renderWork(session) {
         el('div', 'message-head', message.role === 'user' ? tr('你') : 'Ascend'),
       )
       const body = el('div', 'message-body')
-      if (message.role === 'assistant' && message.state !== 'running')
+      if (message.role === 'assistant')
         renderAnswer(body, displayText(message.text), message, session)
       else
         body.textContent = displayText(message.text)
@@ -1820,6 +1865,7 @@ function renderWork(session) {
       return article
     }),
   )
+  restoreCodeScroll()
   renderExtras(session)
   if (wasAtEnd) transcript.scrollTop = transcript.scrollHeight
   $('stop').hidden = state.running !== selected
@@ -1827,7 +1873,7 @@ function renderWork(session) {
   $('send').disabled = !canSend(session)
   $('prompt').placeholder = (
     session?.provider === 'local'
-      ? boundModel(session)
+      ? localReady(session)
       : connection(session?.provider)
   )
     ? (state.running===selected ? tr('补充下一条要求，回车加入队列…') : tr('描述任务，输入 @ 引用工作区文件…'))
@@ -2032,13 +2078,20 @@ window.addEventListener('message', (e) => {
   } catch {}
 })
 function renderAnswer(body, text, message, session) {
-  const raw = md
+  const streaming = message.state === 'running'
+  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)/m.test(text)) {
+    body.textContent = text
+    return
+  }
+  // Only offer the HTML preview once the full response is available.
+  const raw = streaming ? [] : md
     .parse(message.text, {})
     .filter((t) => ['fence', 'code_block'].includes(t.type))
   let index = 0
   body.classList.add('prose')
   body.innerHTML = md.render(text)
   for (const pre of body.querySelectorAll('pre')) {
+    pre.dataset.codeKey = session.id + ':' + message.id + ':' + index
     const bar = el('div', 'code-bar')
     const code = pre.querySelector('code')
     bar.append(
@@ -2087,15 +2140,33 @@ function item(title, info, path, actions) {
   row.append(text, cmds)
   return { row, text }
 }
+$('draft-file').onclick = () => invoke('importDraft',{},$('draft-file'))
+$('draft-toggle').onclick = () => invoke('toggleDraft',{enabled:!state.draftEnabled},$('draft-toggle'))
 function renderModels() {
+  if (root.macOS) {
+    $('model-list').replaceChildren(el('div', 'surface section-empty', macLocalHelp))
+    return
+  }
+  const paired = state.draftName
+  $('draft-control').hidden = !paired && !state.models.some(m=>m.family==='qwen4')
+  $('draft-toggle').hidden = !paired
+  $('draft-toggle').textContent = tr(state.draftEnabled ? '关闭 MTP' : '启用 MTP')
+  $('draft-status').textContent = paired
+    ? displayText(paired) + ' · ' + tr(state.draftEnabled ? '下次加载时启用' : '已关闭')
+    : tr('从模型空间下载，或导入匹配的草稿模型。')
+
   $('stop-model').disabled =
     !state.engine || Boolean(state.loading || state.running)
   $('model-list').replaceChildren(
     ...state.models.map((model) => {
       const active = Boolean(state.engine && model.id === state.selectedModel)
       const run = button(
-        active ? tr('运行中') : tr('启动'),
+        active ? tr('卸载') : tr('启动'),
         async () => {
+          if (active) {
+            if (await invoke('stopModel',{},run)) toast(tr('模型已卸载，文件仍保留。'))
+            return
+          }
           const value = await invoke(
             'startModel',
             {
@@ -2110,7 +2181,7 @@ function renderModels() {
       )
       const helping = Boolean(state.helper && state.helperId === model.id)
       run.disabled = Boolean(
-        active || state.running || state.loading || helping,
+        state.running || state.loading || helping,
       )
       const helper = button(helping ? tr('停止协作') : tr('协作加载'), async () => {
         const result = await invoke(
@@ -2133,7 +2204,7 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
@@ -2148,7 +2219,7 @@ function renderModels() {
       el(
         'div',
         'surface section-empty',
-        tr('模型库为空。导入一个 GGUF 文件，或选择存放 GGUF 的目录。'),
+        tr('下载模型或导入本地模型即可开始。'),
       ),
     )
 }
@@ -2307,7 +2378,7 @@ function renderMcp() {
           '',
           [
             button(tr('编辑'), () => mcpEdit(row)),
-            ...(row.transport === 'streamable-http' &&
+            ...(!root.macOS && row.transport === 'streamable-http' &&
             row.enabled &&
             !row.bearerEnv
               ? [
@@ -2812,7 +2883,7 @@ function palette() {
 $('command').onclick = palette
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || document.querySelector('dialog[open]')) return
-  if (!e.ctrlKey) return
+  if (!e.ctrlKey && !(root.macOS && e.metaKey && !e.altKey && !e.shiftKey)) return
   const fn = {
     k: palette,
     n: () => newSession(),
@@ -2882,6 +2953,8 @@ $('content-attach').onclick = () => {
 
 const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
   testTool,serverLabel,getState:()=>state,current})
+setupCatalog({$, root, el, button, toast, invoke})
+const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
   if (event.type === 'studio:state') {
     state = event.data
@@ -2911,16 +2984,22 @@ root.onEvent((event) => {
     message.text += event.delta
     if (session.id === selected && view === 'workspace') {
       const transcript = $('transcript')
-      const stick =
-        transcript.scrollHeight -
-          transcript.scrollTop -
-          transcript.clientHeight <
-        85
       const body = transcript.querySelector(
         `[data-id="${message.id}"] .message-body`,
       )
-      if (body) body.textContent = displayText(message.text)
-      if (stick) transcript.scrollTop = transcript.scrollHeight
+      // Batch token bursts into at most one Markdown render per frame.
+      if (body && !pendingAnswers.has(body)) {
+        pendingAnswers.add(body)
+        requestAnimationFrame(() => {
+          pendingAnswers.delete(body)
+          if (!body.isConnected) return
+          const stick = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 85
+          const restoreCodeScroll = rememberCodeScroll(body)
+          renderAnswer(body, displayText(message.text), message, session)
+          restoreCodeScroll()
+          if (stick) transcript.scrollTop = transcript.scrollHeight
+        })
+      }
     }
     return
   }

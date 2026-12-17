@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
-import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {apiRelay, normalize, fitLocalProfile} from '../../src/models/connections.mjs'
-import {clients, cloudText} from '../../src/agents/clients/cloud-worker.mjs'
+import {clients, clientProgram, cloudText, setClientFile} from '../../src/agents/clients/cloud-worker.mjs'
 
 let mode = 'json'
 const upstream = createServer(async (req,res) => {
@@ -65,6 +65,16 @@ try {
 const directory=await mkdtemp(join(tmpdir(),'studio-transport-'))
 const runtime=resolve('runtime')
 try {
+  if (process.platform === 'darwin') {
+    const shim = join(directory, 'codex')
+    await writeFile(shim, '#!/bin/sh\nexit 1\n', {mode:0o755})
+    for (const override of [shim, './codex', join(directory, 'missing')]) {
+      process.env.ASCEND_CODEX_PATH = override
+      assert.equal(clientProgram(runtime, 'account-cloud'), null)
+    }
+    process.env.ASCEND_CODEX_PATH = process.execPath
+    assert.deepEqual(clientProgram(runtime, 'account-cloud'), [process.execPath])
+  }
   const file=join(directory,'client.mjs')
   await writeFile(file, `import assert from 'node:assert/strict'
 let input=''
@@ -88,6 +98,26 @@ if(flags.includes('exec')){
     const text=await cloudText({runtime,id,directory,signal:AbortSignal.timeout(5000),
       system:'test',input:'transport-check',report:()=>{}})
     assert.equal(text,expected)
+  }
+  if (process.platform === 'win32') {
+    const launcher=join(directory,'bin','codebuddy')
+    const bundle=join(directory,'dist','codebuddy-lite-wb.mjs')
+    await mkdir(join(directory,'bin'))
+    await mkdir(join(directory,'dist'))
+    await writeFile(launcher,"import('../dist/codebuddy-lite-wb.mjs')")
+    await writeFile(bundle,"process.stdin.resume();console.log(process.env.CODEBUDDY_FORCE_LITE_WB_BUNDLE)")
+    assert.throws(()=>setClientFile('account-buddy',file))
+    setClientFile('account-buddy',launcher)
+    const row=()=>clients(runtime).find(c=>c.id==='account-buddy')
+    assert.ok(row().installed && row().custom)
+    const result=await cloudText({runtime,id:'account-buddy',directory,
+      signal:AbortSignal.timeout(5000),system:'test',input:'check',report:()=>{}})
+    assert.equal(result,'1')
+    await rm(launcher)
+    assert.ok(!clients(runtime,true).find(c=>c.id==='account-buddy').installed)
+    setClientFile('account-buddy',null)
+    assert.ok(row().installed && !row().custom)
+    console.log('PASS manual CLI selection, WorkBuddy light bundle and refreshed detection')
   }
 } finally {
   await rm(directory,{recursive:true,force:true})

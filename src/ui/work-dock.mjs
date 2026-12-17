@@ -276,7 +276,7 @@ export function createDock(ui) {
   }
   document.addEventListener('keydown',event=>{
     if(event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]') || toggle.hidden)return
-    if(event.ctrlKey && event.key.toLowerCase()==='j') {
+    if((event.ctrlKey || (window.studio.macOS && event.metaKey && !event.altKey && !event.shiftKey)) && event.key.toLowerCase()==='j') {
       event.preventDefault()
       show()
     } else if(event.key==='Escape' && !panel.hidden && !document.querySelector(':popover-open')) {

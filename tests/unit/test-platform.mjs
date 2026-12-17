@@ -4,8 +4,18 @@ import { platform, platformFor } from '../../src/platform/index.mjs'
 
 const runtime = 'runtime'
 const windows = platformFor('win32', 'x64')
-assert.equal(platform, windows)
-assert.throws(() => platformFor('darwin', 'arm64'), /Unsupported platform/)
+const mac = platformFor('darwin', 'arm64')
+assert.equal(platform, process.platform === 'darwin' ? mac : windows)
+assert.throws(() => platformFor('darwin', 'x64'), /Unsupported platform/)
+assert.equal(mac.defaultBrowser, 'chrome')
+assert.equal(mac.nodePath(runtime), join(runtime, 'node/bin/node'))
+assert.equal(mac.pythonPath(runtime), join(runtime, 'python/bin/python'))
+assert.equal(mac.managedInference, false)
+assert.deepEqual(await mac.devices(runtime), [])
+assert.notEqual(mac.modelPathKey('A.gguf'), mac.modelPathKey('a.gguf'))
+assert.equal(mac.dataDirectory('dev', {isPackaged:false}), join('dev', 'Ascend-data'))
+assert.equal(mac.dataDirectory('app', {isPackaged:true, getPath:()=> 'support'}), join('support','Ascend Studio'))
+assert.equal(windows.managedInference, true)
 assert.throws(() => platformFor('win32', 'arm64'), /Unsupported platform/)
 assert.deepEqual(windows.backends, ['cuda', 'vulkan'])
 for (const backend of windows.backends) {

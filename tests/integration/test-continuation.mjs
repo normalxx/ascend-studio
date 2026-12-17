@@ -7,10 +7,12 @@ import { member, openUnified } from '../../src/agents/unified.mjs'
 const runtime = resolve('runtime'),
   workspace = resolve('.test-output/v8/continue-' + Date.now())
 await mkdir(workspace, { recursive: true })
+let toolEvents = []
 let replies = [],
   calls = [],
   history = [],
-  approvals = 0
+  approvals = 0,
+  allowWeather = false
 const server = createServer(async (req, res) => {
   let raw = ''
   for await (const b of req) raw += b
@@ -49,8 +51,9 @@ const active = {
   context: 8192,
   kvRoot: workspace,
 }
-const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits = {}) => {
+const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits = {}, servers = []) => {
   calls = []
+  toolEvents = []
   replies = queue
   const message = { role: 'assistant', state: 'running', text: '' }
   const profile = {
@@ -68,7 +71,7 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits =
     workspace,
     policy,
     budget,
-    servers: [],
+    servers,
     history,
     autoMemory: false,
     useMemory: false,
@@ -81,9 +84,10 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits =
     ],
     ask: async () => {
       approvals++
-      return false
+      return allowWeather
     },
     notify: (e) => {
+      if (e.type === 'agent:tool') toolEvents.push(e)
       if (e.type === 'agent:delta') message.text += e.delta
       if (e.type === 'agent:resume') message.resumeText = true
     },
@@ -100,6 +104,14 @@ const run = async (q, queue, policy = 'chat', budget = 7, local = true, limits =
   return message
 }
 try {
+  active.context = 66661
+  for (const [limits, expected] of [[{},22220],[{explicitMax:true,max:65536},65536]]) {
+    const result = await run('short check', [['ok','stop']], 'chat', 1, true, limits)
+    assert.equal(result.state, 'completed', result.error)
+    assert.equal(calls[0].max_tokens,expected)
+    history = []
+  }
+  active.context = 8192
   for (const local of [true,false]) {
     const saved = await run('写作请求', [['已完成的开头','length']], 'chat', 6, local,
       {explicitMax:true,max:5120,autoContinue:false})
@@ -176,6 +188,82 @@ try {
   )
   assert.equal(calls.length, 1)
   assert.equal(approvals, 0)
+  history = []
+  const batch = '<tool_call><function=list_files></function></tool_call><tool_call><function=write_file>'
+  await run('请列出文件并写入文件', [[batch,'length'],['do not resume','stop']], 'build')
+  assert.equal(calls.length,1)
+  assert.equal(approvals,0)
+  history = []
+  for (const [start,end] of [[1,-1],[0,3],[2,1]]) {
+    history = []
+    const turn = await run('检查 docs',[[
+      {role:'assistant',tool_calls:[
+        {index:0,id:'a',type:'function',function:{name:'list_files',arguments:'{}'}},
+        {index:1,id:'b',type:'function',function:{name:'read_file',
+          arguments:JSON.stringify({path:'docs/sample.txt',start,end})}},
+      ]},'tool_calls',
+    ]], 'plan',3,false)
+    assert.equal(turn.state,'failed')
+    assert.match(turn.error,/本批次未执行/)
+    assert.deepEqual(toolEvents,[])
+    assert.equal(calls.length,1)
+  }
+  console.log('PASS structured API rejects invalid batches before workspace access')
+  history = []
+  const browser = [{name:'browser', enabled:true}]
+  const weatherCall = {role:'assistant',tool_calls:[{
+    index:0, id:'weather1', type:'function',
+    function:{name:'get_weather',arguments:JSON.stringify({city:'上海'})},
+  }]}
+  await run('今天天气',[['请问哪个城市？','stop']], 'auto', 3, true, {}, browser)
+  assert.deepEqual(calls[0].tools.map(t=>t.function.name),['get_weather'])
+  const weather = await run('上海',[[weatherCall,'tool_calls'],['未授权联网。','stop']], 'auto', 3, true, {}, browser)
+  assert.equal(weather.state,'completed',weather.error)
+  assert.equal(approvals,1)
+  assert.equal(calls.length,1)
+  assert.match(weather.text,/取消联网/)
+  for (const reason of ['stop','length']) {
+    const simulated = await run('深圳今天天气', [['[Tool result] 31.2 C',reason]],'auto',3,true,{},browser)
+    assert.equal(calls.length,1)
+    assert.doesNotMatch(simulated.text,/31\.2|Tool result/)
+    assert.equal(approvals,1)
+  }
+  for (const [mode,servers] of [['chat',browser],['auto',[]],['auto',[{name:'browser',enabled:false}]]]) {
+    history=[]
+    await run('上海天气',[['未启用联网。','stop']],mode,2,true,{},servers)
+    assert.ok(!calls[0]?.tools?.length)
+  }
+  assert.equal(approvals,1)
+  const originalFetch = globalThis.fetch
+  try {
+    history = []
+    active.context = 66661
+    allowWeather = true
+    globalThis.fetch = (url,opts) => {
+      if (url?.hostname === 'geocoding-api.open-meteo.com')
+        return Response.json({results:[{name:'上海',latitude:31,longitude:121}]})
+      if (url?.hostname === 'api.open-meteo.com')
+        return Response.json({
+          timezone:'Asia/Shanghai',current:{time:'2026-04-04T12:00',temperature_2m:17.2},
+          daily:{time:['2026-04-04'],temperature_2m_max:[20]},
+        })
+      return originalFetch(url,opts)
+    }
+    const answer = await run('上海天气', [[weatherCall,'tool_calls'],['17.2°C','stop']],
+      'auto',3,true,{explicitMax:true,max:65536},browser)
+    assert.equal(answer.state,'completed',answer.error)
+    assert.equal(answer.text,'17.2°C')
+    assert.equal(approvals,2)
+    assert.equal(calls.length,2)
+    assert.ok(!calls[1].tools?.length)
+    assert.equal(calls[1].messages.at(-1).role,'tool')
+    assert.equal(calls[1].messages.at(-1).tool_call_id,'weather1')
+    assert.match(calls[1].messages.at(-1).content,/17\.2/)
+    assert.ok(calls[1].max_tokens>16384)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  console.log('PASS weather follow-up, scoped tools, refusal and browser opt-out')
   console.log(
     'PASS length continuation, overlap, tail, manual resume, privacy, budget, API and partial tool',
   )

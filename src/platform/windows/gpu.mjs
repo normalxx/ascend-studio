@@ -30,3 +30,14 @@ export async function devices(runtime) {
     return { backend, installed, names }
   })
 }
+
+export async function cudaMemory() {
+  const system = join(process.env.SystemRoot ?? 'C:/Windows', 'System32')
+  const info = await capture(join(system, 'nvidia-smi.exe'), [
+    '--query-gpu=memory.total,memory.free,compute_cap', '--format=csv,noheader,nounits',
+  ]).catch(() => '')
+  // Use the primary device only. Memory on independent GPUs is not additive.
+  const [total, free, capability] = info.split(/\r?\n/)[0].split(',').map(Number)
+  return total > 0 && free >= 0 && free <= total
+    ? { total: total * 2 ** 20, free: free * 2 ** 20, capability } : null
+}

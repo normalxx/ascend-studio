@@ -20,6 +20,9 @@ A detected CLI can still require login, configuration, or a paid account. Studio
 
 The optional native adapter in `src/models/engine.mjs` expects an independently installed Ascend Core runtime, including its companion libraries and compatible GPU driver. It looks for `runtime/ascend/cuda/ascend-server.exe` or `runtime/ascend/vulkan/ascend-server.exe` and verifies the backend's protocol identifiers. The source checkout alone supports model APIs without this runtime. Do not replace the executable with a server that has a different launch contract.
 
+For the complete Qwen4 NVFP4 model, install the separate [DFlash2 worker](qwen4.md)
+under `runtime/ascend/cuda/qwen4/`. The catalog indicates when it is missing.
+
 The optional semantic encoder expects [multilingual-e5-small](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78). To use it, review the model license and copy `config.json`, `tokenizer.json`, `tokenizer_config.json` and `onnx/model_quantized.onnx` into `runtime/semantic/model/` with no subdirectories. Run `node scripts/verify-memory.mjs` before use. Missing weights leave semantic search unavailable.
 
 ## Implementation map
