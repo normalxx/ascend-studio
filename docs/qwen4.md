@@ -1,5 +1,9 @@
 # Qwen4 on Windows / Windows 本地部署
 
+The [Vulkan and Metal worker](local-inference.md) reads the main GGUF shards directly. The NVFP4 conversion, MTP and DFlash2 instructions below apply to the specialized CUDA runtime. GPU-specific results are listed in [verification](verification.md).
+
+[Vulkan 和 Metal 模块](local-inference.md)直接读取 GGUF 主模型分片。下文的 NVFP4 转换、MTP 和 DFlash2 需要专用 CUDA 组件，各平台状态见[验证记录](verification.md)。
+
 ## Choose a download / 选择下载
 
 | Qwen4-35B-A3B | Files | Download | Use |
@@ -125,7 +129,7 @@ Ascend Core installation. MTP here targets the Windows CUDA Qwen4 35B adapter.
    Confirm the main cache is reused, verify draft metadata and check the
    accepted token counter on real text. Test disabled MTP as a separate control.
 
-仓库提供 Studio 与接入代码。模型、显卡库及单独分发的原生运行时源码需另行准备。
+仓库提供 Studio、通用 Vulkan 和 Metal 推理模块源码。权重、显卡驱动和单独分发的专用运行时需另行准备。
 仅运行本仓库即可使用 API 与下载功能。直接推理需要配套的 Ascend Core。
 本次 MTP 适配范围为 Windows CUDA 上的 Qwen4 35B。
 
