@@ -47,11 +47,23 @@ export const catalog = [
     parts:[{name:'Qwen4-35B-A3B-NVFP4.ascend', size:34384266513,
       sha256:'09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0'}],
   },
+  {
+    id:'qwen35-9b-q4km', name:'Qwen3.5-9B', quant:'Q4_K_M', graph:true, ram:12, vram:7,
+    repository:'unsloth/Qwen3.5-9B-GGUF', revision:'3885219b6810b007914f3a7950a8d1b469d598a5',
+    parts:[{name:'Qwen3.5-9B-Q4_K_M.gguf',size:5680522464,
+      sha256:'03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8'}],
+  },
+  {
+    id:'qwen35-4b-q4km', name:'Qwen3.5-4B', quant:'Q4_K_M', graph:true, ram:8, vram:4,
+    repository:'unsloth/Qwen3.5-4B-GGUF', revision:'e87f176479d0855a907a41277aca2f8ee7a09523',
+    parts:[{name:'Qwen3.5-4B-Q4_K_M.gguf',size:2740937888,
+      sha256:'00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4'}],
+  },
 ]
 
-// Without a managed backend only offer standalone GGUF weights for external servers.
-export function downloadable(model, managed = platform.managedInference) {
-  return managed || (!model.draft && !model.packed)
+// Packed and draft formats require the Windows CUDA runtime.
+export function downloadable(model, cuda = platform.backends.includes('cuda')) {
+  return cuda || (!model.draft && !model.packed)
 }
 
 export function resolveDownload(id, source) {
@@ -62,7 +74,9 @@ export function resolveDownload(id, source) {
       'e986e975935d96b01f491dd9f9bf4ca9dce112d5/Qwen4-35B-A3B-NVFP4.basalt'
     return {...model,parts:[{...model.parts[0],url}]}
   }
-  const base = [sources[source], repository, 'resolve', revision, model.draft ? 'MTP' : model.quant].join('/')
+  const base = model.repository
+    ? [sources[source],model.repository,'resolve',model.revision].join('/')
+    : [sources[source], repository, 'resolve', revision, model.draft ? 'MTP' : model.quant].join('/')
   return { ...model, parts: model.parts.map(p => ({ ...p, url: base + '/' + p.name })) }
 }
 
@@ -74,41 +88,36 @@ export function suitability(model, hw) {
     if (!Number.isFinite(hw.gpu?.capability)) return 'unknown'
     if (hw.gpu.capability < 12 || hw.gpu.capability >= 13) return 'device'
   }
-  if (!model.packed && !hw.cuda && !hw.vulkan) return 'runtime'
+  if (!model.packed && !hw.cuda && !hw.vulkan && !hw.metal) return 'runtime'
+  if (!model.draft && !model.packed && (hw.metal || hw.shared)) {
+    // On unified memory, system RAM and "VRAM" are not separate budgets.
+    const bytes = model.parts.reduce((n,p)=>n+p.size,0) + 4*GiB
+    if (hw.ram < bytes) return 'memory'
+    return hw.available >= bytes ? 'recommended' : 'busy'
+  }
   if (hw.ram < model.ram * GiB) return 'memory'
-  if ((!hw.cuda && !model.packed) || !hw.gpu) return 'unknown'
+  if (!hw.gpu) return 'unknown'
   if (hw.gpu.total < model.vram * GiB) return 'memory'
-  if (hw.available < model.ram * .60 * GiB || hw.gpu.free < 6 * GiB) return 'busy'
+  if (hw.available < model.ram * .60 * GiB || hw.gpu.free < Math.min(6,model.vram) * GiB) return 'busy'
   return 'recommended'
 }
 
 export async function describeCatalog(directory, devices, cacheRoot = directory, packed = false) {
   await mkdir(directory, {recursive: true})
-  if (!platform.managedInference) {
-    const disk = await statfs(directory)
-    const hw = {ram: totalmem(), disk: disk.bavail * disk.bsize}
-    const models = await Promise.all(catalog.filter(m => downloadable(m)).map(async model => {
-      const {id, name, quant, parts} = model
-      const status = await inventory(join(directory, id), parts)
-      return {id, name, quant, count: parts.length, draft: false, packed: false, ...status,
-        fit: status.size >= hw.ram ? 'externalLarge' : 'external',
-        enough: status.required <= hw.disk, room: true}
-    }))
-    return {hw, models, downloadOnly: true}
-  }
   const ready = name => devices.some(d => d.backend === name && d.names.length)
-  const [disk, cache, target, root, gpu] = await Promise.all([
+  const [disk, cache, target, root, cudaGpu] = await Promise.all([
     statfs(directory), statfs(cacheRoot), stat(directory), stat(cacheRoot),
     ready('cuda') || packed ? platform.cudaMemory() : null,
   ])
-  const hw = {packed, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
-    vulkan: ready('vulkan'), gpu, disk: disk.bavail * disk.bsize,
+  const adapter=devices.find(d=>d.backend==='vulkan')?.adapters?.[0]
+  const hw = {packed, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
+    vulkan: ready('vulkan'), gpu:cudaGpu ?? adapter ?? null, disk: disk.bavail * disk.bsize,
     cache: cache.bavail * cache.bsize}
-  const models = await Promise.all(catalog.map(async model => {
+  const models = await Promise.all(catalog.filter(m=>downloadable(m)).map(async model => {
     const {id, name, quant, parts} = model
     const status = await inventory(join(directory,id), parts)
     // Cache estimates include room to convert the draft before publication.
-    const extra = model.packed ? 0 : model.draft ? 2 : 17
+    const extra = model.packed || model.graph || !hw.cuda ? 0 : model.draft ? 2 : 17
     const shared = target.dev === root.dev
     const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
     return {id, name, quant, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,

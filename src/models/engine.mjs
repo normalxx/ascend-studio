@@ -1,9 +1,12 @@
 import { createWriteStream, existsSync } from 'node:fs'
+import {totalmem} from 'node:os'
 import { mkdir, realpath } from 'node:fs/promises'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { loopbackPort, ownedProcess } from '../core/process.mjs'
 import { prepareMtp } from './mtp.mjs'
 import { packFamily } from './qwen4-pack.mjs'
+import {GraphWorker} from './graph-worker.mjs'
+import {graphPath} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
 import { startLocalApi } from './qwen4-http.mjs'
 import { platform } from '../platform/index.mjs'
@@ -19,8 +22,9 @@ export function verifyCore(properties, backend, family) {
 }
 
 export class AscendCore {
-  constructor(runtime, state, report) {
-    this.runtime = runtime
+  constructor(runtime, state, report, snapshots) {
+    this.snapshots = snapshots
+    this.runtime = resolve(runtime)
     this.state = state
     this.report = report
     this.generation = 0
@@ -35,7 +39,7 @@ export class AscendCore {
     const key =
       Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH'
     // Both CUDA workers use the same redistributable libraries when installed.
-    const shared = file === platform.qwen4Host(this.runtime) && join(dirname(file),'..','runtime')
+    const shared = platform.qwen4Host && file === platform.qwen4Host(this.runtime) && join(dirname(file),'..','runtime')
     env[key] = [join(dirname(file), 'runtime'), dirname(file), shared, env[key]]
       .filter(Boolean)
       .join(delimiter)
@@ -59,7 +63,7 @@ export class AscendCore {
     } catch (error) {
       if (previous && priorModel && epoch === this.generation) {
         try {
-          await this.start({...priorModel,mtp:previousDraft}, previous.backend, previous.context)
+          await this.start({...priorModel,device:previous.device,mtp:previousDraft}, previous.backend, previous.context)
         } catch (restore) {
           throw Error(error.message + '\n恢复原模型失败，' + restore.message)
         }
@@ -79,25 +83,61 @@ export class AscendCore {
     if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))
       throw Error('上下文长度超出模型支持的范围。')
     if (profile.family === packFamily) {
-      if (!['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
+      if (!platform.qwen4Host || !['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
       return this.startPacked(profile,context)
     }
-    const candidates = (await this.devices()).filter((d) =>
-      d.names.length && (!model.mtp || d.backend === 'cuda') && (selected === 'auto' || d.backend === selected))
-    if (!candidates.length) throw Error('所选 CUDA/Vulkan 运行时或 GPU 不可用。')
+    const candidates = (await this.devices()).filter(d =>
+      d.names.length && (!model.mtp || d.backend === 'cuda') &&
+      (selected === 'auto' || d.backend === selected))
+    if (!candidates.length)
+      throw Error('所选推理后端不可用，请检查运行时与 GPU。')
+    // Dense GGUFs do not have routed experts. Their graph worker is independent
+    // of the native CUDA / streamed MoE runtime.
+    if (selected === 'auto' && !model.mtp && profile.architecture && !profile.experts &&
+        profile.family === 'auto') candidates.sort((a,b) =>
+          Number(!!b.adapters?.length)-Number(!!a.adapters?.length))
     const failed = []
-    for (const { backend } of candidates) {
+    for (const device of candidates) {
+      const {backend,adapters} = device
+      const adapter = model.device && backend !== 'cuda'
+        ? adapters?.find(d=>d.name===model.device) : adapters?.[0]
+      if (model.device && backend !== 'cuda' && !adapter) {
+        failed.push('GPU 已变更，请重新选择。')
+        continue
+      }
       if (epoch !== this.generation) throw Error('Startup cancelled')
-      try {
-        return await this.startCoreBackend(backend, model, profile, context)
-      } catch (error) {
-        await this.stopWorkers()
-        if (epoch !== this.generation) throw error
-        failed.push(backend.toUpperCase() + ' ' + error.message)
-        this.report({ type: 'diagnostic', message: failed.at(-1) })
+      const graph = backend==='metal' || (backend==='vulkan' && adapter)
+      // Prefer the graph on a fitting Qwen4 model for same-process KV reuse.
+      // Keep streamed experts available on smaller hosts and large quantizations.
+      const prefer = !profile.experts || (profile.family==='qwen4' &&
+        profile.size <= totalmem()+(adapter?.integrated ? 0 : adapter?.free ?? 0))
+      const routes = !graph ? ['native'] : !device.specialized ? ['graph'] :
+        prefer ? ['graph','native'] : ['native','graph']
+      for (const route of routes) {
+        try {
+          if (route==='graph') return await this.startGraph(backend,adapter,profile,context)
+          return await this.startCoreBackend(backend,model,profile,context,adapter)
+        } catch (error) {
+          await this.stopWorkers()
+          if (epoch !== this.generation) throw error
+          failed.push(backend.toUpperCase() + ' (' + route + ') ' + error.message)
+          this.report({type:'diagnostic',message:failed.at(-1)})
+        }
       }
     }
     throw Error(failed.join('\n'))
+  }
+
+  async startGraph(backend, adapter, profile, context) {
+    const epoch = this.generation
+    const host = graphPath(this.runtime,backend)
+    const logDir = join(this.state,'logs')
+    await mkdir(logDir,{recursive:true})
+    if (epoch !== this.generation) throw Error('Startup cancelled')
+    const logFile = join(logDir,'graph-'+backend+'-'+Date.now()+'.log')
+    const worker = new GraphWorker(host,this.options(host),logFile,this.snapshots)
+    return this.startWorker({worker,backend,profile,context,logFile,epoch,
+      executionPath:'ascend-graph-'+backend, setup:()=>worker.start(profile,context,backend,adapter)})
   }
 
   async startPacked(profile, context) {
@@ -108,30 +148,42 @@ export class AscendCore {
     if (gpu && (gpu.capability < 12 || gpu.capability >= 13))
       throw Error('此版本需要支持的 Blackwell 显卡。')
     const logDir = join(this.state,'logs')
-    const kvRoot = join(this.state,'ssd-kv',profile.identity)
     await mkdir(logDir,{recursive:true})
     const logFile = join(logDir,'qwen4-'+Date.now()+'.log')
     if (epoch !== this.generation) throw Error("Startup cancelled")
     const worker = new Qwen4Worker(host,this.options(host),logFile)
+    return this.startWorker({worker,backend:'cuda',profile,context,logFile,epoch,
+      executionPath:packFamily,setup:()=>worker.start(profile.path,context)})
+  }
+
+  async startWorker({worker,backend,profile,context,logFile,epoch,executionPath,setup}) {
     this.packed = worker
-    this.report({type:'engine:loading',backend:'cuda',model:profile.label})
+    this.report({type:'engine:loading',backend,model:profile.label})
+    let api
     try {
-      const tuning = await worker.start(profile.path,context)
-      const api = await startLocalApi(worker)
-      const pid = worker.job.child.pid
-      worker.job.finished.then(()=>{
+      const tuning = await setup()
+      if (epoch !== this.generation) throw Error('Startup cancelled')
+      api = await startLocalApi(worker)
+      const job = worker.job
+      if (epoch !== this.generation || job.child.exitCode != null || job.child.signalCode != null)
+        throw Error('Startup cancelled')
+      const pid = job.child.pid
+      job.finished.then(()=>{
         api.close()
         if (this.packed !== worker) return
         this.active = this.packed = null
         this.report({type:'engine:stopped',pid})
       })
       this.activeDraft = undefined
-      this.active = {endpoint:api.endpoint, pid, backend:'cuda', kvRoot,
+      this.active = {endpoint:api.endpoint, pid, backend, device:tuning.device,
         identity:profile.identity, model:profile.label, context, profile, logFile,
-        executionPath:packFamily, mtp:false, kvCapability:false, tuning}
+        kvRoot:join(this.state,'ssd-kv',profile.identity),
+        executionPath, mtp:false, kvCapability:false, tuning}
+      if (worker.disk) Object.defineProperty(this.active,'enableSnapshots',{value:worker.disk.grant})
       this.report({type:'engine:ready',...this.active})
       return this.active
     } catch (error) {
+      api?.close()
       await worker.close()
       if (this.packed === worker) this.packed = null
       throw error
@@ -142,7 +194,7 @@ export class AscendCore {
     return prepareMtp(options)
   }
 
-  async startCoreBackend(backend, model, profile, context) {
+  async startCoreBackend(backend, model, profile, context, adapter) {
     const epoch = this.generation
     const host = this.resolveCoreHost(backend)
     const path = profile.path ?? await realpath(modelGroup(model.path).first)
@@ -187,12 +239,13 @@ export class AscendCore {
       String(port),
       '--ctx-size',
       String(context),
-      // Qwen4 requires FP16 in-memory KV. Graph workers have no disk snapshot API.
+      // The separate CUDA service exposes its disk API only for compatible models.
       ...(backend === 'cuda' && profile.family === 'flash-next' ? ['--kv-root', kvRoot] : []),
       ...(draft ? ['--spec-type','draft-mtp','--spec-draft-model',draft,'--spec-draft-n-max','3'] : []),
       '--reasoning',
       'off',
       ...(backend === 'vulkan' ? ['--expert-route', '03'] : []),
+      ...(adapter ? ['--device',adapter.name] : []),
     ]
     const options = this.options(host)
     if (backend === 'cuda' && profile.family === 'qwen4') {
@@ -239,6 +292,7 @@ export class AscendCore {
             endpoint,
             backend,
             pid: job.child.pid,
+            device: adapter?.name, gpu:adapter?.description,
             kvRoot,
             identity,
             // Ascend Core exposes the actual capacity per sequence, which may differ from the launch request.

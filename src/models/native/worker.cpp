@@ -1,0 +1,401 @@
+// Ascend Studio's local GGUF worker. The parent owns all network and tool access.
+#include "llama.h"
+#include "ggml-backend.h"
+#include "nlohmann/json.hpp"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <cstdio>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+static constexpr size_t snapshot_limit = 192 * 1024 * 1024;
+
+using json = nlohmann::json;
+using clock_type = std::chrono::steady_clock;
+static constexpr const char * backend = ASCEND_BACKEND;
+static std::atomic<bool> stopped{false};
+static void emit(const json & message) {
+    std::cout << message.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
+}
+
+static std::atomic<int> offloaded{0};
+static void log_line(ggml_log_level, const char * text, void *) {
+    if (const char * mark = std::strstr(text, "offloaded ")) {
+        int count = 0;
+        if (std::sscanf(mark, "offloaded %d/", &count) == 1) offloaded.store(count);
+    }
+    std::fputs(text, stderr);
+}
+
+static std::vector<ggml_backend_dev_t> graphics() {
+    std::vector<ggml_backend_dev_t> out;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        auto dev = ggml_backend_dev_get(i);
+        const auto kind = ggml_backend_dev_type(dev);
+        if (kind != GGML_BACKEND_DEVICE_TYPE_GPU && kind != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+        const std::string name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev));
+        if (std::string(backend) == "metal" ? (name == "MTL" || name == "Metal") : name == "Vulkan")
+            out.push_back(dev);
+    }
+    return out;
+}
+
+static json describe(ggml_backend_dev_t dev) {
+    size_t available = 0, total = 0;
+    ggml_backend_dev_memory(dev, &available, &total);
+    return {{"name", ggml_backend_dev_name(dev)}, {"description", ggml_backend_dev_description(dev)},
+            {"total", total}, {"free", available},
+            {"integrated", ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU}};
+}
+
+static std::string hex(const std::string & str) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(str.size() * 2);
+    for (unsigned char b : str) {
+        result += digits[b >> 4];
+        result += digits[b & 15];
+    }
+    return result;
+}
+
+static std::string piece(const llama_vocab * vocab, llama_token token) {
+    std::string buffer(128, '\0');
+    int n = llama_token_to_piece(vocab, token, buffer.data(), int(buffer.size()), 0, true);
+    if (n < 0) {
+        buffer.resize(-n);
+        n = llama_token_to_piece(vocab, token, buffer.data(), int(buffer.size()), 0, true);
+    }
+    if (n < 0) throw std::runtime_error("piece");
+    buffer.resize(n);
+    return buffer;
+}
+
+struct Graph {
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+    std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
+    const llama_vocab * vocab = nullptr;
+    int context = 0;
+    bool qwen = false, reusable = false, hybrid = false;
+    std::vector<uint8_t> snapshot;
+    int checkpoint = 0;
+    std::string scope;
+    std::vector<llama_token> previous;
+    ggml_backend_dev_t devices[2] = {nullptr, nullptr};
+
+    void start(const json & init) {
+        const auto list = graphics();
+        for (auto device : list) {
+            if (init.at("device") == ggml_backend_dev_name(device)) devices[0] = device;
+        }
+        if (!devices[0] || init.at("backend") != backend) throw std::runtime_error("device");
+        context = init.at("context").get<int>();
+        if (context < 2048 || context > 131072) throw std::runtime_error("context");
+        auto mp = llama_model_default_params();
+        mp.devices = devices;
+        mp.split_mode = LLAMA_SPLIT_MODE_NONE;
+        mp.main_gpu = 0;
+        mp.n_gpu_layers = init.at("layers").get<int>();
+        if (mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
+        auto path = init.at("path").get<std::string>();
+        model.reset(llama_model_load_from_file(path.c_str(), mp));
+        if (!model) throw std::runtime_error("load");
+        if (!offloaded.load()) throw std::runtime_error("offload");
+        vocab = llama_model_get_vocab(model.get());
+        char arch[96] = {};
+        if (!vocab || llama_model_meta_val_str(model.get(), "general.architecture", arch, sizeof(arch)) <= 0)
+            throw std::runtime_error("metadata");
+        qwen = std::string(arch).rfind("qwen", 0) == 0;
+        if (!qwen && !llama_model_chat_template(model.get(), nullptr)) throw std::runtime_error("template");
+        const auto trained = llama_model_n_ctx_train(model.get());
+        if (trained > 0 && context > trained) throw std::runtime_error("context");
+        auto cp = llama_context_default_params();
+        cp.n_ctx = context;
+        cp.n_seq_max = 1;
+        cp.n_batch = 512;
+        cp.n_ubatch = 256;
+        cp.n_threads = cp.n_threads_batch = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 12);
+        cp.abort_callback = [](void *) -> bool { return stopped.load(); };
+        ctx.reset(llama_init_from_model(model.get(), cp));
+        if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
+        hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
+        reusable = llama_get_memory(ctx.get()) && (hybrid ||
+            (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
+        emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
+              {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
+              {"prefix",reusable}, {"snapshot_v1",reusable}, {"protocol",1}});
+    }
+
+    // Tokenize template delimiters as control tokens. User content, including
+    // literal control-token examples, is always tokenized as plain text.
+    std::vector<llama_token> encode(const json & request) const {
+        std::string text;
+        json spans;
+        if (qwen) {
+            text = request.at("text").get<std::string>();
+            spans = request.at("plain");
+        } else {
+            const auto & turns = request.at("turns");
+            std::vector<llama_chat_message> chat;
+            // Apply the model template to *markers*, never to untrusted user
+            // text. Substitute afterwards, even when a turn matches a delimiter.
+            std::vector<std::string> markers;
+            markers.reserve(turns.size());
+            for (const auto & turn : turns) {
+                markers.push_back("ASCEND_TURN_" + std::to_string(markers.size()) + "_END");
+                chat.push_back({turn.at("role").get_ref<const std::string &>().c_str(),markers.back().c_str()});
+            }
+            const auto tmpl = llama_model_chat_template(model.get(), nullptr);
+            const auto render = [&]() {
+                return llama_chat_apply_template(tmpl, chat.data(), chat.size(), true, text.data(), int(text.size()));
+            };
+            text.resize(4096);
+            int n = render();
+            if (n >= int(text.size()) && n < 8*1024*1024) { text.resize(n + 1); n = render(); }
+            if (n <= 0 || n >= int(text.size())) throw std::runtime_error("template");
+            text.resize(n);
+            size_t pos = 0;
+            for (size_t i=0; i<turns.size(); ++i) {
+                const auto & value = turns.at(i).at("content").get_ref<const std::string &>();
+                const auto start = text.find(markers[i], pos);
+                if (start == std::string::npos) throw std::runtime_error("template");
+                text.replace(start, markers[i].size(), value);
+                pos = start + value.size();
+                spans.push_back({start,pos});
+            }
+        }
+        if (text.empty() || text.size() > 8 * 1024 * 1024) throw std::runtime_error("context");
+        std::vector<llama_token> result(context);
+        int used = 0;
+        size_t pos = 0;
+        auto append = [&](size_t end, bool parse) {
+            if (end == pos) return;
+            if (end < pos || end > text.size()) throw std::runtime_error("span");
+            int room = context - used;
+            if (room < 1) throw std::runtime_error("context");
+            const bool first = pos == 0;
+            const auto offset = used;
+            const int n = llama_tokenize(vocab, text.data() + pos, int(end-pos),
+                                          result.data()+offset, room, first, parse);
+            if (n < 0 || n > room) throw std::runtime_error("context");
+            used += n;
+            pos = end;
+        };
+        for (const auto & range : spans) {
+            append(range.at(0).get<size_t>(),true);
+            append(range.at(1).get<size_t>(),false);
+        }
+        append(text.size(),true);
+        result.resize(used);
+        if (result.empty()) throw std::runtime_error("context");
+        return result;
+    }
+
+    // Hybrid Qwen stores a recurrent state in addition to attention KV. A
+    // single checkpoint before the last prompt token supports exact repeats
+    // and continuations. Do not seek a recurrent state to an arbitrary offset.
+    void save_recurrent(int position) {
+        constexpr auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+        checkpoint = 0;
+        const auto size = llama_state_seq_get_size_ext(ctx.get(),0,flags);
+        if (!size || size > 256*1024*1024) return;
+        snapshot.resize(size);
+        if (llama_state_seq_get_data_ext(ctx.get(),snapshot.data(),size,0,flags) == size)
+            checkpoint = position;
+    }
+
+    int restore_recurrent(int match) {
+        if (match == int(previous.size())) return match;
+        if (!checkpoint || match < checkpoint) return 0;
+        const auto n = llama_state_seq_set_data_ext(ctx.get(),snapshot.data(),snapshot.size(),0,
+                                                    LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        return n == snapshot.size() ? checkpoint : 0;
+    }
+
+    void clear() {
+        checkpoint = 0;
+        snapshot.clear();
+        scope.clear();
+        previous.clear();
+        if (auto memory = llama_get_memory(ctx.get())) llama_memory_clear(memory,true);
+    }
+
+    // Snapshot the exact sequence before its final prompt token, including the
+    // attention cache and recurrent/indexer state. Never trust a partial prefix.
+    int restore_disk(const std::vector<uint8_t> & data, const std::vector<llama_token> & prompt) {
+        uint32_t n = 0;
+        if (data.size() <= sizeof(n)) return 0;
+        std::memcpy(&n, data.data(), sizeof(n));
+        if (!n || n >= prompt.size()) return 0;
+        const size_t offset = sizeof(n) + sizeof(llama_token) * n;
+        if (offset >= data.size() ||
+            std::memcmp(data.data()+sizeof(n), prompt.data(), offset-sizeof(n)) != 0) return 0;
+        try {
+            const size_t bytes = data.size()-offset;
+            if (llama_state_seq_set_data(ctx.get(),data.data()+offset,bytes,0) == bytes &&
+                llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0) == int(n)-1) return int(n);
+        } catch (const std::exception &) {}
+        clear();
+        return 0;
+    }
+
+    void send_checkpoint(int id, const std::vector<llama_token> & prompt, uint32_t n) {
+        // Only the parent sees the binary frame. It owns storage, encryption and quotas.
+        const size_t offset = sizeof(n) + n*sizeof(llama_token);
+        const size_t bytes = llama_state_seq_get_size(ctx.get(),0);
+        if (!bytes || bytes > snapshot_limit-offset) return;
+        std::vector<uint8_t> data(offset+bytes);
+        std::memcpy(data.data(), &n, sizeof(n));
+        std::memcpy(data.data()+sizeof(n), prompt.data(), offset-sizeof(n));
+        if (llama_state_seq_get_data(ctx.get(),data.data()+offset,bytes,0) != bytes) return;
+        emit({{"type","checkpoint"},{"id",id},{"size",data.size()}});
+        std::cout.write(reinterpret_cast<const char *>(data.data()),std::streamsize(data.size()));
+        std::cout.flush();
+    }
+
+    void generate(const json & req, int id, const std::vector<uint8_t> & disk) {
+        using millis = std::chrono::duration<double,std::milli>;
+        auto tokens = encode(req);
+        if (req.at("type") == "count") {
+            emit({{"type","count"}, {"id",id}, {"tokens",tokens.size()}});
+            return;
+        }
+        const int limit = req.at("max").get<int>();
+        const int count = int(tokens.size());
+        if (limit < 1 || limit > context-count) throw std::runtime_error("context");
+        const auto begin = clock_type::now();
+        const auto next = req.value("scope", std::string());
+        int keep = 0;
+        if (reusable && !next.empty() && scope == next) {
+            // The last input token has to be decoded again to obtain its logits.
+            while (keep < count-1 && keep < int(previous.size()) && tokens[keep] == previous[keep]) ++keep;
+            if (hybrid && keep) keep = restore_recurrent(keep);
+            if (keep && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,keep,-1)) keep = 0;
+        }
+        if (!keep) clear();
+        const int restored = reusable && !next.empty() && !keep && !disk.empty()
+            ? restore_disk(disk,tokens) : 0;
+        keep += restored;
+        const auto threshold = req.value("checkpoint_min",0);
+        const bool saving = reusable && !next.empty() && threshold>0 && count>threshold;
+        auto decode = [&](llama_token * data, int size) {
+            if (stopped) throw std::runtime_error("cancel");
+            if (llama_decode(ctx.get(), llama_batch_get_one(data, size)) != 0)
+                throw std::runtime_error(stopped ? "cancel" : "decode");
+        };
+        const int boundary = (saving || (hybrid && reusable && !next.empty() && count>1)) ? count-1 : count;
+        for (int pos = keep; pos < boundary; pos += 512)
+            decode(tokens.data()+pos, std::min(512, boundary-pos));
+        if (boundary < count) {
+            if (hybrid && (keep < boundary || checkpoint != boundary)) save_recurrent(boundary);
+            if (saving && !stopped && (keep < boundary || (!restored && !req.value("persisted",false)))) {
+                try { send_checkpoint(id,tokens,boundary); } catch (const std::exception &) {}
+            }
+            decode(tokens.data()+boundary,1);
+        }
+
+        std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(
+            llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+        const float temp = req.at("temperature").get<float>();
+        if (temp <= 0) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
+        else {
+            llama_sampler_chain_add(sampler.get(),llama_sampler_init_top_k(req.at("top_k").get<int>()));
+            llama_sampler_chain_add(sampler.get(),llama_sampler_init_top_p(req.at("top_p").get<float>(),1));
+            llama_sampler_chain_add(sampler.get(),llama_sampler_init_temp(temp));
+            llama_sampler_chain_add(sampler.get(),llama_sampler_init_dist(req.value("seed",LLAMA_DEFAULT_SEED)));
+        }
+        llama_synchronize(ctx.get());
+        const auto filled = clock_type::now();
+        int generated = 0;
+        while (generated < limit && !stopped) {
+            auto token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
+            if (llama_vocab_is_eog(vocab,token)) break;
+            // A UTF-8 code point can span tokens. The parent decodes the bytes incrementally.
+            emit({{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,token))}});
+            if (++generated == limit) break;
+            decode(&token,1);
+            tokens.push_back(token);
+        }
+        if (stopped) throw std::runtime_error("cancel");
+        if (reusable && !next.empty()) {
+            scope = next;
+            previous = std::move(tokens);
+        } else clear();
+        const double pre = millis(filled-begin).count();
+        const double gen = millis(clock_type::now()-filled).count();
+        emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
+              {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"predicted_n",generated},
+                           {"prompt_ms",pre},{"predicted_ms",gen},
+                           {"prompt_per_second",pre > 0 ? 1000*(count-keep)/pre : 0.0},
+                           {"predicted_per_second",gen > 0 ? 1000*generated/gen : 0.0}}}});
+    }
+};
+
+static int serve(bool probe) {
+    if (probe) {
+        auto devices = json::array();
+        for (auto dev : graphics()) devices.push_back(describe(dev));
+        emit({{"type","devices"}, {"backend",backend}, {"protocol",1}, {"devices",devices}});
+        return 0;
+    }
+    std::string line;
+    Graph graph;
+    if (!std::getline(std::cin,line)) return 1;
+    graph.start(json::parse(line));
+    std::thread task;
+    int active = 0;
+    while (std::getline(std::cin,line)) {
+        const auto msg = json::parse(line, nullptr, false);
+        if (!msg.is_object() || !msg.contains("id") || !msg.at("id").is_number_integer()) break;
+        const int id = msg.at("id").get<int>();
+        if (msg.contains("type") && msg["type"] == "stop") {
+            if (active == id) stopped = true;
+            continue;
+        }
+        if (task.joinable()) task.join();
+        active = id;
+        stopped = false;
+        const auto bytes = msg.value("restore_bytes",size_t(0));
+        if (bytes > snapshot_limit) break;
+        std::vector<uint8_t> disk(bytes);
+        if (bytes && !std::cin.read(reinterpret_cast<char *>(disk.data()),std::streamsize(bytes))) break;
+        task = std::thread([&,id,msg,disk=std::move(disk)] {
+            try {
+                graph.generate(msg,id,disk);
+            } catch (const std::exception & e) {
+                graph.clear();
+                emit({{"type","error"}, {"id",id}, {"error",e.what()}});
+            }
+        });
+    }
+    stopped = true;
+    if (task.joinable()) task.join();
+    return 0;
+}
+
+int main(int argc, char ** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::cin.tie(nullptr);
+    llama_log_set(log_line,nullptr);
+    llama_backend_init();
+    int code = 1;
+    try {
+        code = serve(argc == 2 && std::string(argv[1]) == "--probe");
+    } catch (const std::exception & e) {
+        emit({{"type","error"}, {"error",e.what()}});
+    }
+    llama_backend_free();
+    return code;
+}

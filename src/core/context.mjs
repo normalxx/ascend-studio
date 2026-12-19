@@ -417,10 +417,11 @@ export async function countPrompt(origin, payload, signal) {
     return r.json()
   }
   try {
-    const { prompt } = await post('/apply-template', {
+    const { prompt, ascend_token_count } = await post('/apply-template', {
       messages: payload.messages,
       ...(payload.tools?.length ? { tools: payload.tools } : {}),
     })
+    if (Number.isSafeInteger(ascend_token_count) && ascend_token_count>0) return ascend_token_count
     if (typeof prompt !== 'string') return null
     const { tokens } = await post('/tokenize', {
       content: prompt,

@@ -1,3 +1,4 @@
+import {join} from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
@@ -54,4 +55,17 @@ export async function loopbackPort() {
     probe.close((error) => (error ? reject(error) : resolve())),
   )
   return port
+}
+
+// The caller creates a dedicated process group on POSIX.
+export async function stopTree(child) {
+  if (!child.pid || child.exitCode!==null || child.signalCode!==null) return
+  if (process.platform==='win32') {
+    const kill=ownedProcess(join(process.env.SystemRoot,'System32/taskkill.exe'),
+      ['/PID',String(child.pid),'/T','/F'],{stdio:'ignore'})
+    await kill.finished
+  } else {
+    try {process.kill(-child.pid,'SIGKILL')} catch {}
+  }
+  if (child.exitCode===null) child.kill()
 }

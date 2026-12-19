@@ -15,3 +15,15 @@ The Qwen4 catalog links to [Unsloth GGUF weights](https://huggingface.co/unsloth
 and the [jesdga NVFP4 distribution](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt).
 Both model repositories list Apache-2.0. Studio downloads weights only on request.
 The native CUDA implementation and benchmark files are separate dependencies.
+
+## Native GGUF graph worker
+
+The Vulkan and Metal worker builds link [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp/tree/3cf03257f219afbe7334045ff7c6a06ac68c627d)
+and include [JSON for Modern C++](https://github.com/nlohmann/json). The build
+stages the upstream MIT notices in `llama.cpp-LICENSE.txt` and `json-LICENSE.txt`
+beside the executable. Preserve both in any binary distribution. Studio generates
+adapted vocabulary and GGUF loader sources in the build directory for Qwen4.
+
+The optional Qwen3.5 downloads point to [Unsloth 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
+and [Unsloth 9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF). Refer to each
+model card for the weight license. No chat model weights are included.

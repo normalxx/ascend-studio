@@ -1,7 +1,7 @@
 {
   "name": "ascend-studio",
   "productName": "Ascend Studio",
-  "version": "0.12.0-fly.2",
+  "version": "0.13.0-fly.1",
   "type": "module",
   "main": "src/desktop/main.mjs",
   "private": true,
@@ -18,6 +18,10 @@
     "test:dflash2": "node tests/hardware/dflash2.mjs",
     "test:qwen4": "node tests/hardware/qwen4.mjs",
     "test:e2e": "node scripts/test.mjs e2e",
+    "build:graph": "node scripts/build-graph.mjs",
+    "test:graph": "node tests/hardware/graph.mjs",
+    "test:snapshots": "node tests/hardware/snapshots.mjs",
+    "test:desktop": "node tests/hardware/desktop.mjs",
     "build:mac": "bash scripts/build-macos.sh",
     "test:mac": "node scripts/test-macos.mjs"
   }

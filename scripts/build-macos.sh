@@ -10,6 +10,10 @@ if [[ ! -x runtime/node/bin/node || ! -x runtime/python/bin/python || ! -f runti
   echo "Run npm ci --ignore-scripts and npm run setup first." >&2
   exit 1
 fi
+# Build a native arm64 worker. API-only builds must be requested explicitly.
+if [[ "${ASCEND_API_ONLY:-0}" != 1 ]]; then
+  node scripts/build-graph.mjs metal
+fi
 node node_modules/electron/install.js
 name="Ascend Studio"
 version=$(node -p "require('./package.json').version")
@@ -30,8 +34,10 @@ for key in CFBundleExecutable CFBundleName CFBundleDisplayName; do
   plutil -replace "$key" -string "$name" "$plist"
 done
 plutil -replace CFBundleIdentifier -string "$bundle" "$plist"
-plutil -replace CFBundleShortVersionString -string "$version" "$plist"
-plutil -replace CFBundleVersion -string "$version" "$plist"
+# Bundle metadata requires numeric components, even for a preview npm version.
+bundleVersion="${version%%-*}"
+plutil -replace CFBundleShortVersionString -string "$bundleVersion" "$plist"
+plutil -replace CFBundleVersion -string "$bundleVersion" "$plist"
 for src in "$contents"/Frameworks/Electron\ Helper*.app; do
   base=$(basename "$src" .app)
   new="$name${base#Electron}"
@@ -61,6 +67,12 @@ done
 cp runtime/semantic/{encode.mjs,SHA256SUMS} "$rt/semantic/"
 cp runtime/studio-tools/tools.cjs* "$rt/studio-tools/"
 cp runtime/node/bin/node "$rt/node/bin/"
+if [[ "${ASCEND_API_ONLY:-0}" != 1 ]]; then
+  mkdir -p "$rt/ascend/metal"
+  cp runtime/ascend/metal/{ascend-graph,llama.cpp-LICENSE.txt,json-LICENSE.txt} "$rt/ascend/metal/"
+  chmod 755 "$rt/ascend/metal/ascend-graph"
+  codesign --force --sign - --timestamp=none "$rt/ascend/metal/ascend-graph"
+fi
 cp -R runtime/node/lib/node_modules/npm "$rt/node/lib/node_modules/"
 for cmd in npm npx; do
   ln -s "../lib/node_modules/npm/bin/$cmd-cli.js" "$rt/node/bin/$cmd"
@@ -91,6 +103,9 @@ ICONS
 iconutil -c icns "$build/App.iconset" -o "$res/electron.icns"
 codesign --force --deep --sign - --timestamp=none "$out"
 codesign --verify --strict --deep --verbose=1 "$out"
+if [[ "${ASCEND_API_ONLY:-0}" != 1 ]]; then
+  "$rt/ascend/metal/ascend-graph" --probe
+fi
 dest="$(mktemp -d "$PWD/dist/macos/$version-XXXXXX")"
 mv "$out" "$dest/"
 echo "Local ad-hoc build: $dest/$name.app"

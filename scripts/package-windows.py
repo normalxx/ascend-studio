@@ -33,6 +33,12 @@ def main():
                  stage/'resources/runtime/node/node.exe', stage/'resources/runtime/python/python.exe']:
         if not path.is_file():
             raise FileNotFoundError(path)
+    graph = stage / 'resources/runtime/ascend/vulkan'
+    if (graph / 'ascend-graph.exe').is_file():
+        for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):
+            notice = graph / name
+            if not notice.is_file() or not notice.read_text(encoding='utf-8').strip():
+                raise ValueError(f'Missing worker license {name}')
     dirs, files = set(), []
     size = 0
     for entry in sorted(stage.rglob('*')):

@@ -87,7 +87,9 @@ function output(res, responses, stream, tools) {
     }
     if (!responses) {
       const usage = {prompt_tokens:input,completion_tokens:generated,total_tokens:input+generated}
-      const extra = {usage,timings:result.timings}
+      if (Number.isSafeInteger(result.timings.cache_n))
+        usage.prompt_tokens_details = {cached_tokens:result.timings.cache_n}
+      const extra = {usage,timings:result.timings,...(result.kv_cache?{kv_cache:result.kv_cache}:{})}
       if (!stream) {
         const msg = {role:'assistant',content,...(calls.length?{tool_calls:calls}:{})}
         return json(res,{...chat,object:'chat.completion',choices:[{index:0,message:msg,finish_reason:reason}],...extra})
@@ -126,7 +128,10 @@ function output(res, responses, stream, tools) {
     response.status = reason==='length'?'incomplete':'completed'
     if (reason==='length') response.incomplete_details = {reason:'max_output_tokens'}
     response.usage = {input_tokens:input,output_tokens:generated,total_tokens:input+generated}
+    if (Number.isSafeInteger(result.timings.cache_n))
+      response.usage.input_tokens_details = {cached_tokens:result.timings.cache_n}
     response.timings = result.timings
+    if (result.kv_cache) response.kv_cache=result.kv_cache
     if (!stream) return json(res,response)
     event('response.'+response.status,{response})
     res.end()
@@ -141,17 +146,24 @@ async function handle(worker,req,res) {
   if (req.method==='GET') {
     if (route==='/health') return json(res,{status:'ok'})
     if (route==='/props') return json(res,{...worker.info,n_ctx_seq:worker.context,
-      execution_path:'qwen4-dflash2',capabilities:{text_generation:true,kv_store:false}})
+      execution_path:worker.executionPath ?? 'qwen4-dflash2',capabilities:{text_generation:true,kv_store:false,
+        prompt_cache:worker.info?.prefix === true, encrypted_snapshots:worker.info?.snapshots === true}})
     if (route==='/v1/models') return json(res,{object:'list',data:[{id:'ascend-local',object:'model'}]})
+  }
+  if (req.method==='POST' && route==='/apply-template' && worker.count) {
+    const control = new AbortController()
+    res.once('close',()=>{if(!res.writableEnded) control.abort()})
+    const tokens = await worker.count(await readBody(req),control.signal)
+    return json(res,{ascend_token_count:tokens})
   }
   if (req.method!=='POST'|| !['/v1/chat/completions','/v1/responses'].includes(route))
     return json(res,{error:{message:'Unknown route'}},404)
   const controller = new AbortController()
   res.once('close',()=>{if (!res.writableEnded) controller.abort()})
   const body = await readBody(req)
-  const prompt = chatPrompt(body)
+  const prompt = worker.prompt ? worker.prompt(body) : chatPrompt(body)
   const wire = output(res,route==='/v1/responses',body.stream===true,prompt.tools)
-  const request = {prompt, temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
+  const request = {prompt, scope:req.headers['x-ascend-cache-scope'], temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
     top_k:body.top_k ?? 20, seed:body.seed,
     max:body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? Math.min(2048,worker.context-1)}
   const result = await worker.generate(request,{signal:controller.signal,

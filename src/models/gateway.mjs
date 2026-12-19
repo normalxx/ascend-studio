@@ -114,11 +114,13 @@ export async function createGateway(
   sessionKey,
   report = () => {},
   inspectRequest,
+  snapshotOwner,
 ) {
   const controller = new AbortController()
   const jobs = new Set()
   const writes = new Set()
   const path = `agent-${createHash('sha256').update(sessionKey).digest('hex').slice(0, 28)}`
+  const revoke=snapshotOwner && engine.enableSnapshots?.(path,snapshotOwner)
   // The session is already scoped by directory. Ascend Core hex-encodes the cache ID
   // in filenames, so use two bytes here to leave room for the revision on Windows.
   let storageUnavailable = engine.kvCapability === false
@@ -154,6 +156,13 @@ export async function createGateway(
       report({ type: 'kv:write', status: 'timeout', pid: engine.pid })
   }
   function observe(frame) {
+    const timings = frame?.timings ?? frame?.response?.timings
+    if (engine.tuning?.prefix && Number.isSafeInteger(timings?.cache_n) && timings.cache_n>=0) {
+      const disk=timings.disk_n ?? 0
+      if (!disk)
+        report({type:'kv:memory',pid:engine.pid,matched_tokens:timings.cache_n,
+          prompt_tokens:timings.prompt_n,status:timings.cache_n?'hit':'miss'})
+    }
     const kv = frame?.kv_cache ?? frame?.response?.kv_cache
     if (!kv) return
     if (kv.read?.status)
@@ -222,7 +231,8 @@ export async function createGateway(
       const options = body
         ? {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json',
+              ...(engine.tuning?.prefix ? {'x-ascend-cache-scope':path} : {}) },
             signal,
           }
         : { signal }
@@ -300,6 +310,7 @@ export async function createGateway(
         await pruneCache(root).catch(() => {})
     },
     async close() {
+      revoke?.()
       controller.abort()
       await new Promise((resolve) => {
         server.close(resolve)
