@@ -28,23 +28,30 @@ memory as well as VRAM.
 
 ## Encrypted checkpoint test
 
-Each row used five worker processes on the discrete GPU. The initial
-401-token prompt saved a checkpoint. A restart matched 400 tokens. A
-different question matched zero and returned a different correct result.
-The test then corrupted the file, checked cold recomputation and confirmed
-400 tokens restored on the next restart. It removed the session cache.
+Each row used six worker processes on the discrete GPU. The initial
+401-token prompt saved a checkpoint. A restart restored 400 tokens. On a
+third start, a **new question in the same chat** reused 400 of 438 input
+tokens and returned 92 after the first answer of 79. Editing the original
+question matched zero tokens and returned 78. The test then corrupted the
+file, checked cold recomputation and confirmed 400 tokens restored on the
+last restart. It removed the session cache.
 
-| Model | Cold prompt processing | Restored prompt processing |
-| --- | ---: | ---: |
-| 4B | 290.5 ms | 56.1 ms |
-| 9B | 593.8 ms | 120.8 ms |
-| 35B | 8,101.8 ms | 484.9 ms |
+| Model | Cold · 401 tokens | Repeat · 400 reused | Follow-up · 400 reused |
+| --- | ---: | ---: | ---: |
+| 4B | 265.2 ms | 55.5 ms | 187.0 ms |
+| 9B | 567.2 ms | 113.4 ms | 305.0 ms |
+| 35B | 10,003.8 ms | 483.0 ms | 4,303.1 ms |
 
-These are individual worker timings. Cold timing includes checkpoint production.
+These are individual worker prompt-processing times. Both cold and follow-up
+runs include checkpoint production. An exact repeat skips the write.
 They exclude application startup, model loading and parent-side disk reads.
 They cannot predict total response time or sustained decode speed. The
 multi-process test uses a disposable test key. The desktop check exercises
-the OS key store.
+the OS key store. It closes Electron, reopens the saved chat with no
+model loaded, reloads the same model and asks a new question. We repeated
+that desktop flow with 4B, 9B and the two-part 35B. Of 515 prompt tokens,
+477 came from disk and 38 required computation in each run. The test
+then unloads the model and turns off reuse to verify removal.
 
 ## Other checks
 
@@ -68,8 +75,11 @@ the OS key store.
   two independent edits of one line. Both changes survived a model-assisted
   merge and four checks on the written files. The development tests run
   generated JavaScript in disposable directories. Use a trusted test machine.
-- `node tests/hardware/github.mjs` makes real public GitHub requests from
-  an isolated Studio profile. Its checks depend on network availability.
+- `node tests/hardware/github.mjs` checks a Markdown self-link with a Chrome
+  preference, rejection before launch, and real public GitHub requests from
+  an isolated Studio profile. It reads PR #5 by default. Set `ASCEND_TEST_PR`
+  to select another PR in this repository. Its checks depend on network
+  availability.
 - Metal has platform tests and a simulated child process that exercises the local HTTP API, cancellation and unload. An Apple Silicon build, GPU inference,
   app signing and packaged macOS acceptance remain unverified. Paid remote
   generation and private GitHub account access were not tested live. Client
@@ -79,8 +89,9 @@ the OS key store.
 
 本轮在 Windows x64 上验证源码候选版。表中列出物理 GPU、实际卸载到显卡的层数和会话隔离结果。
 Qwen4 以分片 GGUF 直接运行，7 层放入独显，其他部分仍使用主机内存。4B、9B 和 35B 均验证了
-真实工具调用与结果回填。第二张表每行使用 5 个独立进程，覆盖首次保存、重启命中、更换问题、
-损坏重建与再次命中。耗时为单次工作进程内的提示处理时间，不包含桌面启动、加载模型和父进程读盘。
+真实工具调用与结果回填。第二张表每行使用 6 个独立进程，覆盖首次保存、同题重启、原对话追问、
+修改首轮内容后失效、损坏重建与再次命中。三个模型的桌面测试均完全退出后重开对话，显式加载模型再提新问题，
+515 个输入 token 中从 SSD 复用 477 个，计算 38 个。耗时为单次工作进程内的提示处理时间，不包含桌面启动、加载模型和父进程读盘。
 9B 独显和 4B 核显还完成了订单计费与库存的并行改码、失败修复和合并前后 12 项验证。
 同一行冲突另测，合并后 4 项通过。模拟 Metal 进程覆盖接口联调。CUDA 的 MTP 与专家缓存另行验证。Apple 芯片真机签名、推理和安装包验收，以及付费云端推理、
 私有仓库账号实测仍未完成。

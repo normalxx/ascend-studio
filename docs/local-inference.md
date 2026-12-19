@@ -50,7 +50,9 @@ quantization or conversation template.
 Within one process the worker checks token prefixes and retains model state.
 For a hybrid Qwen model a checkpoint includes recurrent state. Studio can
 recompute the final prompt token to obtain logits, so a repeated 26-token
-prompt can show 25 reused tokens. New sessions and changes to workspace,
+prompt can show 25 reused tokens. When a follow-up extends the same Qwen
+chat, the previous assistant turn keeps the generation prefix. The prompt
+count includes both new and reused tokens. New sessions and changes to workspace,
 permissions, tools or memory can prevent reuse.
 
 **Reuse local KV after restarting** is off by default. When enabled for a
