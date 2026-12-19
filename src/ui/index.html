@@ -200,8 +200,10 @@
                 <i data-i="SkillCard"></i>技能
               </button>
               <select id="quick-policy" aria-label="工作模式"></select>
+              <button type="button" id="quick-access" aria-label="权限与推理位置" title="权限与推理位置">
+                <i data-i="ShieldCheck"></i><span>默认权限</span>
+              </button>
 
-              <span id="cache-state" class="muted path"></span>
               <button type="button" id="stop" class="secondary" hidden>
                 停止</button
               ><button
@@ -307,7 +309,7 @@
       <section id="mcp" class="panel scroll" aria-labelledby="mcp-title" hidden>
         <div class="section-head">
           <div>
-            <h1 id="mcp-title">MCP 工具</h1>
+            <h1 id="mcp-title">连接与工具</h1>
             <p></p>
           </div>
           <div class="actions">
@@ -316,6 +318,17 @@
             ><button id="add-mcp" class="primary">添加服务器</button>
           </div>
         </div>
+        <details class="kit-settings" id="github-card">
+          <summary>GitHub <span class="muted" id="github-status"></span></summary>
+          <p>公开读取无需登录。打开链接使用 Google Chrome。私有仓库可选用仅限指定仓库的只读令牌。</p>
+          <form class="actions browser-settings" id="github-form" autocomplete="off">
+            <label>仓库<input id="github-repo" required placeholder="owner/repo" spellcheck="false" /></label>
+            <label>只读令牌<input id="github-token" type="password" required autocomplete="new-password" /></label>
+            <button class="primary" id="github-connect">验证并连接</button>
+            <button type="button" id="github-unlink" class="secondary" hidden>断开并移除凭据</button>
+          </form>
+          <p class="muted">验证时会访问 GitHub 用户和仓库接口。凭据仅在本机加密保存，移除后如需使令牌失效，请前往 GitHub 撤销。</p>
+        </details>
         <div id="server-list" class="stack"></div>
         <details class="kit-settings">
           <summary>内置工具设置</summary>
@@ -341,6 +354,7 @@
             >
               <input type="checkbox" id="browser-storage" />浏览器存储与配置
             </label>
+            <button id="reset-browser" type="button" class="secondary">重置本对话浏览器</button>
             <button id="save-browser">应用设置</button>
           </div>
         </details>
@@ -395,6 +409,34 @@
       </div>
       <div id="preview-slot"></div>
     </dialog>
+    <dialog id="access-dialog">
+      <form method="dialog" id="access-form">
+        <h2>权限与推理位置</h2>
+        <label>推理位置
+          <select id="inference-location">
+            <option value="auto">按需协同</option>
+            <option value="local">仅本机推理</option>
+          </select>
+        </label>
+        <small id="location-note" class="muted"></small>
+        <label>本机操作
+          <select id="workspace-access">
+            <option value="read">只读</option>
+            <option value="ask">逐次审批</option>
+            <option value="default">默认权限</option>
+            <option value="full">工作区完全访问 · 仅下一条</option>
+          </select>
+        </label>
+        <small id="access-note" class="muted"></small>
+        <label class="tick"><input type="checkbox" id="no-external" />关闭本对话外部访问</label>
+        <small class="muted">仅用已加载模型和内置文件工具。阻止本对话的 API、客户端、浏览器、MCP 和项目脚本。</small>
+        <div class="actions">
+          <button type="button" class="secondary" id="reset-grants">清除读取授权</button>
+          <button type="button" class="secondary" id="cancel-access">取消</button>
+          <button class="primary" id="apply-access">应用</button>
+        </div>
+      </form>
+    </dialog>
     <section id="model-panel" popover="auto" aria-label="模型与回答偏好">
       <div class="picker-heading">
         <strong>选择模型</strong><small>仅此对话</small>
@@ -443,6 +485,7 @@
           <label>上下文窗口<input id="window-size" type="number" min="2048" required step="1" /></label>
           <label>单次输出上限<input id="output-limit" type="number" min="32" step="1" aria-describedby="limits-help" /></label>
         </div>
+        <label id="backend-field" hidden>推理设备<select id="backend-choice"></select></label>
         <div id="limits-presets" role="group" aria-label="输出上限预设"></div>
         <p id="limits-help">单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。</p>
         <label id="effort-field" hidden>推理强度<select id="think-effort">
@@ -713,6 +756,10 @@
           ></textarea>
         </label>
         <div id="edit-team"></div>
+        <div>
+          <label class="tick"><input type="checkbox" name="diskCache" />重启后复用本机 KV</label>
+          <small>仅适用于支持快照的本机引擎。加密保存较长输入的计算状态，关闭或归档后清除本会话快照。</small>
+        </div>
         <div>
           <h3>允许使用的 MCP</h3>
           <div id="edit-tools" class="actions"></div>

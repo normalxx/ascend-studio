@@ -3,8 +3,6 @@ import {english, tr} from './locale.mjs'
 const capacity = n => (n / 2**30).toFixed(1) + ' GiB'
 const size = n => (n / 1e9).toFixed(2) + ' GB'
 const fit = {
-  external:'供兼容的本机服务使用',
-  externalLarge:'文件大小超过或等于统一内存容量，请先确认模型服务的内存要求。',
   missingPack:'加载需要配套的 DFlash2 运行时。',
   device:'此版本需要支持的 Blackwell 显卡。',
   recommended:'推荐', runtime:'未检测到本地推理后端，下载后需另行安装。',
@@ -43,7 +41,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
     $('catalog-kinds').hidden = true
     $('catalog-open').hidden = false
     $('catalog-open').onclick = () => invoke('openModelFolder', {}, $('catalog-open'))
-    $('catalog-note').textContent = tr('下载后，请用支持 Qwen4 的服务加载 GGUF，再通过「添加连接」接入。')
+    $('catalog-note').textContent = tr('在 Apple 芯片上使用 Metal 加载 GGUF。下载前请确认统一内存余量。')
     $('catalog-cache').hidden = true
   }
   source.onchange = () => localStorage.setItem('model-source',source.value)
@@ -70,10 +68,12 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
         if (seq === 1) selectKind(Boolean(data.models.find(m=>m.id===task.id)?.draft))
       }
       const {hw} = result
+      $('catalog-cache').hidden = !hw.cuda || drafts
+      if (!hw.cuda && !root.macOS) $('catalog-note').textContent = tr('GGUF 使用 Vulkan 加载，自动检测可用设备。')
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
-        result.downloadOnly ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),
-        hw.gpu && memory('可用显存',hw.gpu.free,hw.gpu.total),
+        root.macOS ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),
+        !hw.shared && hw.gpu && memory('可用显存',hw.gpu.free,hw.gpu.total),
         tr('可用磁盘') + ' ' + capacity(hw.disk),
       ].filter(Boolean).join(' · ')
       folder.textContent = tr('更改目录') + ' · ' + result.folder
@@ -111,7 +111,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
     for (const m of [...data.models].sort((a,b)=>Number(b.packed)-Number(a.packed))) {
       if (m.draft !== drafts) continue
       const current = task?.id === m.id && task
-      if (!m.packed && !m.draft && m !== suggested && !all.checked && !current && !m.saved) continue
+      if (!m.packed && !m.draft && m !== data.models[0] && !m.name.includes('Qwen3.5') && !all.checked && !current && !m.saved) continue
       const row = el('div','catalog-line catalog-model')
       const body = el('div')
       body.append(el('strong','',m.name+' · '+m.quant),
@@ -135,7 +135,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
           body.append(el('small','',tr(status[current.phase])))
       }
       const label = current?.active ? '暂停下载' : m.registered ? '已导入'
-        : m.complete ? (data.downloadOnly ? '重新校验' : '校验并导入') : m.saved ? '继续下载' : '下载到本地'
+        : m.complete ? '校验并导入' : m.saved ? '继续下载' : '下载到本地'
       const action = button(tr(label), async () => {
         if (current?.active) await invoke('pauseDownload',{},action)
         else await invoke('downloadModel',{id:m.id,source:source.value},action)
@@ -163,7 +163,7 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
       else updateProgress()
       return
     }
-    toast(tr(root.macOS && task.phase === 'done' ? '文件已保存并通过校验。' : status[task.phase]), !['paused','done'].includes(task.phase))
+    toast(tr(status[task.phase]), !['paused','done'].includes(task.phase))
     if (!panel.hidden) refresh()
   })
 }

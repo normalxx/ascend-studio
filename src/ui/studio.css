@@ -2864,3 +2864,25 @@ html[lang=en] .pair > * { min-width:0 }
   border-radius: 50%;
   margin-inline-start: 7px;
 }
+
+/* Task access and outbound request review */
+#quick-access {white-space:nowrap; flex:none; color:var(--muted)}
+#quick-access[data-active="yes"] {color:var(--em); background:var(--selected)}
+#quick-access[data-active="elevated"] {color:var(--bad); background:var(--subtle)}
+#access-dialog {width:min(432px,92vw)}
+#access-form {display:grid; gap:12px}
+#access-form h2 {margin:0 0 6px}
+#access-form small {line-height:1.55; margin:-6px 0 4px}
+#access-form .actions {display:flex; flex-wrap:wrap; margin-top:6px}
+#reset-grants {margin-right:auto}
+.transfer-preview {margin:8px 0}
+.transfer-preview summary {cursor:pointer; font-size:13px}
+.transfer-preview pre {white-space:pre-wrap; overflow-wrap:anywhere; max-height:22vh}
+.approval .actions {flex-wrap:wrap; row-gap:6px}
+#github-card {margin-bottom:14px}
+#github-card summary span {margin-left:8px; font-size:12px; font-weight:400}
+#github-card p {font-size:13px; line-height:1.55}
+#github-form {flex-wrap:wrap}
+#github-form input {min-width:120px}
+#workspace.with-dock #quick-access span {display:none}
+@media (max-width:1120px) {#quick-access span {display:none}}

@@ -1,3 +1,5 @@
+import {cacheLines} from '../core/cache.mjs'
+import {rankTools} from '../core/tool-search.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
 
@@ -12,7 +14,7 @@ const short=value=>diagnostic(typeof value==='string'?value:JSON.stringify(value
 const status={
   running:t('进行中','Running'), inProgress:t('进行中','Running'), pending:t('待执行','Pending'),
   waiting:t('等待中','Waiting'), completed:t('完成','Done'), failed:t('失败','Failed'),
-  paused:t('待续写','Paused'), interrupted:t('已停止','Stopped'), skipped:t('跳过','Skipped')
+  partial:t('部分完成','Partial'), paused:t('待续写','Paused'), interrupted:t('已停止','Stopped'), skipped:t('跳过','Skipped')
 }
 export function deliveries(s) {
   const rows=new Map()
@@ -467,6 +469,20 @@ export function createDock(ui) {
       summary.append(tag)
       const stats=[m.model,m.duration && time(m.duration),m.requests && m.requests+t(' 次推理',' requests')].filter(Boolean)
       box.append(summary,el('p','desk-meta',short(stats.join(' · '))))
+      if (m.catalog) box.append(label('MCP · '+m.catalog.selected+' / '+m.catalog.total+
+        ' · '+t('约 ','~')+m.catalog.tokens+' tokens'))
+      for (const line of cacheLines(m.cache,t)) box.append(el('p','desk-meta',line))
+      if (m.flow?.transfers?.length) {
+        const panel=el('details','desk-group')
+        panel.append(el('summary','',t('外发审批','Transfer decisions')+' · '+m.flow.transfers.length))
+        for (const item of m.flow.transfers) {
+          const action=({approved:t('已允许','Allowed'),reused:t('同范围','Covered'),
+            local:t('改本机','Local'),declined:t('拒绝','Declined')})[item.status]
+          panel.append(row(el('span','path',short(item.service)),label(action)),
+            el('p','desk-meta',short(item.model)+' · '+item.bytes+' B · '+item.tags.join(' / ')))
+        }
+        box.append(panel)
+      }
       if(m.context) {
         const n=m.context.measured??m.context.estimate
         const meter=el('progress','desk-meter')
@@ -539,9 +555,10 @@ export function createDock(ui) {
       const q=field.value.trim().toLowerCase()
       list.replaceChildren()
       for (const server of groups) {
-        const matches=Object.values(server.tools??{}).filter(tool=>
-          (!toolPath || (server.name==='studio_local' && tool.inputSchema?.properties?.path)) &&
-          [tool.name,tool.name.replaceAll('_',' '),tool.description,serverLabel(server.name)].join(' ').toLowerCase().includes(q))
+        const possible=Object.values(server.tools??{}).filter(tool=>
+          !toolPath || (server.name==='studio_local' && tool.inputSchema?.properties?.path))
+        const matches=q ? rankTools(possible,q,server.name+' '+serverLabel(server.name))
+          .filter(item=>item.score>0).map(item=>item.t) : possible
         if(!matches.length && !server.error)continue
         const d=el('details','desk-group')
         d.open=!!q || server.name==='studio_local'
