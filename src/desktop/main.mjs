@@ -1449,7 +1449,11 @@ const actions = {
       await Promise.allSettled([run.client?.close()])
       if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
       activeRun = null
-      await save()
+      // The API and composer must agree about whether Enter sends or queues,
+      // even while the completed turn is waiting for a slow disk write.
+      const saved = persist()
+      broadcast({ type: 'studio:state', data: snapshot() })
+      await saved
       scheduleNext(session)
     }
   },

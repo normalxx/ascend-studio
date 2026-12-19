@@ -165,9 +165,23 @@ await $('#no-external').uncheck()
 await $('#inference-location').selectOption('auto')
 await $('#apply-access').click()
 await $('#access-dialog').waitFor({state:'hidden'})
-await $('#prompt').fill('查看 https://github.com/team/demo/pull/6')
-assert.ok(await $('#send').isEnabled())
-await $('#prompt').fill('')
+const fly='https://github.com/team/demo/tree/fly'
+const link='['+fly+']('+fly+')\ngithub用google浏览器'
+for (let i=0;i<3;i++) {
+  await $('#prompt').fill(link)
+  assert.ok(await $('#send').isEnabled())
+  await $('#prompt').press('Enter')
+  const dialog=$('#pending-approvals')
+  await dialog.locator('.secondary').first().waitFor()
+  assert.ok((await dialog.innerText()).includes('Google Chrome'))
+  await dialog.locator('.secondary').first().click()
+  await w.waitForFunction(async()=>!(await window.studio.invoke('state')).running)
+  const after=(await invoke('state')).sessions[0]
+  assert.equal(after.messages.at(-1).state,'partial')
+  assert.equal(after.messages.at(-1).tools.length,0)
+  assert.ok(!after.queue?.length)
+}
+console.log('PASS immediately resend a declined Markdown link, no stale queue or Chrome launch')
 console.log('PASS access controls, offline restrictions, GitHub without a model')
 if (!macOS) {
   assert.equal(session.localId,null)

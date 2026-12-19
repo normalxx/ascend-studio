@@ -2886,6 +2886,7 @@ $('chat-form').onsubmit = async (e) => {
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
   const enqueue=state.running===id
+  const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
     ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
     : await invoke('run',{id,text,english})
@@ -2894,7 +2895,7 @@ $('chat-form').onsubmit = async (e) => {
     !localStorage.getItem('draft:' + id) &&
     (enqueue || !state.sessions
       .find((s) => s.id === id)
-      ?.messages.some((m) => m.text === text))
+      ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
