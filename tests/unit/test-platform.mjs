@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { platform, platformFor } from '../../src/platform/index.mjs'
 
 const runtime = 'runtime'
@@ -31,4 +33,47 @@ assert.equal(windows.isAgentPath('relative.exe'), false)
 assert.equal(windows.isAgentPath('C:/bin/tool.cmd'), false)
 assert.equal(windows.isAgentPath('C:/bin/tool.exe'), true)
 assert.equal(windows.clientProgram(runtime, 'demo', 'demo.js', {PATH: '.'}), null)
+const dir=await mkdtemp(join(tmpdir(),'ascend-logs-'))
+try {
+  const host=windows.serverPath(dir,'cuda')
+  const base=join(dir,'ascend','cuda')
+  const engine=join(base,'engines','infflow'),logs=join(base,'logs'),user=join(dir,'user')
+  for(const folder of [engine,logs,user]) await mkdir(folder,{recursive:true})
+  const previous=join(engine,'infflow-adapter.private.log')
+  const raw=join(engine,'infflow-native.private.log')
+  const replaced=join(engine,'infflow-route-policy.log')
+  const existing=join(logs,'infflow-100.log')
+  const publicLine=JSON.stringify({engine:'infflow',event:'service.starting',time_unix_s:12345})+'\n'
+  await writeFile(existing,publicLine)
+  await writeFile(previous,'predates startup')
+  const close=windows.trackNativeLogs(host,user)
+  const help=windows.trackNativeLogs(host,user)
+  await writeFile(raw,'test model search path')
+  await rename(replaced,join(engine,'retained'))
+  await writeFile(replaced,'different file')
+  const generated=join(logs,'infflow-101.log')
+  await writeFile(generated,publicLine)
+  close(101)
+  close(101)
+  assert.equal(await readFile(raw,'utf8'),'test model search path')
+  assert.equal(await readFile(previous,'utf8'),'predates startup')
+  help(100)
+  await assert.rejects(readFile(raw),{code:'ENOENT'})
+  assert.equal(await readFile(replaced,'utf8'),'different file')
+  assert.equal(await readFile(existing,'utf8'),publicLine)
+  const [destination]=await readdir(user)
+  assert.equal(await readFile(join(user,destination,'infflow-101.log'),'utf8'),publicLine)
+  await assert.rejects(readFile(generated),{code:'ENOENT'})
+  const other=windows.trackNativeLogs(host,user)
+  await writeFile(generated,'not an engine event')
+  other(101)
+  assert.equal(await readFile(generated,'utf8'),'not an engine event')
+  // Do not create or remove files through a junction to another directory.
+  await rename(engine,join(base,'saved'))
+  await symlink(user,engine,process.platform==='win32'?'junction':'dir')
+  const blocked=windows.trackNativeLogs(host,user)
+  assert.deepEqual(await readdir(user),[destination])
+  blocked()
+  console.log('PASS native diagnostics, overlapping workers, old files, replacement and junction')
+} finally {await rm(dir,{recursive:true,force:true,maxRetries:3})}
 console.log('PASS platform selection, backend paths and executable boundaries')

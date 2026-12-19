@@ -71,6 +71,15 @@ Account for the time and space of saving large checkpoints before enabling
 them on a slow drive. The turn details distinguish in-memory reuse from
 restored tokens and provider usage.
 
+## Windows diagnostics
+
+The Windows expert runtime can write local model paths in temporary logs
+beside its binaries. Studio reserves new private logs at startup and removes
+the ones it still owns when the last worker exits normally. Per-process
+event logs move to `Ascend-data/logs/native-*` under the application data
+directory. Existing files, locked files and logs from a crash can remain.
+Review local logs for personal information before sharing any diagnostics.
+
 ## Hardware checks
 
 Use a trusted Qwen chat model and a disposable test profile. From a Windows
@@ -99,4 +108,5 @@ a skipped hardware check separately.
 3. 启动 Studio，在模型空间导入任一 GGUF 分片或下载主模型。选择后端和 GPU，在对话里加载。请保留整组分片。独显可以只放部分层，核显和 Metal 统一内存不能重复计入。显存不足时先缩短上下文或更换较小的模型。
 4. Vulkan 与 Metal 直接使用主模型。专用 CUDA 的 `.ascend` 专家权重、MTP、DFlash2 与会话 KV 各自独立。通用后端无需先转换为 NVFP4。具体模型架构、量化和模板仍要逐一验证。
 5. 「重启后复用本机 KV」默认关闭。启用后，符合条件的会话可保存加密快照，关闭时清理该会话的快照。前缀至少 256 个 token，单份最多 192 MiB，保留预算 2 GiB，预留可用空间 3 GiB。模型、设备、工作区、授权或提示变化都可能使快照失效。缓存损坏时重新计算。
-6. 运行上面的三项硬件测试，核实设备、实际放入 GPU 的层数、生成、工具调用、取消恢复、不同会话隔离和重启后命中。读取磁盘和加载模型耗时需另计。Mac 构建与真机测试请按[独立步骤](../src/platform/macos/README.md)执行。
+6. Windows 专用专家引擎的临时日志可能含本地模型路径。正常关闭最后一个进程时，Studio 清理本次创建且仍归它管理的私有日志，并把新的进程事件日志移入应用数据目录。旧文件、锁定文件和异常退出的日志可能保留。分享前请检查个人信息。
+7. 运行上面的三项硬件测试，核实设备、实际放入 GPU 的层数、生成、工具调用、取消恢复、不同会话隔离和重启后命中。读取磁盘和加载模型耗时需另计。Mac 构建与真机测试请按[独立步骤](../src/platform/macos/README.md)执行。

@@ -255,7 +255,14 @@ export class AscendCore {
       if (draft) options.env.INFFLOW_ROUTE04_LOAD_NVFP4 = '1'
       options.env.INFFLOW_QWEN4_NVFP4_CACHE_DIR = join(this.state, 'cache', 'qwen4-nvfp4')
     }
-    const job = ownedProcess(host, args, options)
+    const finishLogs=platform.trackNativeLogs?.(host,logDir)
+    let job
+    try {job=ownedProcess(host,args,options)}
+    catch (error) {
+      log.end()
+      finishLogs?.()
+      throw error
+    }
     this.process = job
     job.child.stdout.pipe(log, { end: false })
     job.child.stderr.pipe(log, { end: false })
@@ -263,6 +270,7 @@ export class AscendCore {
     job.finished.then((result) => {
       stopped = result
       log.end()
+      finishLogs?.(job.child.pid)
       if (this.process === job) {
         this.process = null
         this.active = null

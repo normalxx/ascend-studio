@@ -1,5 +1,6 @@
 import { isAbsolute, join } from 'node:path'
 import { existsSync, readdirSync, statSync } from 'node:fs'
+export { trackNativeLogs } from './diagnostics.mjs'
 export { devices, serverPath, backends, cudaMemory } from './gpu.mjs'
 
 export const managedInference = true
