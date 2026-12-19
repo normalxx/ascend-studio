@@ -18,7 +18,26 @@ assert.equal(githubIntent('查询 GitHub team/demo 最新 Release').kind,'releas
 assert.equal(githubIntent('查看 GitHub team/demo 提交 123abcd').kind,'commit')
 assert.equal(githubIntent('打开 '+url+'/tree/fly').ref,'fly')
 assert.deepEqual(githubIntent(url+'/tree/fly\ngithub用google浏览器'),{kind:'branch',repo,ref:'fly',open:true})
-assert.equal(githubIntent(url+'/tree/fly\n不要打开'),undefined)
+const fly=url+'/tree/fly'
+for(const q of ['['+fly+']('+fly+')\ngithub用google浏览器', fly+'\r\nUse Google Chrome',
+  '请用谷歌浏览器打开 '+fly])
+  assert.deepEqual(githubIntent(q),{kind:'branch',repo,ref:'fly',open:true})
+for(const q of [fly+'\n不要打开', 'Do not open '+fly, '不要用 Chrome 打开 '+fly,
+  '请勿打开 '+fly,'['+url+']('+fly+')','['+fly+']('+fly+')\n运行测试',
+  '只解释 ['+fly+']('+fly+')','[示例]('+fly+')','打开 '+fly+' 和 '+url])
+  assert.equal(githubIntent(q),undefined,q)
+assert.equal(githubIntent('打开 https://github.com/example/demo/tree/create').repo,'example/demo')
+assert.equal(githubURL(githubTarget(url+'/pulls?page=3')),url+'/pulls?page=3')
+assert.equal(githubURL(githubTarget(url+'/tree/team/red#readme')),url+'/tree/team/red#readme')
+assert.equal(githubIntent('下一页',{kind:'pulls',page:100,repo}).kind,'invalid')
+assert.equal(githubTarget(url+'/pulls?page=101'),undefined)
+assert.equal(githubTarget(url+'/pulls?page=2&x=1'),undefined)
+assert.equal(githubTarget(url+'#readme?token=secret'),undefined)
+assert.equal(githubURL(githubTarget(url+'/releases/tag/preview/1.0')),url+'/releases/tag/preview/1.0')
+assert.equal(githubIntent('这个 PR 的复审结果呢',target).reviews,true)
+assert.equal(githubIntent('继续查看 '+url+'/pull/19',target).num,19)
+assert.equal(githubIntent('继续看 CI',githubIntent('打开 '+url+'/pull/15')).open,false)
+assert.equal(githubIntent('继续看 CI',githubIntent('打开 '+url+'/pull/15')).view,'checks')
 assert.equal(githubIntent('PR #15 审核了没？').reviews,true)
 assert.equal(githubTarget(url+'/blob/fly/.env'),undefined)
 assert.equal(githubTarget(url+'/blob/fly/src/../package.json'),undefined)
@@ -81,6 +100,30 @@ try {
   }
   await testFile(githubIntent('查看 '+url+'/blob/fly/src/test.mjs'),'src/test.mjs')
   await testFile(githubIntent('查看 '+url+'/tree/fly 的 README'),'README.md')
+  const tagged=await readGithub(githubTarget(url+'/releases/tag/preview/1.0'),{english:true,request:async uri=>{
+    assert.ok(uri.endsWith('/releases/tags/preview%2F1.0'))
+    return Response.json({tag_name:'preview/1.0',name:'Preview'})
+  }})
+  assert.match(tagged.text,/Preview/)
+  await assert.rejects(readGithub(githubTarget(url+'/releases/tag/v2'),{
+    request:async()=>Response.json({tag_name:'v1'})}))
+  for (const code of [404,422,401,403,429]) {
+    let requests=0
+    const file=readGithub(githubTarget(url+'/blob/feature/mac/src/index.mjs'),{request:async uri=>{
+      requests++
+      if (uri.endsWith('/commits/feature')) return new Response('',{status:code})
+      if (uri.endsWith('/commits/feature%2Fmac')) return Response.json({sha:head})
+      assert.ok(uri.endsWith('/contents/src/index.mjs?ref='+head))
+      return Response.json({type:'file',sha:head,path:'src/index.mjs',content:'YQ==',size:1,encoding:'base64'})
+    }})
+    if ([404,422].includes(code)) {
+      assert.equal((await file).head,head)
+      assert.equal(requests,3)
+    } else {
+      await assert.rejects(file)
+      assert.equal(requests,1)
+    }
+  }
   calls=0
   const result=await readGithub(target,{request})
   assert.equal(result.head,head)
@@ -121,6 +164,9 @@ try {
   let opened
   await githubRun({...setup,target:githubIntent('打开 '+url),open:value=>{opened=value},ask:()=>true}).run()
   assert.equal(opened,url)
+  await githubRun({...setup,target:githubIntent('['+fly+']('+fly+')\ngithub用google浏览器'),
+    open:value=>{opened=value},ask:p=>p.title.includes('Google Chrome')}).run()
+  assert.equal(opened,fly)
   assert.equal(calls,6)
   console.log('PASS GitHub read scope, CI version, redirect, consent, revocation and Chrome launch')
 } finally { await rm(workspace,{recursive:true,force:true}) }

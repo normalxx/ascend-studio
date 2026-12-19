@@ -26,6 +26,19 @@ export const safeFile = path => typeof path==='string' && path.length<=320 &&
   !/\.(?:key|pem|pfx|env|kdbx|p12|enc)$/i.test(path)
 export function githubTarget(value) {
   const raw = String(value).trim().replace(/\/$/,'')
+  // Accept only the two URL suffixes we generate ourselves. Do not pass
+  // arbitrary query parameters, fragments or encoded separators to a reader.
+  if (raw.endsWith('#readme') && !/[?#]/.test(raw.slice(0,-7))) {
+    const base=githubTarget(raw.slice(0,-7))
+    if (base?.kind==='repo' || base?.kind==='branch') return {...base,kind:'readme'}
+    return
+  }
+  const list=raw.match(/^(https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pulls)\?page=([1-9]\d?|100)$/i)
+  if (list) {
+    const base=githubTarget(list[1])
+    if (base?.kind==='pulls') return {...base,page:Number(list[2])}
+    return
+  }
   if (!/^https:\/\/github\.com(?:\/|$)/i.test(raw) || /[?#\\%\s]/.test(raw)) return
   const [owner,name,part,...tail] = raw.slice('https://github.com/'.length).split('/')
   if (!owner && !name) return {kind:'home'}
@@ -42,20 +55,27 @@ export function githubTarget(value) {
     return {kind:'file',repo,ref:num,path:tail.slice(1).join('/')}
   if (part==='tree' && safeRef(tail.join('/'))) return {kind:'branch',repo,ref:tail.join('/')}
   if (part==='releases' && (!tail.length || (num==='latest' && tail.length===1))) return {kind:'release',repo}
+  if (part==='releases' && num==='tag' && safeRef(tail.slice(1).join('/')))
+    return {kind:'release',repo,ref:tail.slice(1).join('/')}
   if (part==='pulls' && !tail.length) return {kind:'pulls',repo}
 }
 export function githubIntent(input, previous) {
   let q = String(input).trim()
-  // A pasted GitHub link followed by the browser preference is one navigation.
-  if (/^https:\/\/github\.com\/\S+\r?\n\s*(?:github\s*)?(?:请)?(?:用|使用|open in)\s*(?:谷歌|google\s*chrome|google|chrome)(?:浏览器)?(?:打开)?[。.]?$/i.test(q))
+  if (!q || q.length>700 || /[\x60<>]/.test(q)) return
+  // Only unwrap an exact self-link. A misleading label, code example or
+  // another link must never be used to infer the navigation destination.
+  q=q.replace(/\[(https:\/\/github\.com\/[^\s()[\]]+)\]\(\1\)/g,'$1')
+  if (/[\[\]]/.test(q)) return
+  if (/^https:\/\/github\.com\/\S+\r?\n\s*(?:github\s*)?(?:请)?(?:用|使用|open in|use)\s*(?:谷歌|google\s*chrome|google|chrome)(?:浏览器)?(?:打开)?[。.]?$/i.test(q))
     q=q.replace(/[\r\n]+/g,' ')
-  if (!q || q.length>700 || /[\r\n\x60<>]/.test(q) || textOnlyRequest(q) || forbidsNetwork(q) ||
-      /(?:如何|怎么)(?:在|使用|访问|打开|创建|提交|查看)|(?:不要|别|不用|禁止|无需)(?:再)?(?:打开|读取|访问|查询|查|看)|示例|举例|例子|教程|是什么意思|给我代码|解释一下.*含义|写一|编写|帮我(?:合并|创建|发布|推送|提交)|\b(?:how to|how do|example|tutorial|write|create|merge this|publish|push|implement)\b/i.test(q)) return
+  if (/[\r\n]/.test(q)) return
   const urls = q.match(/https?:\/\/[^\s，。；！？、）)>\]】]+/ig) || []
   if (urls.length>1) return
   let target = urls.length ? githubTarget(urls[0]) : null
   const remainder = urls.length ? q.replace(urls[0],' ') : q
-  const open = /打开|跳转到|用\s*(?:谷歌|google|chrome)|\b(?:open|launch)\b/i.test(remainder)
+  if (textOnlyRequest(remainder) || forbidsNetwork(remainder) ||
+      /(?:如何|怎么)(?:在|使用|访问|打开|创建|提交|查看)|(?:不要|请勿|别|不用|禁止|无需)(?:再)?\s*(?:打开|读取|访问|查询|查|看|用|使用|通过)|示例|举例|例子|教程|是什么意思|给我代码|解释一下.*含义|写一|编写|帮我(?:合并|创建|发布|推送|提交)|\b(?:how to|how do|example|tutorial|write|create|merge this|publish|push|implement|(?:don't|don’t|do not|never) (?:open|use|read|visit|launch|access))\b/i.test(remainder)) return
+  const open = /打开|跳转到|用\s*(?:谷歌|google|chrome)|\b(?:open|launch|use (?:google )?chrome)\b/i.test(remainder)
   const explicit = /github|仓库|repo\b/i.test(q)
   const number = remainder.match(/(?:\bpr|pull request|合并请求|拉取请求|issue|议题)\s*#?\s*([1-9]\d{0,8})(?!\d)/i)
   const checks = /(?:\bCI\b|checks?\b|持续集成|检查结果|构建状态|流水线)/i.test(remainder)
@@ -67,7 +87,11 @@ export function githubIntent(input, previous) {
   const short = remainder.match(/(?:^|[\s:：，(]|仓库|项目|github)([a-z0-9.-]+\/[a-z0-9_.-]+)/i)?.[1]
   const repo = target?.repo || cleanRepo(short)
   if (number) target = {kind:/issue|议题/i.test(number[0])?'issue':'pull',repo,num:+number[1]}
-  if (target?.kind==='pull' && /审核|审批结果|复审|review|批准了吗/i.test(remainder)) target.reviews=true
+  if (/审核|审批结果|复审|review|批准了吗/i.test(remainder)) {
+    if (!target && follow && !repo && previous?.kind==='pull')
+      target={kind:'pull',repo:previous.repo,num:previous.num}
+    if (target?.kind==='pull') target.reviews=true
+  }
   if (/readme|自述文件|项目说明文档/i.test(remainder) && (repo || (follow && previous?.repo)) &&
       (!target || ['branch','repo'].includes(target.kind))) {
     const from=target || (!repo && previous)
@@ -81,7 +105,7 @@ export function githubIntent(input, previous) {
   else if (/release|最新版本|最新发布/i.test(remainder)) target={kind:'release',repo}
   else if (/\bPRs?\b|pull requests?|拉取请求/i.test(remainder)) target={kind:'pulls',repo}
   else if (follow && previous && /下一页|next page/i.test(remainder) && previous.kind==='pulls')
-    target={kind:'pulls',repo:previous.repo,page:(previous.page??1)+1}
+    target=previous.page>=100 ? {kind:'invalid'} : {kind:'pulls',repo:previous.repo,page:(previous.page??1)+1}
   else if (checks && follow) target=previous?.kind==='pull' ? {...previous,view:'checks'} : {kind:'missing'}
   else if (repo) target={kind:'repo',repo}
   else if (/github/i.test(q) && open && !/仓库|repo/i.test(q)) target={kind:'home'}

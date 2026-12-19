@@ -37,7 +37,19 @@ try {
     assert.ok(!answer.requests)
     return answer
   }
-  const q='查看 https://github.com/normalxx/ascend-studio/pull/5'
+  const fly='https://github.com/normalxx/ascend-studio/tree/fly'
+  await send('['+fly+']('+fly+')\ngithub用google浏览器')
+  const pending=await $('#pending-approvals').innerText()
+  assert.ok(pending.includes('Google Chrome') && pending.includes(fly))
+  await $('#pending-approvals .secondary').first().click()
+  const noLaunch=await done()
+  assert.equal(noLaunch.state,'partial')
+  assert.equal(noLaunch.tools.length,0)
+  console.log('PASS Markdown link, Chrome approval, declined before launch')
+  const num=process.env.ASCEND_TEST_PR || '5'
+  assert.match(num,/^[1-9]\d{0,8}$/)
+  const pr='https://github.com/normalxx/ascend-studio/pull/'+num
+  const q='查看 '+pr
   await send(q)
   await $('#pending-approvals .secondary').first().click()
   const denied=await done()
@@ -52,7 +64,7 @@ try {
   await send('继续看 CI')
   await $('#pending-approvals .primary').click()
   const second=await done()
-  assert.match(second.flow.source.url,/\/pull\/5\/checks$/)
+  assert.equal(second.flow.source.url,pr+'/checks')
   assert.equal(second.state,'completed')
   if (process.env.ASCEND_TEST_CAPTURES) await w.screenshot({path:join(process.env.ASCEND_TEST_CAPTURES,'github-read.png')})
   await send('查看 https://github.com/normalxx/ascend-studio/tree/fly 的 README')

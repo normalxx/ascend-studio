@@ -20,7 +20,7 @@ export function githubURL(target) {
   if (kind==='file' && safeRef(ref) && !ref.includes('/') && safeFile(target.path))
     return base+'/blob/'+ref+'/'+target.path
   if (kind==='readme' && (!ref || safeRef(ref))) return base+(ref?'/tree/'+ref:'')+'#readme'
-  if (kind==='release') return base+'/releases/latest'
+  if (kind==='release' && (!ref || safeRef(ref))) return base+'/releases/'+(ref?'tag/'+ref:'latest')
   if (kind==='pulls' && Number.isSafeInteger(page) && page>=1 && page<=100)
     return base+'/pulls'+(page===1?'':'?page='+page)
   if (kind==='commit' && /^[a-f0-9]{7,40}$/i.test(ref)) return base+'/commit/'+ref
@@ -94,7 +94,7 @@ function reader({signal,request=fetch,authorize=()=>'',repo,timeout=18000}) {
       stop.throwIfAborted()
       if (!res.ok) {
         await res.body?.cancel().catch(()=>{})
-        throw problem(res)
+        throw Object.assign(problem(res),{httpStatus:res.status})
       }
       const chunks=[]
       let bytes=0
@@ -177,11 +177,26 @@ async function checksFor(get,root,ref,tr,english) {
 }
 
 async function fileAtCommit(get,root,{kind,repo,ref,path},tr) {
-  const revision=ref || (await get(root)).default_branch
-  if (!safeRef(revision)) bad()
-  const commit=await get(root+'/commits/'+encodeURIComponent(revision))
-  const head=commit?.sha
-  if (!sha(head)) bad()
+  let revision=ref || (await get(root)).default_branch
+  // In a blob link the ref and path share the same separators. Only extend
+  // a missing ref with components already present in the approved URL.
+  // Do not try other paths after resolving a commit, even on a file 404.
+  let head
+  for (let depth=1; ;depth++) {
+    if (!safeRef(revision)) bad()
+    try {
+      head=(await get(root+'/commits/'+encodeURIComponent(revision)))?.sha
+      break
+    } catch (err) {
+      if (kind!=='file' || depth>=4 || ![404,422].includes(err.httpStatus) ||
+          !path.includes('/') || /^[0-9a-f]{7,40}$/i.test(revision)) throw err
+      const slash=path.indexOf('/')
+      revision+='/'+path.slice(0,slash)
+      path=path.slice(slash+1)
+    }
+  }
+  if (!sha(head) || (/^[0-9a-f]{7,40}$/i.test(revision) &&
+      !head.toLowerCase().startsWith(revision.toLowerCase()))) bad()
   const file=await get(root+(kind==='readme'?'/readme':'/contents/'+path)+'?ref='+head)
   if (file?.type!=='file' || file.encoding!=='base64' || typeof file.content!=='string' ||
       !safeFile(file.path) || !sha(file.sha) || (path && file.path!==path) || file.submodule_git_url ||
@@ -283,11 +298,12 @@ export async function readGithub(target,options={}) {
       lines.push('- [#'+item.number+']('+link+') '+label(item.title))
     }
     if (!items.length) lines.push(tr('本页没有开放的 PR。','No open pull requests on this page.'))
-    if (items.length===10) lines.push(tr('可发送“下一页”继续查看。','Send “next page” to continue.'))
+    if (items.length===10 && page<100) lines.push(tr('可发送“下一页”继续查看。','Send “next page” to continue.'))
   } else if (kind==='release') {
-    const latest=await get(root+'/releases/latest')
-    if (!latest?.tag_name) bad()
-    lines.push('**'+repo+tr(' · 最新正式版**',' · Latest release**'),label(latest.tag_name),label(latest.name),label(latest.published_at))
+    const release=await get(root+'/releases/'+(ref?'tags/'+encodeURIComponent(ref):'latest'))
+    if (!release?.tag_name || (ref && release.tag_name!==ref)) bad()
+    const title=ref ? tr(' · 指定版本',' · Release') : tr(' · 最新正式版',' · Latest release')
+    lines.push('**'+repo+title+'**',label(release.tag_name),label(release.name),label(release.published_at))
   } else if (kind==='commit' || kind==='branch') {
     const data = await get(root+(kind==='branch'?'/branches/':'/commits/')+encodeURIComponent(ref))
     const entry=kind==='branch'?data.commit:data
@@ -349,7 +365,7 @@ export function githubRun({target,workspace,previous,policy,access,ask,notify,op
     const url=githubURL(chosen)
     const launch=chosen.open || chosen.kind==='home'
     const account=launch?null:identity(chosen.repo)
-    const key=launch?'':[account.id,chosen.repo,chosen.num,chosen.kind,chosen.ref,chosen.path,
+    const key=launch?'':[account.id,chosen.repo,chosen.num,chosen.kind,chosen.ref,chosen.path,chosen.page ?? 1,
       ['files','commits'].includes(chosen.view)?chosen.view:'',!!chosen.reviews].join('|')
     const reusable=!launch && access!=='ask'
     const allowed=reusable && grant(key) ? true : await ask({
