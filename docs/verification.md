@@ -53,6 +53,29 @@ that desktop flow with 4B, 9B and the two-part 35B. Of 515 prompt tokens,
 477 came from disk and 38 required computation in each run. The test
 then unloads the model and turns off reuse to verify removal.
 
+## Streaming measurements
+
+Run `node tests/hardware/throughput.mjs <model.gguf>` with the device
+and runtime configured as in the [hardware checks](local-inference.md).
+Use the same quantizations as in the native GPU table. The script checks
+GPU placement, absence of prompt reuse, a complete stream, a natural stop
+and basic content. It prints JSON with the reply and separate load times.
+The question asks for a B-tree explanation and an example. Input was 33
+tokens in an 8,192-token context, temperature 0, maximum output 384 tokens.
+
+| Device · Vulkan | Model | GPU layers | Output tokens per run | Decode tok/s, all runs | Median tok/s | Median first text | Median total |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| RTX 5060 Ti | 4B | 33 | 124 | 108.03 / 108.26 / 108.35 | 108.26 | 69 ms | 1,210 ms |
+| RTX 5060 Ti | 9B | 33 | 163 | 15.94 / 15.47 / 17.01 | 15.94 | 136 ms | 10,362 ms |
+| RTX 5060 Ti | 35B | 7 | 126 | 7.28 / 7.38 / 8.54 | 7.38 | 3,733 ms | 21,042 ms |
+| Intel Graphics | 4B | 33 | 124 | 6.33 / 6.59 / 6.61 | 6.59 | 791 ms | 19,586 ms |
+
+The first two requests used separate worker starts. The last reused the
+second worker. Decode speed comes from the worker. First text and total
+time start at the client request and exclude model loading. With only
+three samples these numbers describe one configuration. In particular,
+the 35B setup uses host memory and can have a long first-token delay.
+
 ## Other checks
 
 - The separate Windows CUDA runtime loaded the two-part Qwen4 GGUF with its
@@ -92,6 +115,7 @@ Qwen4 以分片 GGUF 直接运行，7 层放入独显，其他部分仍使用主
 真实工具调用与结果回填。第二张表每行使用 6 个独立进程，覆盖首次保存、同题重启、原对话追问、
 修改首轮内容后失效、损坏重建与再次命中。三个模型的桌面测试均完全退出后重开对话，显式加载模型再提新问题，
 515 个输入 token 中从 SSD 复用 477 个，计算 38 个。耗时为单次工作进程内的提示处理时间，不包含桌面启动、加载模型和父进程读盘。
+长回答表另用同一题测三轮，输入 33 个 token，上下文 8,192，输出上限 384，均自然结束。首段与总耗时从发出请求算起，不含加载。
 9B 独显和 4B 核显还完成了订单计费与库存的并行改码、失败修复和合并前后 12 项验证。
 同一行冲突另测，合并后 4 项通过。模拟 Metal 进程覆盖接口联调。CUDA 的 MTP 与专家缓存另行验证。Apple 芯片真机签名、推理和安装包验收，以及付费云端推理、
 私有仓库账号实测仍未完成。
