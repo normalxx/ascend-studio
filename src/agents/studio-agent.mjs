@@ -753,7 +753,9 @@ export async function openStudio(options) {
       if (result.usage)
         notify({
           type: 'agent:usage',
-          input: result.usage.input,
+          // The model SDK separates fresh, cache-read and cache-write tokens.
+          // Report the whole prompt once. CLI input counts already include hits.
+          input: (result.usage.input ?? 0) + (result.usage.cacheRead ?? 0) + (result.usage.cacheWrite ?? 0),
           output: result.usage.output,
           cached: result.usage.cacheRead,
         })

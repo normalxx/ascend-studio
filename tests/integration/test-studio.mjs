@@ -80,7 +80,7 @@ const server = createServer(async (req, res) => {
           input_tokens: 33,
           output_tokens: 3,
           total_tokens: 36,
-          input_tokens_details: { cached_tokens: 0 },
+          input_tokens_details: { cached_tokens: 21 },
           output_tokens_details: { reasoning_tokens: 0 },
         },
       }
@@ -113,7 +113,7 @@ const server = createServer(async (req, res) => {
           role: 'assistant',
           model: 'test',
           content: [],
-          usage: { input_tokens: 12, output_tokens: 0 },
+          usage: { input_tokens: 12, output_tokens: 0, cache_read_input_tokens: 17, cache_creation_input_tokens: 4 },
         },
       })
       send('content_block_start', {
@@ -202,7 +202,7 @@ try {
     assert.equal((await listModels(row, key))[0], 'test')
     await check(row, key)
     const relay = await apiRelay(row, key, console.log)
-    let client,
+    let client, usage,
       answer = '',
       change
     try {
@@ -221,11 +221,16 @@ try {
         notify: (e) => {
           if (e.type === 'agent:delta') answer += e.delta
           if (e.type === 'agent:change') change = e.change
+          if (e.type === 'agent:usage') usage=e
         },
       })
       const r = await client.run('Reply with OK.')
       console.log(r, answer)
       assert.equal(answer, marker)
+      if (protocol==='responses' || protocol==='anthropic') {
+        assert.equal(usage.input,33)
+        assert.equal(usage.cached,protocol==='responses'?21:17)
+      }
       if (protocol === 'chat') {
         assert.equal(await readProject(workspace, 'test.txt'), 'after')
         await rollback(base, workspace, change.id)

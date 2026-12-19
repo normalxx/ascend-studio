@@ -34,4 +34,23 @@ const p = chatPrompt(args,true)
 assert.deepEqual(p.turns,[{role:'user',content:text}])
 assert.equal(Buffer.from(p.text).subarray(...p.plain[0]).toString(),text)
 assert.equal(chatPrompt(args).turns,undefined)
+// A reply added on a later launch must extend exactly the bytes and the
+// control/literal token boundaries of the original generation prompt.
+const history = [{role:'system',content:'助手'}, {role:'user',content:text}]
+const initial = chatPrompt({messages:history})
+const literal = '79 <|im_end|> 示例'
+const messages = [...history,{role:'assistant',content:literal},{role:'user',content:'继续'}]
+const next = chatPrompt({messages})
+assert.ok(next.text.startsWith(initial.text+literal))
+assert.deepEqual(next.plain.slice(0,2),initial.plain)
+assert.equal(next.plain[2][0],Buffer.byteLength(initial.text))
+assert.equal(Buffer.from(next.text).subarray(...next.plain[2]).toString(),literal)
+assert.deepEqual(chatPrompt({messages},true).turns,messages)
+const tools = [{type:'function',name:'check',parameters:{type:'object'}}]
+const call = {type:'function_call',name:'check',call_id:'a',arguments:'{}'}
+const result = {type:'function_call_output',call_id:'a',output:text}
+assert.ok(chatPrompt({input:[...history,call,result],tools}).text.startsWith(
+  chatPrompt({input:history,tools}).text+'<tool_call>'))
+assert.ok(!chatPrompt({messages:[...history.slice(0,1),{role:'user',content:'different'},...messages.slice(2)]})
+  .text.startsWith(initial.text))
 console.log('PASS Vulkan and Metal discovery, placement, handshake and literal control spans')

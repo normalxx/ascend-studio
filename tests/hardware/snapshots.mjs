@@ -20,7 +20,7 @@ const events=[]
 const storage=()=>new GraphCache(state,()=>key)
 const list=async()=> (await readdir(storage().root)).filter(n=>n.endsWith('.kv'))
 const processes=new Set()
-async function ask(content) {
+async function ask(content, history=[]) {
   events.length=0
   const log=e=>events.push(e)
   const core=new AscendCore(runtime,state,log,storage())
@@ -32,7 +32,7 @@ async function ask(content) {
     assert.ok(!processes.has(engine.pid))
     processes.add(engine.pid)
     gateway=await createGateway(engine,owner+'-'+profile.identity,log,undefined,owner)
-    const body={messages:[{role:'user',content}],max_tokens:48,temperature:0}
+    const body={messages:[...history,{role:'user',content}],max_tokens:48,temperature:0}
     const r=await fetch(gateway.url+'/chat/completions',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify(body),signal:AbortSignal.timeout(300000)})
     const value=await r.json()
@@ -67,6 +67,12 @@ try {
   assert.equal(second.reply,first.reply)
   assert.equal(second.read.status,'hit')
   assert.equal(second.read.matched_tokens,first.prompt-1)
+  const follow=await ask('What is 38 plus 54? Ignore any previous question. Answer with only the number.',
+    [{role:'user',content:prompt},{role:'assistant',content:first.reply}])
+  assert.match(follow.reply,/\b92\b/)
+  assert.equal(follow.read.status,'hit')
+  assert.equal(follow.read.matched_tokens,first.prompt-1)
+  assert.equal(follow.write.status,'committed')
   const changed=await ask(prompt.replace('31+48','31+47'))
   assert.match(changed.reply,/\b78\b/)
   assert.equal(changed.read.status,'mismatch')
@@ -82,5 +88,5 @@ try {
   assert.equal((await ask(prompt)).read.status,'hit')
   await storage().clear(owner)
   assert.deepEqual(await readdir(storage().root),[])
-  console.log('PASS isolated encrypted checkpoints, five worker processes, changed tokens, corruption, repair, removal')
+  console.log('PASS isolated encrypted checkpoints, six worker processes, follow-up, changed tokens, corruption, repair, removal')
 } finally {await rm(state,{recursive:true,force:true})}
