@@ -168,7 +168,7 @@ export function checkHtml(content) {
   }
 }
 export async function applyChange(
-  { workspace, runtime, directory, ask, signal, expected },
+  { workspace, runtime, directory, ask, signal, expected, restricted, access },
   path,
   content,
 ) {
@@ -178,6 +178,7 @@ export async function applyChange(
     content.includes('\0')
   )
     throw Error('仅支持 256 KiB 内的文本。')
+  if (restricted || access==='read') throw Error('当前工作区为只读。')
   const file = await projectPath(workspace, path, true),
     before = await previous(file)
   if (expected !== undefined && before !== expected)
@@ -197,7 +198,7 @@ export async function applyChange(
   )
   if (!patch || patch.length > 48000) throw Error('差异过大，请拆分变更。')
   if (
-    !(await ask({
+    access!=='full' && !(await ask({
       title: (before === null ? '创建 ' : '修改 ') + path,
       detail: patch,
     }))

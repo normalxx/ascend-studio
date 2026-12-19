@@ -249,6 +249,10 @@ try {
   )
   assert.equal(peak, 2)
   assert.equal(flow.tasks[1].model, 'beta')
+  const rendered=JSON.parse(calls.at(-1).raw).messages.map(m=>m.content).join('\n')
+  assert.match(rendered,/The user did not supply these drafts/)
+  assert.match(rendered,/"source":"assistant","task":"T1"/)
+  assert.match(rendered,/"finding":"CHECK-C"/)
   assert(
     calls.at(-1).raw.includes('CHECK-C') &&
       calls
@@ -264,18 +268,73 @@ try {
   )
   const partial = await scenario('fail')
   assert.equal(partial.flow.tasks[2].status, 'skipped')
+  assert.equal(partial.flow.phase,'partial')
   const invalid = await scenario('bad')
   assert.equal(invalid.flow.plan, 'rules')
   await scenario('budget', { budget: 4 })
   assert.equal(calls.length, 4)
-  await scenario('remote', { pool: [pool[0], model('beta', 'review', false)] })
+  await scenario('remote', { pool: [pool[0], model('beta', 'review', false)],ask:async()=>true })
   assert(
     calls.every(
       (c) =>
-        !c.raw.includes('RMB-VIOLET') &&
+        c.raw.includes('RMB-VIOLET')===(c.phase==='final') &&
         (c.phase === 'plan' || c.raw.includes('CSV')),
     ),
   )
+  const revised=[]
+  const trimmed=await scenario('trimmed',{pool:[model('alpha','analysis',false),pool[1]],
+    seed:'BRANCH_TEXT',history:[{role:'user',text:'PRIOR_QUERY'},
+      {role:'assistant',state:'completed',text:'PRIOR_RESULT'}],
+    ask:async row=>{
+      if (!row.detail.includes('生成回答')) return true
+      revised.push(row)
+      const choice=['omit-history','omit-memory','omit-drafts'][revised.length-1]
+      if (!choice) return true
+      assert.ok(row.choices.some(o=>o.id===choice))
+      return {choice}
+    }})
+  assert.equal(revised.length,4)
+  assert.ok(revised[0].preview.includes('BRANCH_TEXT') && revised[0].preview.includes('PRIOR_RESULT'))
+  assert.ok(revised.slice(1).every(r=>r.reviewed && !/BRANCH_TEXT|PRIOR_/.test(r.preview)))
+  assert.ok(revised[1].preview.includes('CSV') && !revised[2].preview.includes('CSV'))
+  assert.ok(revised[2].preview.includes('CHECK-C') && !revised[3].preview.includes('CHECK-C'))
+  assert.equal(calls.filter(c=>c.phase==='final').length,1)
+  assert.ok(!/BRANCH_TEXT|PRIOR_|CSV|FACT-[AB]|CHECK-C/.test(calls.at(-1).raw))
+  assert.ok(calls.at(-1).raw.includes('并行分析报表并交叉验证'))
+  assert.equal(trimmed.flow.transfers.filter(t=>t.phase==='final').length,1)
+  const mixed = [pool[0],model('beta','review',false)]
+  const unused=await scenario('unused',{pool:mixed,ask:()=>assert.fail('unused remote asked')},'告诉我报表单位')
+  assert.equal(calls.length,1)
+  assert.equal(unused.flow.memoryIds.length,2)
+  assert.ok(calls[0].raw.includes('RMB-VIOLET') && !calls[0].raw.includes('不得引用'))
+  const seen=[]
+  await scenario('mixed',{pool:mixed,instructions:'CONSTRAINT',history:[
+    {role:'user',text:'OLD_REQUEST'},{role:'assistant',state:'completed',text:'ORDINARY_HISTORY'},
+    {role:'user',text:'PRIVATE_QUESTION'},{role:'assistant',state:'completed',text:'PRIVATE_RESULT',privateContext:true}
+  ],ask:async r=>{seen.push(r);return true}},'继续并行分析报表并交叉验证')
+  assert.ok(seen.length>0 && seen.every(r=>r.preview.includes('CONSTRAINT') &&
+    r.preview.includes('ORDINARY_HISTORY') && !/PRIVATE_|RMB-VIOLET/.test(r.preview)))
+  assert.ok(calls.filter(c=>c.model==='beta').every(c=>!/PRIVATE_|RMB-VIOLET/.test(c.raw)))
+  assert.ok(calls.at(-1).raw.includes('PRIVATE_RESULT'))
+  for (const stay of [true,false]) {
+    const turns=await scenario('retry',{pool:mixed,
+      ask:async r=>r.preview ? true : stay?{choice:'local'}:true})
+    const remote=calls.filter(c=>c.model==='beta')
+    assert.equal(remote.length,stay?1:2)
+    assert.equal(turns.flow.phase,'completed')
+    assert.deepEqual(turns.flow.tasks[1].attempts.map(a=>a.model),['beta','alpha'])
+  }
+  const allLocal=await scenario('all-local',{pool:mixed,ask:async()=>({choice:'local'})})
+  assert.equal(calls.some(c=>c.model==='beta'),false)
+  assert.equal(allLocal.flow.location,'local')
+  let missing
+  const small=openUnified({pool:mixed,policy:'auto',budget:3,workspace,runtime,ask:()=>assert.fail(),
+    notify:e=>{if (e.flow) missing=e.flow}})
+  const before=calls.length
+  assert.equal((await small.run('请做独立复核')).status,'partial')
+  assert.equal(calls.length,before)
+  assert.ok(missing.warnings.some(w=>w.includes('独立复核')))
+  await small.close()
   const direct = await scenario(
     'short',
     {
