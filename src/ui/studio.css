@@ -1191,6 +1191,20 @@ h1 {
 .prose {
   white-space: normal;
 }
+.prose math {
+  font-family: 'Cambria Math', 'STIX Two Math', math;
+  font-size: 1.12em;
+}
+.prose .math-display {
+  display: block;
+  overflow-x: auto;
+  padding: 0.45em 0;
+  overflow-wrap: normal;
+}
+.prose .math-display math {
+  width: max-content;
+  margin-inline: auto;
+}
 .prose p,
 .prose h1,
 .prose h2,

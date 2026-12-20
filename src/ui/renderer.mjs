@@ -2112,7 +2112,7 @@ window.addEventListener('message', (e) => {
 })
 function renderAnswer(body, text, message, session) {
   const streaming = message.state === 'running'
-  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)/m.test(text)) {
+  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)|\$[^$]*\$|\\[)\]]/m.test(text)) {
     body.textContent = text
     return
   }
