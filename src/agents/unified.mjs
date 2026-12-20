@@ -95,7 +95,7 @@ export function toolsFor(q, history = []) {
 }
 export function needsTeam(q) {
   return (
-    projectIntent(q, 'build') ||
+    independentReview(q) || projectIntent(q, 'build') ||
     /并行|分头|多角度|前后端|前端.{0,12}后端|拆解|并发协作|(?:对比|比较|评估).{2,60}(?:与|和|、|以及|vs)|(?:开发|设计|实现|分析|检查|调研|研究|优化|重构|编写).{3,65}(?:并|同时|以及|分别|还要|再|，|、)|(?:方案|分析).{0,25}(?:风险|利弊|建议)|多角度|分别|同时分析|多维度|跨模型|分工|协同分析|对比.{1,200}(建议|评估|风险|总结|分析)|\b(parallel|independently|compare and|trade-offs)\b/i.test(
       q,
     ) ||
@@ -267,12 +267,35 @@ export function openUnified(o) {
     if (spent >= budget - keep) throw Error('已用完分配的推理次数。')
     notify({ type: 'agent:request', count: ++spent })
   }
+  const identity=m=>JSON.stringify([m.service??'',m.model])
+  const completedBy=new Map()
+  let finalIdentity
+  // Compare only successful calls. A planned provider may have been declined,
+  // revoked, or replaced on a retry, even before this invocation started.
+  async function deliver(m,phase,input,opts,progress) {
+    const result=await receive(m,phase,input,opts,progress)
+    if (phase==='worker' && opts.task) {
+      const t=opts.task
+      completedBy.set(t,identity(m))
+      t.model=m.model
+      t.service=m.service
+      const attempt=t.attempts.at(-1)
+      if (attempt) Object.assign(attempt,{model:m.model,provider:m.id,service:m.service,end:Date.now()})
+    }
+    if (phase==='final') {
+      finalIdentity=identity(m)
+      flow.answeredBy=m.model
+      flow.answerService=m.service
+      publish()
+    }
+    return result
+  }
   async function invoke(m,phase,input,opts={}) {
     const fallback=local()
     if (!m.local && gate.local() && fallback) m=fallback
     const progress={started:false}
     try {
-      return await receive(m,phase,input,opts,progress)
+      return await deliver(m,phase,input,opts,progress)
     } catch (error) {
       signal.throwIfAborted()
       // Re-render optional context at its source. A revision never starts a
@@ -294,9 +317,8 @@ export function openUnified(o) {
           opts.task.attempts.push({model:fallback.model,provider:fallback.id,start:Date.now()})
         }
       }
-      if (phase==='final') flow.answeredBy=fallback.model
       publish()
-      return receive(fallback,phase,input,opts,{started:false})
+      return deliver(fallback,phase,input,opts,{started:false})
     }
   }
   async function receive(m, phase, input, opts,progress) {
@@ -594,10 +616,10 @@ export function openUnified(o) {
     }
     const independent=independentReview(q)
     const team =
-      (needsTeam(q) || independent) &&
+      needsTeam(q) &&
       budget >= 4 &&
       primary.context - primary.max > estimate(input) + 1650
-    if (independent && (!team || new Set(pool.map(m=>[m.service,m.model].join('/'))).size<2)) {
+    if (independent && (!team || new Set(pool.map(identity)).size<2)) {
       const reason=!team?'本轮上下文或请求预算不足，无法完成独立复核。':'需要第二个独立模型才能完成复核。'
       flow.phase='partial'
       flow.warnings.push(reason)
@@ -741,9 +763,17 @@ export function openUnified(o) {
           t.status = 'running'
           flow.peak = Math.max(flow.peak, ++live)
           const past = findings(t.deps.map(find),360)
-          const candidates = pool.filter(gate.available)
+          const attempted = new Set()
+          const candidates = () => {
+            const lanes=pool.filter(gate.available)
+            // A standby is not an authorized collaborator until inference
+            // switches to this machine. Keep offline and capacity constraints.
+            if (gate.local() && standby && (!offline || standby.builtin) &&
+                !lanes.some(m=>m.id===standby.id)) lanes.push(standby)
+            return lanes.filter(m=>!attempted.has(m.id))
+          }
           try {
-            while (candidates.length && t.attempts.length < 2) {
+            while (t.attempts.length < 2 && candidates().length) {
               signal.throwIfAborted()
               const others = flow.tasks.filter(
                 (t) =>
@@ -758,12 +788,12 @@ export function openUnified(o) {
                 budget-spent-reserve-others>1
               const m = selectModel(
                 {...t,needsTools:inspect},
-                candidates.filter(gate.available),
+                candidates(),
                 loads,
                 estimate(shared) + estimate(past) + estimate(t.goal),
               )
               if (!m) { t.error='没有满足当前上下文与工具要求的模型。'; break }
-              candidates.splice(candidates.indexOf(m), 1)
+              attempted.add(m.id)
               loads.set(m.id, (loads.get(m.id) ?? 0) + 1)
               t.model = m.model
               const attempt = {
@@ -892,7 +922,8 @@ export function openUnified(o) {
       )
         throw Error('网页未完成预览验证或未获写入许可，请查看操作记录。')
       const missing=flow.tasks.some(t=>t.status!=='completed')
-      const unchecked=independent && !flow.tasks.some(t=>t.status==='completed' && t.model!==primary.model)
+      const unchecked=independent && (!finalIdentity || !flow.tasks.some(t=>
+        t.status==='completed' && completedBy.has(t) && completedBy.get(t)!==finalIdentity))
       if (unchecked) flow.warnings.push('独立复核未完成。')
       if (failures.size) flow.warnings.push('有操作未成功或被拒绝，请核对工具记录。')
       flow.phase = missing || failures.size || unchecked ? 'partial' : 'completed'

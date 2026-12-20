@@ -327,6 +327,27 @@ try {
   const allLocal=await scenario('all-local',{pool:mixed,ask:async()=>({choice:'local'})})
   assert.equal(calls.some(c=>c.model==='beta'),false)
   assert.equal(allLocal.flow.location,'local')
+  const remotePrimary=model('away','analysis',false)
+  const switchNow=async()=>({choice:'local'})
+  const switched=await scenario('review-after-switch',
+    {pool:[remotePrimary,pool[1]],ask:switchNow},'请并行分析并进行独立复核')
+  assert.equal(switched.flow.phase,'partial')
+  assert(switched.flow.warnings.some(w=>w.includes('独立复核未完成')))
+  assert.equal(switched.flow.answeredBy,'beta')
+  assert.equal(calls.length,5)
+  assert(calls.every(c=>c.model==='beta'))
+  const single=await scenario('standby-workers',
+    {pool:[remotePrimary],standby:pool[0],ask:switchNow})
+  assert.equal(single.flow.phase,'completed')
+  assert.equal(single.flow.answeredBy,'alpha')
+  assert.equal(calls.filter(c=>c.phase==='worker').length,3)
+  assert(calls.every(c=>c.model==='alpha'))
+  assert(single.flow.tasks.every(t=>t.status==='completed'&&t.model==='alpha'))
+  for (const q of ['请做独立复核','Please provide an independent review']) {
+    const two=await scenario('short-independent',{pool},q)
+    assert.equal(two.flow.phase,'completed')
+    assert.equal(new Set(calls.map(c=>c.model)).size,2)
+  }
   let missing
   const small=openUnified({pool:mixed,policy:'auto',budget:3,workspace,runtime,ask:()=>assert.fail(),
     notify:e=>{if (e.flow) missing=e.flow}})

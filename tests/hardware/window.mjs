@@ -35,7 +35,7 @@ try {
   assert(preview.jpeg.length>300)
   const before=session.frame.nodes.find(n=>n.name==='7').x
   const start=performance.now()
-  const plan=await send('plan',{task:model?'请按顺序点击计算器的 2、7、×、1、3、= 六个按钮，计算 27 × 13。':'27×13='})
+  const plan=await send('plan',{task:model?'请用窗口里的计算器算出 27 乘以 13。':'27×13='})
   const elapsed=Math.round(performance.now()-start)
   assert.deepEqual(plan.actions.map(x=>x.name),[...'27×13='])
   const receipt=await send('execute',{ticket:plan.ticket})
@@ -45,9 +45,12 @@ try {
   await assert.rejects(send('execute',{ticket:plan.ticket}),/EXPIRED/)
   console.log({planner:model?'local CUDA':'fixture',elapsed,actions:receipt.count,display:receipt.fields[0],moved:true})
   const byName=name=>session.frame.nodes.find(n=>n.name===name)
-  session.planner=async(_,task,nodes)=>parseActions(JSON.stringify([
+  if (!model) session.planner=async(_,task,nodes)=>parseActions(JSON.stringify([
     ['set',nodes.indexOf(byName('Memo')),'订单 A17'],['toggle',nodes.indexOf(byName('Reviewed'))]]),nodes)
-  const p=await send('plan',{task:'memo'})
+  const p=await send('plan',{task:'把 Memo 改成“订单 A17”，然后勾选 Reviewed。'})
+  assert.deepEqual(p.actions.map(x=>[x.op,x.name,x.value]),[
+    ['set','Memo','订单 A17'],['toggle','Reviewed',undefined],
+  ])
   await send('guide',{ticket:p.ticket})
   assert.equal(byName('Memo').value,'')
   await send('execute',{ticket:p.ticket})

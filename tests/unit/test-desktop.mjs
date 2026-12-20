@@ -40,3 +40,41 @@ await assert.rejects(runPanelTool(client,{},'memo',{},{...tool,description:'chan
 assert.equal(count,0)
 assert.equal(await runPanelTool(client,{},'memo',{},tool),1)
 console.log('desktop batch validation, cancellation, permissions and tool drift passed')
+
+// During dictation, two observers must share a single control-tree read.
+// Never use a real microphone or a remote model in this test.
+let sample,reads=0
+const seen=[]
+const dictation=new DesktopSession({
+  async call(op,params) {
+    seen.push(op)
+    if(op==='listen') assert.equal(params.language,'zh-CN')
+    if(op==='read') {
+      if(++reads===1) return nodes
+      return new Promise(resolve=>{sample=resolve})
+    }
+    if(op==='silence')return '确定'
+  }, close(){}
+},()=>{}, async (_active,task,tree)=>{
+  assert.equal(task,'确定')
+  assert.equal(tree[0].name,'确定')
+  return parseActions('[["click","确定"]]',tree,true)
+})
+const dict=(op,fields={})=>dictation.handle({op,...fields},active,'default')
+try {
+  await dict('select',{window:'b'.repeat(32)})
+  await dict('listen',{language:'zh-CN'})
+  await assert.rejects(dict('plan'),/LISTENING/)
+  const snapshots=[dictation.observe(),dictation.observe()]
+  assert.equal(reads,2)
+  const task=await dict('silence')
+  assert.equal(task,'确定')
+  sample([{...nodes[0],name:'确定'}])
+  await Promise.all(snapshots)
+  const plan=await dict('plan',{task})
+  assert.equal(plan.actions[0].name,'确定')
+  dictation.batch.expires=Date.now()-1
+  await assert.rejects(dict('execute',plan),/EXPIRED/)
+  assert.deepEqual(seen,['read','listen','read','silence'])
+} finally { dictation.close() }
+console.log('PASS offline dictation fixture, coalesced observation, plan expiry and no implicit click')

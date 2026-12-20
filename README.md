@@ -6,7 +6,7 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.13.0-fly.2 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.3 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.3/Ascend-Studio-0.13.0-fly.3-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.3/Ascend-Studio-0.13.0-fly.3-Setup-x64.exe.sha256)
 
 In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
 

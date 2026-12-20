@@ -1,17 +1,21 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.2 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+The first section covers the 0.13.0-fly.3 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
 
-## Windows 0.13.0-fly.2
+## Windows 0.13.0-fly.3
 
 On Windows x64, Node 24 ran 15 unit files, nine integration files and the Electron UI suite. A separate source-only checkout compiled the .NET helper and reran the Windows checks. No model account, real cloud inference or third-party CLI login was used. The CLI tests use disposable processes. An isolated Google Chrome session exercised page navigation, cross-turn snapshots, a click, a second chat and reset against a loopback site.
 
-- **Desktop** · [Setup and boundaries](windows-desktop.md). A local Qwen4-35B-A3B NVFP4 model selected six controls on a real WinForms fixture for 27 × 13. The second button moved after the first action. The display showed 351. A separate check exercised guidance without changes, a Chinese field value and a checkbox. Physical microphone recognition, arbitrary canvas controls and pixel-only applications have not been verified.
+- **Desktop** · [Setup and boundaries](windows-desktop.md). A local Qwen4-35B-A3B NVFP4 model selected six controls on a real WinForms fixture for 27 × 13. The second button moved after the first action. The display showed 351. The instruction specified only the goal. Two planning samples took 706 and 708 ms with the model loaded, excluding approval and execution. A second instruction generated a Chinese field edit and checkbox change. Guidance left the form intact and execution verified both values. The installed Electron preview handled a different Chinese request for 38 × 24, showed six steps before approval and read 912 back. Its model took 19.1 s to load and 1.3 s to unload in this sample. The tests use a disposable window with accessible controls. Physical microphone recognition, arbitrary canvas controls and pixel-only applications have not been verified.
 - **Parallel development** · Qwen3.5 4B and 9B GGUF used the Vulkan worker with 8,192 tokens each. The order exercise started at zero passing tests. The models split billing and inventory, corrected the billing failure after verification, and merged with approval. All 12 cases passed, including four held out.
-- **Windows CUDA** · The two-part Qwen4 UD-Q4_K_M GGUF plus a Q8_0 MTP draft decoded 135 and 138 tokens at 36.46 and 36.31 tokens/s on a B-tree explanation. The second launch reused both expert caches without rewriting them. See the [separate complete-pack results](qwen4.md#preview-0130-fly2) for DFlash2.
+- **Windows CUDA** · The two-part Qwen4 UD-Q4_K_M GGUF plus a Q8_0 MTP draft decoded 135 and 138 tokens at 36.46 and 36.31 tokens/s on a B-tree explanation. The second launch reused both expert caches without rewriting them. See the [separate complete-pack results](qwen4.md#preview-0130-fly3) for DFlash2.
+- **Review routing** · The Electron suite sent short Chinese and English review requests to two loopback models. Integration tests keep a review partial when only one actual responder remains after a switch. The local standby can execute eligible tasks even when the original roster contains only remote providers. A roster update preserves disabled memory settings. The file-picker regression uses a stub on Windows. macOS still requires a native run.
+- **Restart** · A Qwen3.5 4B Vulkan run returned 79 and 92 across a full desktop restart, with 477 of 515 input tokens restored on the second turn. In an earlier 0.6B smoke run, the cache hit but the model answered 72 instead of 92. Check generated answers independently of the cache counters.
 - **Approvals** · A plan has a single-use execution ticket. A changed MCP definition blocks dispatch after approval. A pending text-only Codex process emitting an unexpected tool-start event was stopped in a fixture. Switching remaining inference to a loaded local model revokes pending remote inference grants. It does not recall data, stop third-party effects already in progress or grant tools additional rights.
+
+在测试窗口只说出计算目标，Qwen4 自行选择六步操作。两次本机规划分别为 706 和 708 毫秒，均不计模型加载、审批及执行时间。安装版通过新题 38 × 24，六步执行后读回 912。该次加载模型约 19.1 秒，卸载约 1.3 秒。中英文短句复核均调用了两个回环模型。切到本机后只剩一名实际参与者时，明确标成部分完成。4B 桌面重启后复用 477/515 个输入词元并答对追问。早期 0.6B 对照即使命中也把 92 答成了 72。
 
 本版在 Windows x64 上完成本地模型操作测试窗口、纯本地双模型订单开发、Chrome 回环测试和离线客户端协议回归。订单系统由 4B 和 9B 分别修改文件，计费逻辑首次失败后经模型修复再合并，最终通过 12 项测试，其中 4 项未提供给模型。未使用任何推理账号。麦克风真实识别、云端计费、第三方客户端真实账号、任意应用兼容性和 Apple 硬件仍待验证。
 

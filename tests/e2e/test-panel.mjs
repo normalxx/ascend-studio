@@ -13,7 +13,7 @@ await mkdir(rev,{recursive:true})
 const {ELECTRON_RUN_AS_NODE,...env}={...process.env,ASCEND_STUDIO_STATE:state}
 // Use the development runtime relative to the actual desktop entry.
 delete env.ASCEND_RUNTIME_ROOT
-let calls=0
+let calls=0,reviewModels
 const prompts=[],blocked=[]
 const hold=()=>new Promise(ok=>blocked.push(ok))
 const longCode = '<!doctype html>\n  <!--' + 'x'.repeat(220) + '-->\n' +
@@ -24,6 +24,17 @@ const local=createServer(async(req,res)=>{
  let body=''
  for await(const chunk of req)body+=chunk
  const msg=JSON.parse(body).messages.at(-1)
+ if (reviewModels) {
+   const {model,messages}=JSON.parse(body)
+   reviewModels.add(model)
+   const content=messages[0].content.includes('Break down') ? JSON.stringify({tasks:[
+     {id:'a',title:'Sources',goal:'Identify evidence',role:'analysis',dependsOn:[]},
+     {id:'b',title:'Risks',goal:'Check findings',role:'review',dependsOn:[]},
+   ]}) : 'Checked'
+   res.writeHead(200,{'content-type':'application/json'})
+   return res.end(JSON.stringify({id:'review',model,object:'chat.completion',created:1,
+     choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}]}))
+ }
  const last=JSON.stringify(msg)
  prompts.push(last)
  if(last.includes('code-scroll-check')){
@@ -94,13 +105,28 @@ for (const language of ['zh','en']) {
  assert.equal(await $('#catalog-main').getAttribute('aria-pressed'),'true')
  assert.equal(await $('#catalog-source').inputValue(),'mirror')
  assert.equal(await $('#catalog-source option[value=mirror]').textContent(),language==='zh'?'中国镜像（hf-mirror.com）':'China mirror (hf-mirror.com)')
+ // Import is available on both platforms. Never block CI on an OS dialog.
+ const originalModels=(await invoke('state')).models
+ await electron.evaluate(({dialog})=>{
+   dialog.testOriginalPicker=dialog.showOpenDialog
+   dialog.showOpenDialog=async()=>({canceled:true,filePaths:[]})
+ })
+ try {
+   await invoke('importModel',{})
+   assert.deepEqual((await invoke('state')).models,originalModels)
+ } finally {
+   await electron.evaluate(({dialog})=>{
+     dialog.showOpenDialog=dialog.testOriginalPicker
+     delete dialog.testOriginalPicker
+   })
+ }
  if (macOS) {
    assert.ok(await $('#catalog-kinds').isHidden())
    assert.match(await $('#catalog-hardware').innerText(),language==='zh'?/统一内存/:/Unified memory/)
    assert.ok(await $('#catalog-open').isVisible())
    assert.ok(await $('#add-model').isVisible())
    assert.ok(await $('.engine-config').isVisible())
-   for (const name of ['importDraft','importModel','startModel','chooseAgent','mcpLogin'])
+   for (const name of ['importDraft','startModel','chooseAgent','mcpLogin'])
      await assert.rejects(invoke(name,{}))
    for (const suffix of ['nvfp4','mtp-q8_0'])
      await assert.rejects(invoke('downloadModel',{id:'qwen4-35b-a3b-'+suffix,source:'mirror'}))
@@ -311,7 +337,23 @@ assert.match(await $('#prompt').inputValue(),/words|lines|bytes/i)
 console.log('PASS file search, select, restricted path, tool discovery, form, JSON round trip, tool output to draft')
 await $('#prompt').fill('')
 await $('#dock-close').click()
-await invoke('modifySession',{id:sid,tools:[],policy:'build',title:'Stock report'})
+const reviewId=await invoke('saveApi',{base:'http://127.0.0.1:'+local.address().port,protocol:'chat',auth:'none',model:'second',label:'Local reviewer',forChat:true})
+await invoke('modifySession',{id:sid,roster:[reviewId],policy:'chat',budget:10,tools:[]})
+const reviewSession=(await invoke('state')).sessions.find(s=>s.id===sid)
+assert.equal(reviewSession.useMemory,false)
+assert.equal(reviewSession.autoMemory,false)
+for(const question of ['请做独立复核','Please provide an independent review']) {
+  reviewModels=new Set()
+  const n=(await invoke('state')).sessions[0].messages.length
+  await send(question)
+  await wait(s=>!s.running && s.sessions[0].messages.length>=n+2)
+  const reply=(await invoke('state')).sessions[0].messages.at(-1)
+  assert.equal(reply.state,'completed',reply.error||reply.text)
+  assert.deepEqual([...reviewModels].sort(),['demo','second'])
+}
+reviewModels=null
+console.log('PASS short Chinese and English review requests use both configured models')
+await invoke('modifySession',{id:sid,roster:[],budget:6,tools:[],policy:'build',title:'Stock report'})
 await send('Create the stock report as a Markdown table.')
 await $('#pending-approvals .primary').waitFor()
 assert.match(await $('#pending-approvals').innerText(),/stock.md/)

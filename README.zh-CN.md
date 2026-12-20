@@ -6,7 +6,7 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.13.0-fly.2 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.13.0-fly.3 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.3/Ascend-Studio-0.13.0-fly.3-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.3/Ascend-Studio-0.13.0-fly.3-Setup-x64.exe.sha256)
 
 在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
 

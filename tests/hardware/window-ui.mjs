@@ -29,7 +29,19 @@ try {
   await $('#create-session').click()
   await $('#quick-model').click()
   await $('#model-choices .model-choice').first().click()
-  await w.waitForFunction(async()=>!!(await window.studio.invoke('state')).engine,null,{timeout:85000})
+  async function waitForEngine(loaded) {
+    const start=Date.now()
+    do {
+      const {engine,loading}=await w.evaluate(()=>window.studio.invoke('state'))
+      if (!!engine===loaded && !loading) {
+        console.log(loaded?'loaded':'unloaded',Date.now()-start,'ms')
+        return
+      }
+      await w.waitForTimeout(300)
+    } while (Date.now()-start<135000)
+    throw Error('Model did not reach expected state')
+  }
+  await waitForEngine(true)
   form=spawn(exe,[],{windowsHide:false})
   await w.waitForTimeout(1500)
   await $('#desktop-assist').click()
@@ -40,22 +52,26 @@ try {
   await dialog.locator('div').nth(1).locator('button').first().click()
   await dialog.locator('div').nth(1).locator('button').last().click()
   await dialog.locator('img').waitFor()
-  await dialog.locator('textarea').fill('请按顺序点击计算器的 2、7、×、1、3、= 六个按钮，计算 27 × 13。')
+  await dialog.locator('textarea').fill('请用这个计算器算一下 38 乘以 24。')
   await dialog.locator('div').nth(2).locator('button').last().click()
   await dialog.locator('li').nth(5).waitFor({timeout:47000})
   assert.equal(await dialog.locator('li').count(),6)
   await dialog.locator('.primary').click()
-  await dialog.locator('[role=status]').filter({hasText:'351'}).waitFor()
+  await dialog.locator('[role=status]').filter({hasText:'912'}).waitFor()
   assert.equal(await dialog.locator('li.done').count(),6)
   assert(await dialog.locator('.primary').isDisabled())
   await dialog.locator('button').first().click()
   await $('#quick-model').click()
   await $('#model-choices .detach').click()
-  await w.waitForFunction(async()=>!(await window.studio.invoke('state')).engine)
+  await waitForEngine(false)
   assert.deepEqual(errors,[])
-  console.log('PASS installed UI, CUDA, scoped preview, plan, explicit approval, 351, one use, unload')
+  console.log('PASS installed UI, CUDA, scoped preview, plan, explicit approval, 912, one use, unload')
 } catch (e) {
-  if(w)console.log(await w.locator('.desktop-panel [role=status]').allTextContents())
+  if(w)console.log(await w.locator('.desktop-panel [role=status]').allTextContents(),
+    await w.evaluate(async()=>{
+      const {engine,loading,running}=await window.studio.invoke('state')
+      return {hasEngine:!!engine,loading,running:!!running,disabled:document.querySelector('#desktop-assist')?.disabled}
+    }))
   throw e
 } finally {
   form?.kill()

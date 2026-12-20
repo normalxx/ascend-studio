@@ -164,7 +164,7 @@ external folder of six matching output token arrays in JSON format
 草稿接受数、初始驻留槽数与推理计时。可指定原始输出目录逐个核对生成的词元。
 预填充统计输入速度，生成题统计解码速度，均不计模型启动和界面耗时。
 
-### Preview 0.13.0-fly.2
+### Preview 0.13.0-fly.3
 
 The two desktop runs used the release worker with an 8 GB RTX 5060 Ti, 32 GB RAM, a 66,661-token context, INT8 KV, automatic prefill and expert replacement, and DFlash2 with an eight-token window. The complete NVFP4 model and the six input token hashes were unchanged. All runs disable prompt and conversation caches. Structured output used greedy decoding and passed the 200-item ordered JSON and 7,230-token hash checks. Sampled prompts used seed 121, temperature 0.6, top-p 0.95 and top-k 20. Their output lengths and hashes can differ. The second desktop conversation hit the 1,200-token cap.
 
