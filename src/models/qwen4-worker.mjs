@@ -3,14 +3,28 @@ import { createWriteStream } from 'node:fs'
 import { ownedProcess } from '../core/process.mjs'
 import { packContext, readPack, tokenDecoder } from './qwen4-pack.mjs'
 
-export function qwen4Args(path, context) {
+// Keep the engine's elastic expert allocator. On an 8 GiB desktop card the
+// compositor already occupies much of the native 700 MiB headroom budget.
+// Reclaim only part of that overlap. Preserve defaults on unknown, busy or
+// larger devices. Never reserve a fixed number of experts across machines.
+export function desktopReserve(gpu) {
+  const mib=2**20
+  if (!(gpu?.capability>=12 && gpu.capability<13 && gpu.total>=7900*mib &&
+      gpu.total<=8300*mib && gpu.free>=6656*mib && gpu.free<=gpu.total)) return null
+  const used=Math.floor((gpu.total-gpu.free)/mib)
+  return used>700 ? Math.max(256,1100-used) : null
+}
+
+export function qwen4Args(path, context, gpu) {
   if (!Number.isSafeInteger(context) || context < 2048 || context > packContext)
     throw Error('Invalid Qwen4 context')
   // The path-only preset uses mapped experts and disables adaptive replacement.
   // Explicit auto sizing keeps the resident tier and its default swap schedule.
+  const reserve=desktopReserve(gpu)
   return ['--serve','--model',path,'--max-context',String(context),'--kv','int8',
     '--prefill','auto','--expert-cache','auto','--stop-eos','--prompt-cache','0',
-    '--conversation-cache-mib','0','--suffix-draft','0','--spec','8','--drafter','dflash2']
+    '--conversation-cache-mib','0','--suffix-draft','0','--spec','8','--drafter','dflash2',
+    ...(reserve?['--vram-reserve-mib',String(reserve)]:[])]
 }
 
 export function requestLine({max, temperature=0, top_p=0.95, top_k=20, seed, ids, prompt}, context) {
@@ -55,8 +69,8 @@ export class Qwen4Worker {
     this.queue = Promise.resolve()
   }
 
-  async start(path, context) {
-    const args = qwen4Args(path,context)
+  async start(path, context, gpu) {
+    const args = qwen4Args(path,context,gpu)
     this.words = await readPack(path,true)
     if (this.closing) throw Error('Startup cancelled')
     const job = ownedProcess(this.file,args,{...this.options,stdio:['pipe','pipe','pipe']})
@@ -86,7 +100,7 @@ export class Qwen4Worker {
             !(Number(info.expert_slots)>0) || !(Number(info.ram_experts_mib)>0))
           throw Error('Qwen4 NVFP4, resident experts or INT8 KV unavailable')
         this.info = {kv:'int8', drafter:'dflash2', window:8, expertSlots:+info.expert_slots,
-          residentMiB:+info.ram_experts_mib, context}
+          residentMiB:+info.ram_experts_mib, reserveMiB:desktopReserve(gpu), context}
         return this.info
       }
     } catch (error) {

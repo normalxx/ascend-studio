@@ -910,5 +910,5 @@ export function openUnified(o) {
     controller.abort()
     await Promise.allSettled([...children].map((c) => c.cancel()))
   }
-  return { run, cancel, close: cancel }
+  return { run, cancel, close: cancel, useLocal:gate.useLocal, canSwitch:gate.canSwitch }
 }

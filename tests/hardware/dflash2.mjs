@@ -33,7 +33,7 @@ const cases = [
   ['zh',chinese,1200,'02e5328557e51508'],
 ]
 for (const [name,ids,,expected] of cases) assert.equal(hash(ids),expected,name+' prompt changed')
-const core = new AscendCore(resolve('runtime'),state,()=>{})
+const core = new AscendCore(resolve(process.env.ASCEND_RUNTIME_ROOT || 'runtime'),state,()=>{})
 const rows = []
 try {
   const started = performance.now()

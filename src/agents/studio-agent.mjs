@@ -14,7 +14,7 @@ import { validArguments, validReadRange } from '../tools/arguments.mjs'
 import {calculate,disagreements,wantsMath} from '../tools/arithmetic.mjs'
 import {selectDefinitions} from '../core/tool-search.mjs'
 import { getWeather } from '../tools/weather.mjs'
-import { builtInMcp,contactSummary,connectMcp,pages } from '../tools/mcp.mjs'
+import { builtInMcp,contactSummary,connectMcp,pages,runPanelTool } from '../tools/mcp.mjs'
 import { applyChange, browse, readProject, search } from '../core/project.mjs'
 const protocols = {
   chat: 'openai-completions',
@@ -385,10 +385,9 @@ export async function openStudio(options) {
         )
           throw Error('用户拒绝了此工具。')
         signal.throwIfAborted()
-        const result = await client.callTool(
-          { name: t.name, arguments: a },
-          { ...settings, signal },
-        )
+        // A server can change tools while the approval is open. Re-read the
+        // definition before dispatch, including annotations and permissions.
+        const result = await runPanelTool(client,{...settings,signal},t.name,a,t)
         const body =
           result.content?.map((v) => v.text ?? '[' + v.type + ']').join('\n') ||
           JSON.stringify(result.structuredContent ?? {})

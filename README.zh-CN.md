@@ -6,9 +6,9 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.12.0-fly.3 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.13.0-fly.2 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe.sha256)
 
-上面的安装包是上一版 Windows 预览版。0.13 源码预览版增加了可独立构建的 [Vulkan 和 Metal 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。选用后端前请查看[实测范围](docs/verification.md)。
+在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
 
 下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
 这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、
@@ -31,7 +31,7 @@ npm start
 
 安装脚本会创建 Python 环境，按锁定版本安装模型接口、浏览器、工作区工具及语义检索依赖。首次启动会下载 Electron。如果 Python 没有加入系统路径，请先用环境变量 `ASCEND_PYTHON` 指定解释器完整路径。
 
-测试预览版请在 `npm ci` 前切到对应分支。Windows 运行 `npm run build:graph -- vulkan`，Apple 芯片 Mac 运行 `npm run build:graph -- metal`。请先阅读[构建要求](docs/local-inference.md)和 [Mac 打包说明](src/platform/macos/README.md)。Metal 尚待 Mac 真机验收。
+测试预览版请在 `npm ci` 前切到对应分支。Windows 桌面助手需运行 `npm run build:desktop`。Windows 运行 `npm run build:graph -- vulkan`，Apple 芯片 Mac 运行 `npm run build:graph -- metal`。请先阅读[构建要求](docs/local-inference.md)和 [Mac 打包说明](src/platform/macos/README.md)。Metal 尚待 Mac 真机验收。
 
 **建议从 API 开始。** 点击「新建任务」，在输入框下方的模型菜单中选择「连接 API」。如果本机运行了兼容 OpenAI 的服务，可以填写类似 `http://127.0.0.1:8080/v1` 的地址。端口和模型 ID 以实际服务为准。选择 Chat Completions 即可试用。远程服务须使用 HTTPS。也支持 Responses、Anthropic Messages 和 Gemini。
 

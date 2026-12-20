@@ -54,6 +54,8 @@ export function transferGate({ask,pool,signal,flow,publish,localOnly=false,acces
     if (denied.has(m.id)) throw Object.assign(Error('本任务已拒绝此服务。'),{code:'DECLINED'})
   }
   const useLocal=()=>{
+    if (locked) return
+    if (!canLocal) throw Error("No local model available")
     locked=true
     stop.abort(switched())
     grants.clear()
@@ -72,7 +74,7 @@ export function transferGate({ask,pool,signal,flow,publish,localOnly=false,acces
     if (m.local) return
     const data=transferScope(body,meta)
     const name=m.service || m.model
-    const key=JSON.stringify([m.id,name,m.model,m.protocol,meta.phase,data.tags])
+    const key=JSON.stringify([m.id,name,m.model,m.protocol,m.endpoint,meta.phase,data.tags])
     const reuse=access!=='ask' && !m.account && !meta.revised && !data.large && !data.tags.includes('工具结果')
       && !['develop','page','memory','verify'].includes(meta.phase)
     const covered=reuse && grants.get(key)>=data.bytes
@@ -81,7 +83,7 @@ export function transferGate({ask,pool,signal,flow,publish,localOnly=false,acces
         id:'omit-'+key,label:{history:'移除历史',memory:'移除共享记忆',drafts:'移除协作草稿'}[key]
       }))
       const answer=await ask({
-        title:(m.account?'使用客户端 · ':'发送至 ')+name,
+        transfer:true,title:(m.account?'使用客户端 · ':'发送至 ')+name,
         detail:[(phases[meta.phase]??meta.phase)+' · '+m.model,data.tags.join('、'),
           data.bytes+' B · 约 '+data.tokens+' 输入 tokens · 费用以服务商为准',
           m.account?'客户端使用自己的账户与配置。只请求文本回复，Studio 无法控制客户端自身的联网行为。':
@@ -113,14 +115,14 @@ export function transferGate({ask,pool,signal,flow,publish,localOnly=false,acces
     if (!canLocal || m.local) return false
     if (locked || ['USE_LOCAL','LOCAL_ONLY'].includes(error.code)) return true
     if (denied.has(m.id) || error.code==='DECLINED') return false
-    const answer=await ask({title:'远程步骤未完成 · '+m.model,
+    const answer=await ask({transfer:true,title:'远程步骤未完成 · '+m.model,
       detail:(phases[phase]??phase)+'\n'+maskSecrets(error.message).slice(0,350)+
         '\n仅重试尚未执行工具、尚未输出的步骤。已发送的请求可能计费。',
       confirm:'此步改本机',choices:[{id:'local',label:'余下全在本机'}]})
     signal.throwIfAborted()
     if (answer?.choice==='local') useLocal()
-    return Boolean(answer)
+    return locked || Boolean(answer)
   })
-  return {before,check,recover,signal:stop.signal,local:()=>locked,
+  return {before,check,recover,useLocal,canSwitch:()=>canLocal&&!locked&&pool.some(m=>!m.local),signal:stop.signal,local:()=>locked,
     available:m=>m.local || (!locked && !denied.has(m.id))}
 }

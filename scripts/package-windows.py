@@ -33,6 +33,10 @@ def main():
                  stage/'resources/runtime/node/node.exe', stage/'resources/runtime/python/python.exe']:
         if not path.is_file():
             raise FileNotFoundError(path)
+    if (stage/'resources/app/src/tools/desktop.mjs').is_file():
+        helper = stage / 'resources/runtime/ascend/ascend-desktop.exe'
+        if not helper.is_file():
+            raise ValueError('Build the Windows accessibility helper with npm run build:desktop')
     graph = stage / 'resources/runtime/ascend/vulkan'
     if (graph / 'ascend-graph.exe').is_file():
         for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):

@@ -32,6 +32,8 @@ and grants no blanket external approval.
 
 ## Local inference and memory
 
+For the Windows [desktop assistant](windows-desktop.md), run `npm run build:desktop` from the repository root. It compiles the UI Automation and offline dictation helper against Windows .NET Framework. This preview also changes the specialized Windows runtime directory to `engines/ascend`. Upgrade the server, adapter, shared libraries and converter together. Do not mix components from previous previews.
+
 For managed GGUF, [build the native worker](local-inference.md) for your platform. `src/models/engine.mjs` starts a private child process and connects it to the local API. GPU selection, cancellation, prefix reuse and unload share one contract. Windows also recognizes separate `runtime/ascend/cuda/ascend-server.exe` and `runtime/ascend/vulkan/ascend-server.exe` distributions with matching libraries and protocol identifiers. An arbitrary OpenAI-compatible server belongs in the API connection picker.
 
 For the complete Qwen4 NVFP4 model, install the separate [DFlash2 worker](qwen4.md)

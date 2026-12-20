@@ -124,7 +124,7 @@ Ascend Core installation. MTP here targets the Windows CUDA Qwen4 35B adapter.
 2. Configure [the converter](../src/platform/windows/CMakeLists.txt) with
    `ASCEND_CORE_ADAPTER`, `GGML_INCLUDE_DIR` and `GGML_BASE_LIB` from the same
    Core build. With MSVC x64, build `ascend-mtp` in Release and place it beside
-   the CUDA engine library in `runtime/ascend/cuda/engines/infflow/`.
+   the CUDA engine library in `runtime/ascend/cuda/engines/ascend/`.
 3. Test with an empty Studio data folder and again after a full process restart.
    Confirm the main cache is reused, verify draft metadata and check the
    accepted token counter on real text. Test disabled MTP as a separate control.
@@ -164,7 +164,26 @@ external folder of six matching output token arrays in JSON format
 草稿接受数、初始驻留槽数与推理计时。可指定原始输出目录逐个核对生成的词元。
 预填充统计输入速度，生成题统计解码速度，均不计模型启动和界面耗时。
 
-### Windows reference run / Windows 实测
+### Preview 0.13.0-fly.2
+
+The two desktop runs used the release worker with an 8 GB RTX 5060 Ti, 32 GB RAM, a 66,661-token context, INT8 KV, automatic prefill and expert replacement, and DFlash2 with an eight-token window. The complete NVFP4 model and the six input token hashes were unchanged. All runs disable prompt and conversation caches. Structured output used greedy decoding and passed the 200-item ordered JSON and 7,230-token hash checks. Sampled prompts used seed 121, temperature 0.6, top-p 0.95 and top-k 20. Their output lengths and hashes can differ. The second desktop conversation hit the 1,200-token cap.
+
+The control used the original launch flags with the model default of 700 MiB reserved and selected 1,503 expert slots. When an 8 GB desktop card already has substantial graphics allocations and enough free space, Studio now adjusts the reserve down to a minimum of 256 MiB. The two runs selected 1,773 and 1,772 slots. Unknown devices, low free memory and other card sizes keep the runtime default. This tuning changes available memory and is reported separately from the original settings.
+
+Rates are engine tokens per second, measured during prefill for the two long prompts and decode elsewhere. Output counts are control / A / B. The last column compares the mean of A and B to the historical target. The reported runs include normal desktop activity. Deployment, loading, tool execution and queue time are excluded.
+
+| Workload | Input | Output | Target | Control | Desktop A | Desktop B | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Conversation | 38 | 960 / 1014 / 1200 | 110.54 | 90.54 | 94.29 | 95.46 | -14.2% |
+| 16K prefill | 16676 | 32 / 32 / 32 | 7,760.97 | 7,421.45 | 7,621.22 | 7,651.65 | -1.6% |
+| 64K prefill | 66617 | 1 / 1 / 1 | 8,746.75 | 6,978.74 | 8,373.81 | 8,376.86 | -4.2% |
+| Structured JSON | 98 | 7230 / 7230 / 7230 | 254.56 | 204.26 | 234.05 | 236.58 | -7.6% |
+| English prose | 19 | 1123 / 762 / 958 | 107.19 | 96.02 | 100.63 | 100.06 | -6.4% |
+| Chinese | 47 | 896 / 622 / 545 | 82.55 | 75.86 | 77.03 | 74.62 | -8.1% |
+
+本次对照使用相同模型和六组输入。原参数使用默认 700 MiB 预留，两个桌面优化样本将预留调为 256 MiB，仍由引擎自行分配专家。输出列按原参数、优化 A、优化 B 排列。第二次对话达到 1,200 个输出词元的测试上限。结构化结果通过 200 条记录及完整词元摘要检查。采样文本与历史测试长度有差别，速度仍低于历史目标。
+
+### Earlier Windows reference run / 历史对照数据
 
 Qwen4-35B-A3B NVFP4 on RTX 5060 Ti 8 GB, Core Ultra 7 251HX and 32 GB RAM.
 Studio used the same worker build and model bytes as the native reference.

@@ -21,6 +21,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/check.py
+      - name: Compile Windows accessibility helper
+        run: node scripts/build-desktop.mjs
       - run: node scripts/test.mjs unit
       - name: Gateway and DFlash2 stream regressions
         run: node tests/integration/test-qwen4-stream.mjs

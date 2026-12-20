@@ -25,7 +25,7 @@ export async function devices(runtime) {
   return backends.map(backend => {
     const host = serverPath(runtime, backend)
     const installed = existsSync(host) &&
-      existsSync(join(dirname(host), 'engines', 'infflow', 'infflow.dll'))
+      existsSync(join(dirname(host), 'engines', 'ascend', 'ascend.dll'))
     const { library, adapter } = drivers[backend]
     const ready = installed && existsSync(join(system, library))
     const names = ready ? displays.filter(name => adapter.test(name)) : []

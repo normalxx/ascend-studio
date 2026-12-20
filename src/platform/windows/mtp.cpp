@@ -1,6 +1,6 @@
 // Converts only the routed experts. Ascend Core supplies the Qwen4 layout
 // validator and dense tensor exporter, ggml supplies reference quantizers.
-#include "infflow-mtp-gguf.h"
+#include "ascend-mtp-gguf.h"
 #include "ggml.h"
 #include <cmath>
 #include <cstring>

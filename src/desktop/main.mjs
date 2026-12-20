@@ -31,6 +31,7 @@ import {
   net,
   dialog,
   ipcMain,
+  globalShortcut,
   shell,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -50,6 +51,7 @@ import {recordCache} from '../core/cache.mjs'
 import { AscendCore } from '../models/engine.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
+import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
 import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp,runPanelTool } from '../tools/mcp.mjs'
 
@@ -132,6 +134,7 @@ function snapshot() {
     helper: helperEngine.active,
     loading: operation !== null,
     running: activeRun?.session.id ?? null,
+    canSwitch:!!activeRun?.client?.canSwitch?.(),
     approvals: [...approvals].map(([id, entry]) => ({ id, ...entry.request })),
   }
 }
@@ -587,7 +590,52 @@ function scheduleNext(session) {
   if (session.queue?.length && !session.queuePaused)
     setImmediate(()=>dispatchNext(session).catch(()=>{}))
 }
+let desktop
+function closeDesktop() {
+  const session=desktop
+  if (!session) return
+  desktop=null
+  session.close()
+  if (session.shortcut) globalShortcut.unregister('Control+Alt+Escape')
+}
+
 const actions = {
+  async desktop({id,op,...payload}) {
+    if (!platform.windowsIntegrations) throw Error('UNAVAILABLE')
+    if (op==='close') { closeDesktop(); return }
+    const s=sessionFor(id)
+    if (!s) throw Error('NEED_SESSION')
+    idle()
+    if (op==='windows') {
+      closeDesktop()
+      const exe=join(runtime,'ascend','ascend-desktop.exe')
+      if (!existsSync(exe)) throw Error('UNAVAILABLE')
+      const notify=message=>{
+        if (desktop===session) broadcast({type:'desktop',...message})
+      }
+      const session=new DesktopSession(openBridge(exe,notify),notify)
+      session.id=id
+      desktop=session
+    }
+    const session=desktop
+    if (!session||session.id!==id) throw Error('STOPPED')
+    if (session.busy) throw Error('BUSY')
+    if (op==='execute'||op==='guide') {
+      session.shortcut=globalShortcut.register('Control+Alt+Escape',()=>{
+        closeDesktop()
+        broadcast({type:'desktop',eventName:'stop'})
+      })
+      if (!session.shortcut) throw Error('NO_SHORTCUT')
+    }
+    try {
+      return await session.handle({op,...payload},localSlots(s).local,s.offline?'read':s.access)
+    } finally {
+      if (desktop===session && session.shortcut && (op==='execute'||op==='guide')) {
+        globalShortcut.unregister('Control+Alt+Escape')
+        session.shortcut=false
+      }
+    }
+  },
   async queuePrompt(payload) {
     const session=getSession(payload.id)
     if (operation) throw Error('请先等待当前操作结束。')
@@ -1405,6 +1453,7 @@ const actions = {
       await save()
       const client = await openRun(session, text.trim(), target, english===true)
       run.client = client
+      if (client.canSwitch?.()) broadcast({type:'studio:state',data:snapshot()})
       await persist()
       if (run.cancelled) {
         message.state = 'interrupted'
@@ -1456,6 +1505,14 @@ const actions = {
       await saved
       scheduleNext(session)
     }
+  },
+  useLocal({id}) {
+    if (activeRun?.session.id!==id || !activeRun?.client?.canSwitch?.()) return false
+    activeRun.client.useLocal()
+    for (const pending of approvals.values())
+      if (pending.request.sessionId===id && pending.request.transfer) pending.finish({choice:'local'})
+    broadcast({type:'studio:state',data:snapshot()})
+    return true
   },
   async cancel() {
     if (activeRun) {
@@ -1719,6 +1776,9 @@ async function startDesktop() {
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.webContents.on('render-process-gone',closeDesktop)
+  win.webContents.on('did-start-loading',closeDesktop)
+  win.on('closed',closeDesktop)
   await win.loadFile(join(here, '../ui/index.html'))
   app.on('window-all-closed', () => app.quit())
   let cleaned = false
@@ -1727,6 +1787,7 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    closeDesktop()
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun

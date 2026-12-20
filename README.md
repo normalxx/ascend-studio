@@ -6,9 +6,9 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.12.0-fly.3 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.3/Ascend-Studio-0.12.0-fly.3-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.2 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.2/Ascend-Studio-0.13.0-fly.2-Setup-x64.exe.sha256)
 
-The installer above is the previous Windows preview. The 0.13 source preview adds a buildable [Vulkan and Metal worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [verification and limits](docs/verification.md) before choosing a backend.
+In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
 
 Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
 for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2
@@ -33,7 +33,7 @@ npm start
 
 Setup creates a Python environment and installs the locked dependencies for the model clients, browser, workspace tools and optional semantic retrieval. The first launch downloads Electron. If your Python executable is elsewhere, set `ASCEND_PYTHON` to its full path before setup.
 
-For a source preview, check out its branch before running `npm ci`. Build a local worker with `npm run build:graph -- vulkan` on Windows or `npm run build:graph -- metal` on Apple Silicon. See [native prerequisites](docs/local-inference.md) and the [Mac package guide](src/platform/macos/README.md). Metal hardware acceptance is pending.
+For a source preview, check out its branch before running `npm ci`. Compile the Windows helper with `npm run build:desktop`. Build a local worker with `npm run build:graph -- vulkan` on Windows or `npm run build:graph -- metal` on Apple Silicon. See [native prerequisites](docs/local-inference.md) and the [Mac package guide](src/platform/macos/README.md). Metal hardware acceptance is pending.
 
 **Start with an API.** Click **New task**, select the model under the prompt, then choose **Connect API**. For an OpenAI-compatible local server, use its actual port, for example `http://127.0.0.1:8080/v1`. Choose Chat Completions and enter the model ID reported by your server. Use HTTPS for a remote provider. Studio also supports Responses, Anthropic Messages and Gemini.
 

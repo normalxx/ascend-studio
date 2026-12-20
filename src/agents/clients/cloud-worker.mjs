@@ -217,7 +217,21 @@ export async function cloudText({
     throw error
   }
   let result='', errors='', expired, closing, overflow=false, received=false, idle
+  let pending='',unexpected=false
   const stop=()=>{closing??=stopTree(job.child)}
+  // React on the first complete event. Never wait for turn.completed before
+  // noticing that a text-only client has started a tool operation.
+  function inspectLine(line) {
+    if (!line.trim()) return
+    let event
+    try { event=JSON.parse(line) } catch { return }
+    if (/^item\.(started|updated|completed)$/.test(event?.type) &&
+        ['command_execution','file_change','mcp_tool_call','web_search','collab_tool_call','dynamic_tool_call']
+          .includes(event.item?.type)) {
+      unexpected=true
+      stop()
+    }
+  }
   const timeout=reason=>{expired=reason;stop()}
   const total=setTimeout(()=>timeout('客户端请求总时长已达上限。'),totalMs)
   const first=setTimeout(()=>timeout('等待客户端首个响应超时。'),firstMs)
@@ -236,6 +250,11 @@ export async function cloudText({
       progress()
       if (result.length+c.length>2e6) {overflow=true;stop();return}
       result+=c
+      if (id==='account-cloud') {
+        const events=(pending+c).split('\n')
+        pending=events.pop()
+        for (const line of events) inspectLine(line)
+      }
     })
     job.child.stderr.setEncoding('utf8').on('data', (c) => {
       if (received && c.trim()) idle.refresh()
@@ -243,6 +262,8 @@ export async function cloudText({
     })
     const status = await job.finished
     signal.throwIfAborted()
+    if (pending) inspectLine(pending)
+    if (unexpected) throw Error('云协作返回了额外操作，已丢弃。')
     if (expired) throw Error(clientNames[id]+' · '+expired)
     if (overflow) throw Error('客户端输出超出安全上限，已停止。')
     if (id!=='account-cloud') {
@@ -258,22 +279,12 @@ export async function cloudText({
       let e
       try {
         e = JSON.parse(line)
+        if (!e || typeof e!=='object') continue
       } catch {
         continue
       }
       if (e.type === 'item.completed' && e.item?.type === 'agent_message')
-        answer = e.item.text
-      if (
-        e.type === 'item.completed' &&
-        [
-          'command_execution',
-          'file_change',
-          'mcp_tool_call',
-          'web_search',
-          'collab_tool_call',
-        ].includes(e.item?.type)
-      )
-        throw Error('云协作返回了额外操作，已丢弃。')
+        answer = typeof e.item.text==='string' ? e.item.text : ''
       if (e.type === 'turn.completed') {
         ok = true
         const hits=e.usage?.cached_input_tokens

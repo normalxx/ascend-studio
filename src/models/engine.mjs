@@ -13,11 +13,11 @@ import { platform } from '../platform/index.mjs'
 import { modelGroup, readModelProfile } from './gguf.mjs'
 
 export function verifyCore(properties, backend, family) {
-  if (properties.engine !== 'infflow' || properties.model_alias !== 'ascend-local' ||
+  if (properties.engine !== 'ascend' || properties.model_alias !== 'ascend-local' ||
       properties.capabilities?.text_generation !== true ||
-      (backend === 'vulkan' && (properties.execution_path !== 'infflow-ggml' || properties.expert_route !== '03')) ||
-      (backend === 'cuda' && (properties.execution_path === 'infflow-ggml' ||
-        (family === 'qwen4' && properties.execution_path !== 'infflow-native-qwen4'))))
+      (backend === 'vulkan' && (properties.execution_path !== 'ascend-ggml' || properties.expert_route !== '03')) ||
+      (backend === 'cuda' && (properties.execution_path === 'ascend-ggml' ||
+        (family === 'qwen4' && properties.execution_path !== 'ascend-native-qwen4'))))
     throw Error('Ascend Core 未返回预期的推理路径，已停止加载。')
 }
 
@@ -153,7 +153,7 @@ export class AscendCore {
     if (epoch !== this.generation) throw Error("Startup cancelled")
     const worker = new Qwen4Worker(host,this.options(host),logFile)
     return this.startWorker({worker,backend:'cuda',profile,context,logFile,epoch,
-      executionPath:packFamily,setup:()=>worker.start(profile.path,context)})
+      executionPath:packFamily,setup:()=>worker.start(profile.path,context,gpu)})
   }
 
   async startWorker({worker,backend,profile,context,logFile,epoch,executionPath,setup}) {
@@ -228,7 +228,7 @@ export class AscendCore {
     )
     const args = [
       '--inf-engine',
-      'infflow',
+      'ascend',
       '--model',
       path,
       '--alias',
@@ -252,8 +252,8 @@ export class AscendCore {
       // The native writer keys the cache by the full shard set and expert layout.
       // Keep it separate from legacy caches and from conversation KV data.
       // In draft mode the native automatic policy skips main-weight conversion.
-      if (draft) options.env.INFFLOW_ROUTE04_LOAD_NVFP4 = '1'
-      options.env.INFFLOW_QWEN4_NVFP4_CACHE_DIR = join(this.state, 'cache', 'qwen4-nvfp4')
+      if (draft) options.env.ASCEND_ROUTE04_LOAD_NVFP4 = '1'
+      options.env.ASCEND_QWEN4_NVFP4_CACHE_DIR = join(this.state, 'cache', 'qwen4-nvfp4')
     }
     const finishLogs=platform.trackNativeLogs?.(host,logDir)
     let job

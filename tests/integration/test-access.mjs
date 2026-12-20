@@ -80,3 +80,15 @@ try {
   await slow.close()
   console.log('PASS npm approval, changed scripts, success, failure, timeout, read-only guard')
 } finally { await rm(workspace,{recursive:true,force:true,maxRetries:3}) }
+
+{
+  const revocable=build(async()=>({choice:'task'}))
+  assert.equal(revocable.canSwitch(),true)
+  await send(revocable)
+  revocable.useLocal()
+  assert(revocable.signal.aborted)
+  assert.equal(revocable.canSwitch(),false)
+  assert.throws(()=>revocable.check(m),{code:'LOCAL_ONLY'})
+  await assert.rejects(send(revocable),{code:'LOCAL_ONLY'})
+  assert.doesNotThrow(()=>revocable.check(local))
+}

@@ -1,9 +1,19 @@
 # Preview verification · 预览版验证
 
-These results cover the 0.13 source candidate on Windows x64. They do not
-describe the older installer linked in the README. Bring your own local
+The first section covers the 0.13.0-fly.2 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
+
+## Windows 0.13.0-fly.2
+
+On Windows x64, Node 24 ran 15 unit files, nine integration files and the Electron UI suite. A separate source-only checkout compiled the .NET helper and reran the Windows checks. No model account, real cloud inference or third-party CLI login was used. The CLI tests use disposable processes. An isolated Google Chrome session exercised page navigation, cross-turn snapshots, a click, a second chat and reset against a loopback site.
+
+- **Desktop** · [Setup and boundaries](windows-desktop.md). A local Qwen4-35B-A3B NVFP4 model selected six controls on a real WinForms fixture for 27 × 13. The second button moved after the first action. The display showed 351. A separate check exercised guidance without changes, a Chinese field value and a checkbox. Physical microphone recognition, arbitrary canvas controls and pixel-only applications have not been verified.
+- **Parallel development** · Qwen3.5 4B and 9B GGUF used the Vulkan worker with 8,192 tokens each. The order exercise started at zero passing tests. The models split billing and inventory, corrected the billing failure after verification, and merged with approval. All 12 cases passed, including four held out.
+- **Windows CUDA** · The two-part Qwen4 UD-Q4_K_M GGUF plus a Q8_0 MTP draft decoded 135 and 138 tokens at 36.46 and 36.31 tokens/s on a B-tree explanation. The second launch reused both expert caches without rewriting them. See the [separate complete-pack results](qwen4.md#preview-0130-fly2) for DFlash2.
+- **Approvals** · A plan has a single-use execution ticket. A changed MCP definition blocks dispatch after approval. A pending text-only Codex process emitting an unexpected tool-start event was stopped in a fixture. Switching remaining inference to a loaded local model revokes pending remote inference grants. It does not recall data, stop third-party effects already in progress or grant tools additional rights.
+
+本版在 Windows x64 上完成本地模型操作测试窗口、纯本地双模型订单开发、Chrome 回环测试和离线客户端协议回归。订单系统由 4B 和 9B 分别修改文件，计费逻辑首次失败后经模型修复再合并，最终通过 12 项测试，其中 4 项未提供给模型。未使用任何推理账号。麦克风真实识别、云端计费、第三方客户端真实账号、任意应用兼容性和 Apple 硬件仍待验证。
 
 ## Native GPU tests
 

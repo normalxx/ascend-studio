@@ -13,7 +13,7 @@ function localFile(file) {
 function reserve(folder) {
   const owned=[]
   if (realpathSync.native(folder)!==folder) return owned
-  for (const name of ['infflow-adapter.private.log','infflow-native.private.log','infflow-route-policy.log']) {
+  for (const name of ['ascend-adapter.private.log','ascend-native.private.log','ascend-route-policy.log']) {
     const path=join(folder,name)
     try {
       // Never adopt a previous installation's file or a user's existing log.
@@ -30,7 +30,7 @@ function summary(file) {
     const buffer=Buffer.alloc(2048)
     const n=readSync(fd,buffer,0,buffer.length,0)
     const row=JSON.parse(buffer.toString('utf8',0,n).split('\n',1)[0])
-    return row.engine==='infflow' && typeof row.event==='string' && Number.isInteger(row.time_unix_s)
+    return row.engine==='ascend' && typeof row.event==='string' && Number.isInteger(row.time_unix_s)
   } finally {closeSync(fd)}
 }
 export function trackNativeLogs(host,logDir) {
@@ -44,7 +44,7 @@ export function trackNativeLogs(host,logDir) {
     try {existing=new Set(readdirSync(logs).map(s=>s.toLowerCase()))}
     catch (error) {if (error.code==='ENOENT') existing=new Set()}
     let files=[]
-    try {files=reserve(join(root,'engines','infflow'))} catch {}
+    try {files=reserve(join(root,'engines','ascend'))} catch {}
     group={existing,files,count:0}
     groups.set(root,group)
   }
@@ -55,7 +55,7 @@ export function trackNativeLogs(host,logDir) {
     finished=true
     // Only the sanitized, per-process event stream belongs in user diagnostics.
     if (Number.isSafeInteger(pid) && pid>0) {
-      const name='infflow-'+pid+'.log'
+      const name='ascend-'+pid+'.log'
       const file=join(logs,name)
       try {
         if (group.existing && !group.existing.has(name) && summary(file)) {

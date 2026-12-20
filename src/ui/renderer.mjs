@@ -1,6 +1,7 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
+import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
@@ -55,6 +56,7 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
+desktopPanel(root,()=>current(),english)
 const macApiHint = tr('导入本地 GGUF，或通过 API 连接模型。')
 if (root.macOS) {
   for (const [id, key] of [['create-session', 'N'], ['command', 'K'], ['dock-toggle', 'J']]) {
@@ -1372,6 +1374,7 @@ function renderExtras(s) {
   $('quick-policy').value = s.policy
   $('quick-policy').disabled = !!state.running
   $('quick-policy').title = describe[s.policy]
+  $('desktop-assist').disabled=!!(state.running || state.loading)
   const scope=$('quick-access')
   scope.disabled=!!(state.running || state.loading)
   const badge=s.offline?tr('对话离线'):s.access==='full'?tr('完全访问'):s.access==='read'?tr('只读'):
@@ -1895,6 +1898,7 @@ function renderWork(session) {
   restoreCodeScroll()
   renderExtras(session)
   if (wasAtEnd) transcript.scrollTop = transcript.scrollHeight
+  $('local-remainder').hidden = state.running !== selected || !state.canSwitch
   $('stop').hidden = state.running !== selected
   $('prompt').readOnly = false
   $('send').disabled = !canSend(session)
@@ -2986,6 +2990,9 @@ $('prompt').onkeydown = (e) => {
   e.preventDefault()
   if (!e.repeat && !$('send').disabled) $('chat-form').requestSubmit()
 }
+$('local-remainder').textContent=english?'Continue locally':'余下转本机'
+$('local-remainder').title=english?'Cancel remote inference. Data already sent cannot be recalled. Tools retain their own permissions.':'停止远程推理，已发送的数据无法撤回。工具仍按原权限运行。'
+$('local-remainder').onclick=()=>invoke('useLocal',{id:selected})
 $('stop').onclick = (e) => invoke('cancel', {}, e.target)
 $('add-model').onclick = (e) => importWeights('importModel', e.target)
 $('add-model-dir').onclick = (e) => importWeights('importDirectory', e.target)

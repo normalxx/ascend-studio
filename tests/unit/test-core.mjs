@@ -100,13 +100,13 @@ try {
   assert.equal(old.sessions[0].messages[0].resumeLocalId,1)
   await appendFile(part(2),'different')
   assert.notEqual(p.identity,(await readModelProfile(part(1))).identity)
-  const props = {engine:'infflow', model_alias:'ascend-local',
-    execution_path:'infflow-native-qwen4',capabilities:{text_generation:true}}
+  const props = {engine:'ascend', model_alias:'ascend-local',
+    execution_path:'ascend-native-qwen4',capabilities:{text_generation:true}}
   verifyCore(props,'cuda','qwen4')
   assert.throws(()=>verifyCore({...props,engine:'other'},'cuda','qwen4'))
   assert.throws(()=>verifyCore({...props,execution_path:undefined},'cuda','qwen4'))
   assert.throws(()=>verifyCore(props,'vulkan','qwen4'))
-  verifyCore({...props,execution_path:'infflow-ggml',expert_route:'03'},'vulkan','qwen4')
+  verifyCore({...props,execution_path:'ascend-ggml',expert_route:'03'},'vulkan','qwen4')
   const core = new AscendCore(dir,dir,()=>{})
   core.devices = async () => ['cuda','vulkan'].map(backend=>({backend,names:['device']}))
   const attempts = []

@@ -106,6 +106,12 @@ if (input.includes('heartbeat')) {
 }
 const flags=process.argv.slice(2)
 if(flags.includes('exec')){
+ if(input.includes('forbidden-operation')){
+   process.stdout.write('{"type":"item.star')
+   console.log('ted","item":{"type":"mcp_tool_call"}}')
+   setInterval(()=>{},5000)
+   await new Promise(()=>{})
+ }
  assert.ok(flags.includes('--ephemeral') && flags.includes('read-only'))
  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'codex-ok'}}))
  console.log(JSON.stringify({type:'turn.completed'}))
@@ -128,6 +134,8 @@ if(flags.includes('exec')){
   assert.equal(checked.find(c=>c.id==='account-cloud').health.account,'login')
   assert.equal(clientIssue('unknown option --not-real'),'incompatible')
   assert.equal(clientIssue('401'),'login')
+  await assert.rejects(cloudText({runtime,id:'account-cloud',directory,signal:AbortSignal.timeout(5000),
+    system:'text',input:'transport-check forbidden-operation',report:()=>{}}),/额外操作/)
   assert.equal(clientIssue('429'),'quota')
   const dispatch=(task,args={})=>cloudText({runtime,id:'account-buddy',directory,signal:AbortSignal.timeout(8000),
     system:'test',input:'transport-check '+task,report:()=>{},...args})
