@@ -2204,7 +2204,7 @@ function renderModels() {
             },
             run,
           )
-          if (value) toast(`${model.label}${tr(" 已启动")}`)
+          if (value) toast(`${value.engine?.model || model.label}${tr(" 已启动")}`)
         },
         'primary',
       )
@@ -2222,7 +2222,7 @@ function renderModels() {
           },
           helper,
         )
-        if (result) toast(helping ? tr('协作实例已停止') : tr('协作模型已就绪'))
+        if (result) toast(helping ? tr('协作实例已停止') : [result.helper?.model,tr('协作模型已就绪')].filter(Boolean).join(' · '))
       })
       helper.title = tr('同时加载两个模型需要更多内存。')
       helper.disabled = Boolean(state.running || state.loading)
@@ -2233,7 +2233,7 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : '') +

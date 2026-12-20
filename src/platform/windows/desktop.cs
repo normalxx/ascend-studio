@@ -28,7 +28,9 @@ public class WindowInfo {
     public string id, title, app;
     [ScriptIgnore] public int pid;
     [ScriptIgnore] public long start;
-    [ScriptIgnore] public IntPtr handle;
+    [ScriptIgnore] public IntPtr handle,content;
+    [ScriptIgnore] public int contentPid;
+    [ScriptIgnore] public long contentStart;
 }
 public class Highlight : Forms.Form {
     protected override bool ShowWithoutActivation {get { return true; }}
@@ -53,7 +55,7 @@ public class Highlight : Forms.Form {
         e.Graphics.DrawPolygon(Pens.White,arrow);
     }
 }
-class Bridge {
+partial class Bridge {
     delegate bool EnumProc(IntPtr hwnd, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr data);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -71,6 +73,10 @@ class Bridge {
     static SpeechRecognitionEngine speech;
     static void Send(object o) { lock(output) {Console.WriteLine(json.Serialize(o));Console.Out.Flush();} }
     static string Trim(string s,int limit) {return s==null?"":s.Substring(0,Math.Min(limit,s.Length));}
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr h,IntPtr after,string cls,string name);
+    static IntPtr Hosted(IntPtr h) {
+        return FindWindowEx(h,IntPtr.Zero,"Windows.UI.Core.CoreWindow",null);
+    }
     static object Windows() {
         windows.Clear();
         var me=Process.GetCurrentProcess();
@@ -84,6 +90,15 @@ class Bridge {
                         || System.Text.RegularExpressions.Regex.IsMatch(proc.ProcessName,"^(?:lsass|CredentialUIBroker|consent|LogonUI|KeePass.*|1Password|Bitwarden|cmd|powershell|pwsh|WindowsTerminal|conhost|OpenConsole|electron)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
                     var w=new WindowInfo {id=Guid.NewGuid().ToString("N"),pid=pid,start=proc.StartTime.ToFileTimeUtc(),handle=hwnd,
                         title=name.ToString(),app=proc.ProcessName};
+                    if(w.app=="ApplicationFrameHost") {
+                        w.content=Hosted(hwnd);
+                        if(w.content==IntPtr.Zero||GetWindowThreadProcessId(w.content,out w.contentPid)==0)return true;
+                        using(var client=Process.GetProcessById(w.contentPid)) {
+                            if(client.SessionId!=me.SessionId || client.ProcessName!="CalculatorApp")return true;
+                            w.contentStart=client.StartTime.ToFileTimeUtc();
+                            w.app=client.ProcessName;
+                        }
+                    }
                     windows.Add(w.id,w);
                 }
             } catch {}
@@ -99,6 +114,12 @@ class Bridge {
         if(name.ToString()!=w.title) throw new Exception("WINDOW_CHANGED");
         using(var proc=Process.GetProcessById(pid))
             if (proc.StartTime.ToFileTimeUtc()!=w.start) throw new Exception("WINDOW_CHANGED");
+        if(w.content!=IntPtr.Zero) {
+            if(Hosted(w.handle)!=w.content||GetWindowThreadProcessId(w.content,out pid)==0||pid!=w.contentPid)
+                throw new Exception("WINDOW_CHANGED");
+            using(var client=Process.GetProcessById(pid))
+                if(client.StartTime.ToFileTimeUtc()!=w.contentStart)throw new Exception("WINDOW_CHANGED");
+        }
         return w;
     }
     static bool Password(AutomationElement e) {
@@ -126,8 +147,9 @@ class Bridge {
             x=(int)b.Left,y=(int)b.Top,w=(int)b.Width,h=(int)b.Height,element=item};
     }
     static List<Node> Read(WindowInfo win) {
-        var root=AutomationElement.FromHandle(win.handle);
-        if (root.Current.ProcessId!=win.pid) throw new Exception("WINDOW_CHANGED");
+        int owner=win.contentPid==0?win.pid:win.contentPid;
+        var root=AutomationElement.FromHandle(win.contentPid==0?win.handle:win.content);
+        if (root.Current.ProcessId!=owner) throw new Exception("WINDOW_CHANGED");
         var walker=TreeWalker.ControlViewWalker;
         var nodes=new List<Node>();var queue=new Queue<AutomationElement>();queue.Enqueue(root);
         int count=0;
@@ -136,7 +158,7 @@ class Bridge {
             var item=walker.GetFirstChild(parent);
             while(item!=null && count<450) {
                 ++count;
-                if (item.Current.ProcessId==win.pid && item.Current.ControlType!=ControlType.TitleBar) {
+                if (item.Current.ProcessId==owner && item.Current.ControlType!=ControlType.TitleBar) {
                     var n=Inspect(item);
                     if (n!=null) nodes.Add(n);
                     queue.Enqueue(item);
@@ -170,16 +192,46 @@ class Bridge {
         }
     }
 
-    static object Listen(string language) {
+    static System.Speech.Synthesis.SpeechSynthesizer voice;
+    static object Say(Input q) {
+        if(speech!=null)throw new Exception("LISTENING");
+        if(voice==null)voice=new System.Speech.Synthesis.SpeechSynthesizer();
+        var v=voice.GetInstalledVoices().FirstOrDefault(x=>x.Enabled&&x.VoiceInfo.Culture.Name==q.language);
+        if(v==null)throw new Exception("NO_LANGUAGE");
+        voice.SpeakAsyncCancelAll();
+        voice.SelectVoice(v.VoiceInfo.Name);
+        bool en=q.language=="en-US";
+        voice.SpeakAsync(q.value=="planned"?(en?"Plan ready. Please review.":"请核对操作计划。"):
+            q.value=="done"?(en?"Actions sent. Check the result.":"动作已发送，请检查结果。"):
+            (en?"Please check the window.":"请检查目标窗口。"));
+        return true;
+    }
+    static object Listen(string language,System.IO.Stream input=null) {
+        if(voice!=null)voice.SpeakAsyncCancelAll();
         if(speech!=null) throw new Exception("ALREADY_LISTENING");
         var ri=SpeechRecognitionEngine.InstalledRecognizers().FirstOrDefault(x=>x.Culture.Name==language);
         if(ri==null) throw new Exception("NO_LANGUAGE");
         var engine=new SpeechRecognitionEngine(ri);
         try {
-            engine.LoadGrammar(new DictationGrammar());
-            engine.SetInputToDefaultAudioDevice();
+            // Short screen commands are often misheard by general dictation.
+            // Keep free-form speech, plus a compact command grammar in both locales.
+            var free=new DictationGrammar {Weight=0.55f};
+            engine.LoadGrammar(free);
+            bool en=language=="en-US";
+            var screen=new GrammarBuilder {Culture=ri.Culture};
+            screen.Append(new Choices(en?new[]{"click","find","show me","track","follow"}:
+                new[]{"点击","找到","标注","跟踪","点击移动的","帮我点击"}));
+            screen.Append(new Choices(en?new[]{"red dot","blue dot","green dot","start","cancel","OK","save","close"}:
+                new[]{"红点","蓝点","绿点","红色圆点","绿色圆点","蓝色圆点","开始","确定","取消","关闭","保存","下一步"}));
+            engine.LoadGrammar(new Grammar(screen){Priority=10});
+            var stop=new GrammarBuilder {Culture=ri.Culture};
+            stop.Append(new Choices(en?new[]{"cancel","stop"}:new[]{"取消","停止"}));
+            engine.LoadGrammar(new Grammar(stop){Priority=12});
+            if(input==null)engine.SetInputToDefaultAudioDevice();
+            else engine.SetInputToWaveStream(input);
             engine.SpeechHypothesized+=(s,e)=>{if(speech==s)Send(new {eventName="partial",text=Trim(e.Result.Text,600)});};
             engine.SpeechRecognized+=(s,e)=>{if(speech==s)Send(new {eventName="phrase",text=Trim(e.Result.Text,600)});};
+            engine.RecognizeCompleted+=(s,e)=>{if(speech==s)Send(new {eventName="voiceEnd"});};
             speech=engine;
             engine.RecognizeAsync(RecognizeMode.Multiple);
             return true;
@@ -187,16 +239,23 @@ class Bridge {
     }
     static void Silence() {
         var active=speech; speech=null;
-        if(active!=null) {active.RecognizeAsyncCancel();active.Dispose();}
+        if(active!=null) {
+            try {active.RecognizeAsyncCancel();}
+            catch(InvalidOperationException) {}
+            finally {active.Dispose();}
+        }
     }
     static object Run(Input q) {
         if(q.op=="windows") return Windows();
+        if(q.op=="say")return Say(q);
         if(q.op=="listen") return Listen(q.language);
         if(q.op=="silence") {Silence();return true;}
         var w=Window(q.window);
         var nodes=Read(w);
         if(q.op=="read") return nodes;
         if(q.op=="preview") return Image(w);
+        if(q.op=="pixels") return ObservePixels(w);
+        if(q.op=="point" || q.op=="follow") return Track(w,q);
         var n=nodes.SingleOrDefault(x=>x.key==q.key);
         if(n==null || n.name!=q.name || n.kind!=q.kind || n.value!=q.before)
             throw new Exception("CONTROL_CHANGED");
@@ -236,5 +295,6 @@ class Bridge {
             }
         }
         Silence();
+        if(voice!=null)voice.Dispose();
     }
 }

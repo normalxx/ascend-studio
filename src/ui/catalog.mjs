@@ -5,7 +5,7 @@ const size = n => (n / 1e9).toFixed(2) + ' GB'
 const fit = {
   missingPack:'加载需要配套的 DFlash2 运行时。',
   device:'此版本需要支持的 Blackwell 显卡。',
-  recommended:'推荐', runtime:'未检测到本地推理后端，下载后需另行安装。',
+  partial:'部分层在 GPU 运行，其余使用内存。', recommended:'推荐', runtime:'未检测到本地推理后端，下载后需另行安装。',
   busy:'当前内存或显存较紧张，建议先释放资源。', memory:'内存或显存可能不足。',
   unknown:'显存或后端兼容性待确认。',
 }
@@ -22,6 +22,9 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
   const source = $('catalog-source'), folder = $('catalog-folder'), rows = $('catalog-rows')
   const main = $('catalog-main'), draft = $('catalog-draft')
   let data, task, ticket = 0, generation = 0, drafts = false
+  const note=$('catalog-note'), draftNote=$('catalog-draft-note')
+  const originalNote=note.textContent, originalDraftNote=draftNote.textContent
+  const supportsPack=hw=>hw?.cuda && hw.gpu?.capability>=12 && hw.gpu.capability<13
   const saved = localStorage.getItem('model-source')
   const china = Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Shanghai'
   source.value = ['mirror','huggingface'].includes(saved) ? saved
@@ -31,7 +34,8 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
     drafts = value
     main.setAttribute('aria-pressed',String(!drafts))
     draft.setAttribute('aria-pressed',String(drafts))
-    $('catalog-variants').hidden = $('catalog-note').hidden = $('catalog-cache').hidden = drafts
+    $('catalog-variants').hidden = $('catalog-note').hidden = drafts
+    $('catalog-cache').hidden = drafts || !supportsPack(data?.hw)
     $('catalog-draft-note').hidden = !drafts
     render()
   }
@@ -68,8 +72,19 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
         if (seq === 1) selectKind(Boolean(data.models.find(m=>m.id===task.id)?.draft))
       }
       const {hw} = result
-      $('catalog-cache').hidden = !hw.cuda || drafts
+      const original=hw.cuda && !supportsPack(hw)
+      $('catalog-cache').hidden = !supportsPack(hw) || drafts
+      if (!root.macOS) {
+        note.textContent=tr(originalNote)
+        draftNote.textContent=tr(originalDraftNote)
+      }
+      if(original) {
+        $('catalog-note').textContent=tr('本机使用原始 GGUF，跳过 NVFP4 转换。优先选择 Q4_K_M。')
+        $('catalog-draft-note').textContent=tr('本机直接使用 GGUF 主模型，已跳过草稿头。')
+      }
       if (!hw.cuda && !root.macOS) $('catalog-note').textContent = tr('GGUF 使用 Vulkan 加载，自动检测可用设备。')
+      if (hw.vulkan && !root.macOS && !hw.shared && hw.gpu && hw.gpu.total<7.5*2**30)
+        note.textContent=tr('显存较小，优先选择 4B。Vulkan 可按空闲显存分配模型层。')
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
         root.macOS ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),
@@ -101,24 +116,22 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
   function render() {
     if (!data) return
     source.disabled = folder.disabled = Boolean(task?.active)
-    const fits = m => !m.draft && m.fit==='recommended' && m.enough && m.room && !m.conflict
-    const suggested = data.models.find(m=>!m.packed && fits(m)) || data.models[0]
-    const primary = data.models.find(m=>m.packed && fits(m)) || suggested
+    const primary=data.models.find(m=>m.id===data.suggested)
     const transfer = task?.active && data.models.find(m=>m.id===task.id)
     main.classList.toggle('downloading',Boolean(transfer && !transfer.draft))
     draft.classList.toggle('downloading',Boolean(transfer?.draft))
     rows.replaceChildren()
-    for (const m of [...data.models].sort((a,b)=>Number(b.packed)-Number(a.packed))) {
+    for (const m of [...data.models].sort((a,b)=>Number(b===primary)-Number(a===primary))) {
       if (m.draft !== drafts) continue
       const current = task?.id === m.id && task
-      if (!m.packed && !m.draft && m !== data.models[0] && !m.name.includes('Qwen3.5') && !all.checked && !current && !m.saved) continue
+      if (!m.packed && !m.draft && m !== primary && m !== data.models[0] && !m.name.includes('Qwen3.5') && !all.checked && !current && !m.saved) continue
       const row = el('div','catalog-line catalog-model')
       const body = el('div')
       body.append(el('strong','',m.name+' · '+m.quant),
         el('small','',`${m.packed?'INT8 KV':'GGUF'} · ${size(m.size)} · ${m.count === 1 ? tr('单文件') : m.count + ' ' + tr('分片')} · ${m.packed?'jesdga':'Unsloth'} · Apache-2.0`))
       const reason = m.conflict ? status.conflict : !m.enough ? status.disk :
         !m.room ? '缓存空间可能不足，请先释放磁盘空间。' :
-        m.draft ? '可选草稿模型，仅适配 Qwen4 GGUF，需 CUDA 转换组件。' : fit[m.fit]
+        m.draft && m.fit==='recommended' ? '可选草稿模型，仅适配 Qwen4 GGUF，需 CUDA 转换组件。' : fit[m.fit]
       const ok = m === primary && reason === fit.recommended
       const summary = !ok && reason === fit.recommended ? tr('可用') : tr(reason)
       if (!m.registered) {

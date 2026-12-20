@@ -19,12 +19,13 @@ export function qwen4Args(path, context, gpu) {
   if (!Number.isSafeInteger(context) || context < 2048 || context > packContext)
     throw Error('Invalid Qwen4 context')
   // The path-only preset uses mapped experts and disables adaptive replacement.
-  // Explicit auto sizing keeps the resident tier and its default swap schedule.
+  // Keep elastic residency. Limit the adaptation batch only on the tested
+  // 8 GiB desktop profile, keeping the original reserve and other defaults.
   const reserve=desktopReserve(gpu)
   return ['--serve','--model',path,'--max-context',String(context),'--kv','int8',
     '--prefill','auto','--expert-cache','auto','--stop-eos','--prompt-cache','0',
     '--conversation-cache-mib','0','--suffix-draft','0','--spec','8','--drafter','dflash2',
-    ...(reserve?['--vram-reserve-mib',String(reserve)]:[])]
+    ...(reserve?['--adapt-swaps','64','--vram-reserve-mib',String(reserve)]:[])]
 }
 
 export function requestLine({max, temperature=0, top_p=0.95, top_k=20, seed, ids, prompt}, context) {

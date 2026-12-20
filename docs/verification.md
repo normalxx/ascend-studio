@@ -1,8 +1,20 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.3 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+The first section covers the 0.13.0-fly.4 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
+
+## Windows 0.13.0-fly.4
+
+The tests use local inference, loopback services and disposable workspaces. No inference account or cloud CLI was used. See the [desktop guide](windows-desktop.md) and [CUDA results](qwen4.md#preview-0130-fly4) for the setup.
+
+- **Real application** · Local Qwen4-35B-A3B selected the six Windows Calculator buttons for 27 × 13. The screen reader returned 351. OCR located CE and the bridge invoked the single accessible button under it. The display returned to zero.
+- **Pixels and motion** · An isolated Google Chrome window displayed a local canvas without an accessible START button. OCR located START. A moving dot was identified by color and shape, tracked during guidance and reacquired at execution. Page state confirmed the click. Adding a second target, removing the original or resizing it after planning blocked all three clicks. The old approvals could not be replayed.
+- **Speech** · Windows synthesized “点击红点” into a memory stream. The same offline recognizer used by the helper produced interim text and a final phrase. Qwen4 used that phrase to select the dot. A physical microphone, acoustic echo cancellation, live interruptions and general visual reasoning are outside this result.
+- **Build and UI** · Node 24 passed 16 unit files, 9 integration files, bilingual Electron tests and a clean source run of the Windows workflow commands. A separate installed Electron test verified the two mode switches and window preview. It approved a 38 × 24 plan once, read 912 on a WinForms test window and unloaded the model.
+- **GPU** · An RTX 5060 Ti 8 GB ran both the complete NVFP4 model and two original GGUF shards. Reading CUDA image headers confirmed SM 89 and SM 120 code in both the native CUDA core and the GGML CUDA library. The GGUF test overrides only the device selection input. Physical Ada hardware, Apple hardware and live accounts still need separate validation.
+
+**本轮验证**　Windows 系统计算器实测 27 × 13 显示 351，随后按画面定位 CE 并读回 0。Chrome 在本地画布实测识别、跟踪和点击。语音采用 Windows 本机合成音频送入离线识别器。测试没有接入真实麦克风或云端账号。RTX 40 系使用了路由测试和二进制检查，还没有在该系列真机上测速。
 
 ## Windows 0.13.0-fly.3
 

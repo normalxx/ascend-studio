@@ -51,6 +51,8 @@ import {recordCache} from '../core/cache.mjs'
 import { AscendCore } from '../models/engine.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
+import {matchingGGUF} from '../models/qwen4-device.mjs'
+import {packFamily} from '../models/qwen4-pack.mjs'
 import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
 import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp,runPanelTool } from '../tools/mcp.mjs'
@@ -535,7 +537,7 @@ const titleOverlay = (dark) => ({
 async function draftAvailable() {
   if (!platform.mtpConverter || !existsSync(platform.mtpConverter(runtime))) return false
   const gpu = await platform.cudaMemory()
-  return Boolean(gpu && gpu.capability >= 10 && gpu.capability < 13)
+  return Boolean(gpu && gpu.capability >= 12 && gpu.capability < 13)
 }
 
 function registerDraft(path) {
@@ -907,6 +909,7 @@ const actions = {
           backend: 'auto',
           keepDefault: true,
         })
+        localId=data.selectedModel
       }
     } else if (!connectionFor(provider)) throw Error('连接已移除，请重新选择。')
     // Switching is explicit. Never inherit a previous grant, or silently
@@ -1221,7 +1224,7 @@ const actions = {
     if (!platform.managedInference) throw Error('请通过 API 连接本机模型服务。')
     await draftChange
     if (activeRun || operation || quit) throw new Error('请等当前操作完成。')
-    const model = modelFor(id)
+    let model = modelFor(id)
     if (
       !model ||
       !(backend === 'auto' || platform.backends.includes(backend)) ||
@@ -1229,6 +1232,13 @@ const actions = {
         (!Number.isSafeInteger(context) || context < 2048 || context > 131072))
     ) {
       throw new Error('检查模型、后端或上下文配置。')
+    }
+    if (model.family===packFamily && backend==='auto' && (!model.placement || model.placement==='auto')) {
+      const gpu=await platform.cudaMemory?.()
+      idle()
+      if(quit || modelFor(id)!==model) throw Error('请重新选择模型。')
+      model=matchingGGUF(model,backend,gpu,data.models)
+      id=model.id
     }
     context ??= model.limits?.context ?? null
     let device

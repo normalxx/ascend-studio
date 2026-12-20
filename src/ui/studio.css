@@ -2895,6 +2895,8 @@ html[lang=en] .pair > * { min-width:0 }
 }
 .desktop-panel > div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .desktop-panel > div[hidden] {display:none}
+.desktop-panel label {display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:13px}
+.desktop-panel label input {width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .desktop-panel h2 {margin:0 auto 0 0}
 .desktop-panel select {flex:1;min-width:110px;max-width:100%}
 .desktop-panel button {border-radius:10px;background:var(--lift);padding:7px 11px}

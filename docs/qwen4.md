@@ -31,6 +31,25 @@ hf-mirror.com。下载源可能跳转到共享 CDN（含 `cas-bridge.xethub.hf.c
 请先确认模型许可。下载中断后，选择相同目录
 继续。已有完整文件会重新校验，冲突时请更换目录。从列表移出模型会保留磁盘上的文件。
 
+## CUDA selection in Auto / 自动选择 CUDA 路径
+
+On Windows, Studio checks the compute capability reported by the driver. The bundled CUDA GGUF host contains SM 8.9 and SM 12.0 kernels. GeForce RTX 40 (Ada, 8.9) reads the original Qwen4-35B-A3B GGUF shards with the native Strata-derived engine. It skips NVFP4 conversion, the expert cache and the converted MTP head. Keep both shards in one folder. You only need to import one. On GeForce RTX 50 (Blackwell, 12.0), the complete NVFP4 pack supports DFlash2. This is distinct from loading a GGUF with an optional MTP head.
+
+| Desktop GPU | VRAM | CUDA path for Qwen4-35B | Residency policy |
+| --- | --- | --- | --- |
+| [RTX 4060 family](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) | 8 GB, also 16 GB on Ti | Ada · original GGUF | Native allocation, no NVFP4 or converted MTP |
+| [RTX 5060 family](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/) | 8 GB, also 16 GB on Ti | Blackwell · NVFP4 pack or GGUF | Automatic sizing. The desktop adjustment below applies only to eligible 8 GB devices |
+
+The 16 GB configurations have selection tests only. More VRAM can hold more experts, but does not add hardware FP4 instructions. Studio checks total memory separately from currently free memory.
+
+4060 Ti 与 5060 Ti 都有 8 GB 和 16 GB 两种规格。显存影响专家驻留空间，架构决定能否走硬件 FP4。16 GB 卡使用引擎自动预算，即使只剩 7 GB 空闲，也不会套用 8 GB 卡参数。16 GB 两种配置均只做了选路回归，未在实卡上测速。
+
+If Auto encounters a complete pack on an incompatible device, it can switch to a single registered compatible GGUF. With no match or more than one match, choose a main GGUF explicitly. The pack cannot be converted back to GGUF. Other known unsupported CUDA architectures use an available Vulkan backend in Auto. If device capability is unknown, Studio can try the GGUF route without FP4. Selecting CUDA explicitly never silently changes an NVFP4 pack into a different model.
+
+Windows 版根据驱动返回的计算能力选择后端。RTX 40 系为 Ada，建议下载两片 UD-Q4_K_M，放在同一目录，导入其中一片即可。原生引擎直接读取 GGUF，不转 NVFP4，不使用转换后的专家缓存或 MTP。RTX 50 系可以另外下载完整的 NVFP4 模型使用 DFlash2。
+
+自动模式下，若当前显卡不能运行完整包，且只登记了一个匹配的主模型，Studio 会切换到该 GGUF。没有匹配项或存在多个候选时，请手动选定。只有完整包无法还原出 GGUF。已识别的其他不兼容 CUDA 架构可在自动模式下尝试 Vulkan。
+
 ## DFlash2 on CUDA / CUDA 高速模式
 
 Choose **NVFP4 · DFlash2** in Models & API, then start the model with Auto or CUDA.
@@ -163,6 +182,35 @@ external folder of six matching output token arrays in JSON format
 `npm run test:dflash2`。测试按固定顺序核对六组原始输入并记录输出哈希、
 草稿接受数、初始驻留槽数与推理计时。可指定原始输出目录逐个核对生成的词元。
 预填充统计输入速度，生成题统计解码速度，均不计模型启动和界面耗时。
+
+### Preview 0.13.0-fly.4
+
+Qwen4-35B-A3B, complete NVFP4 model, Windows x64, RTX 5060 Ti 8 GB, 32 GB RAM. All four trials used a 66,661-token context, INT8 KV, DFlash2 window 8, automatic prefill and expert sizing. Both caches were disabled. The six input hashes were checked. The 200 ordered JSON records and all 7,230 output token IDs matched the reference. Conversation and prose used the same seed 121, temperature 0.6, top-p 0.95 and top-k 20. Their output lengths and token sequences can vary.
+
+- A used the previous preview's desktop policy, reserving 256 MiB with 1,717 expert slots.
+- B reduced the reserve to 192 MiB. C combined that change with a 64-expert adaptive replacement budget. D restored the 256 MiB reserve while keeping the budget at 64. B, C and D each selected 1,723 slots.
+- D ships only for the eligible 8 GiB desktop profile in [the launcher](../src/models/qwen4-worker.mjs). It retained the larger memory margin and improved the fixed JSON run. Conversation, Chinese and 64K prefill were slower than A. This is a single sample per setting, with other desktop allocations present.
+
+Rates in tokens/s measure engine prefill for 16K and 64K and decode for the other cases. They exclude load time, speech, approvals and interaction. Historical values are from a separate reference session.
+
+| Task | Input | Output A/B/C/D | A | B | C | D (release) | Historical | D vs A | D vs historical |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Conversation | 38 | 1082/832/1005/1005 | 94.01 | 92.18 | 93.11 | 93.21 | 110.54 | -0.8% | -15.7% |
+| 16K prefill | 16676 | 32/32/32/32 | 7323.35 | 7764.22 | 7535.81 | 7660.79 | 7760.97 | +4.6% | -1.3% |
+| 64K prefill | 66617 | 1/1/1/1 | 8351.45 | 8304.70 | 8284.77 | 8263.60 | 8746.75 | -1.1% | -5.5% |
+| Ordered JSON | 98 | 7230/7230/7230/7230 | 220.91 | 224.55 | 228.98 | 229.01 | 254.56 | +3.7% | -10.0% |
+| English prose | 19 | 931/863/1028/1028 | 99.77 | 98.71 | 104.56 | 104.52 | 107.19 | +4.8% | -2.5% |
+| Chinese | 47 | 574/487/684/684 | 77.13 | 77.00 | 75.46 | 75.19 | 82.55 | -2.5% | -8.9% |
+
+同一台机器、同一组原题分别测试四种配置。发布版 D 保留 256 MiB 显存预留，设定每轮最多换入 64 个专家，仅用于符合条件的 8 GiB 桌面卡。结构化结果完整一致，本次速度提高 3.7%。长上下文预填和生成分别计时。中文、对话和 64K 预填低于 A，全部六项仍低于历史对照。每种设置各跑一次，不代表常态性能。
+
+**Direct GGUF test.** The release CUDA libraries ran the two original UD-Q4_K_M shards on a 5060 Ti. A test override presented capability 8.9 to the Studio selector only. The native server read the actual device. With an 8,192-token context, a B-tree question used 44 prompt and 147 output tokens at 33.79 decode tokens/s. No converted cache or draft was used. The workload differs from the NVFP4 comparison. This is not an Ada measurement. Run `node tests/hardware/direct-gguf.mjs` with `ASCEND_TEST_QWEN4` pointing at either main shard and `ASCEND_RUNTIME_ROOT` pointing at the runtime.
+
+**Memory budgets.** Device selection tests cover 4, 6, 8, 10, 12, 16, 24 and 32 GiB, including partial offload, an exhausted device and disagreement between CUDA and Vulkan adapters. With 32 GiB RAM, enough disk and one GiB of VRAM in use, the 4 and 6 GiB fixtures prefer Qwen3.5-4B. On 8 GiB and up, the tested Ada fixtures prefer Qwen4 UD-Q4_K_M and the Blackwell fixtures prefer the complete pack. Availability, installed backends, disk and host RAM affect the recommendation. Automatic selection never adds up the capacities of different cards.
+
+The catalog uses the Vulkan planner's 8K estimate for dense GGUFs. The actual loader checks free space and context again. Run `node tests/hardware/graph-budget.mjs <4B-Q4-GGUF>` with a Vulkan runtime. On one physical 5060 Ti, lowering the reported free budget from 7,123 to 3,072 MiB changed real GPU placement from 33 to 28 layers at 8K. Both runs answered 31 + 48 correctly. Only the input to the planner was capped. The test does not constrain the driver or certify a physical 4 GB card.
+
+**不同显存的适配**　架构决定推理路径，空闲显存与上下文影响实际分配。原生 CUDA 保留自动专家预算。小显存机器可优先选择 4B，Vulkan 按可用空间分配模型层。本轮在同一块 8 GB 卡上改变规划器预算，实际加载了 28 层和 33 层。双分片 Qwen4 GGUF 直读也在这台机器验证，不能用该速度预测 4060 Ti。
 
 ### Preview 0.13.0-fly.3
 

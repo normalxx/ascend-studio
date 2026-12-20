@@ -78,3 +78,41 @@ try {
   assert.deepEqual(seen,['read','listen','read','silence'])
 } finally { dictation.close() }
 console.log('PASS offline dictation fixture, coalesced observation, plan expiry and no implicit click')
+
+const pixels=[{...nodes[0],name:'red dot',kind:'Dot'}]
+const observations=[], feedback=[]
+let replies=[['click','red dot'],['click','red dot']]
+const visualSession=new DesktopSession({
+  async call(op,fields) {
+    observations.push(op)
+    if(op==='read')return nodes
+    if(op==='pixels')return pixels
+    if(op==='point'||op==='follow'){
+      assert.equal(fields.key,'a')
+      assert.equal(fields.name,'red dot')
+      return {frames:5,dx:90,dy:6}
+    }
+    return true
+  },close(){}
+},e=>feedback.push(e),async(m,t,n,s,v)=>{
+  assert(v)
+  assert.deepEqual(n,pixels)
+  return parseActions(JSON.stringify(replies),n,true)
+})
+const v=(op,fields={},access='default')=>visualSession.handle({op,...fields},active,access)
+await v('select',{window:'f'.repeat(32)})
+await assert.rejects(v('plan',{vision:true}),/BAD_PLAN/)
+assert(!observations.includes('point'))
+replies.pop()
+const step=await v('plan',{vision:true})
+await v('guide',step,'read')
+assert.equal(feedback[0].tracking.frames,5)
+await assert.rejects(v('execute',step,'read'),/READ_ONLY/)
+const again=await v('plan',{vision:true})
+await v('execute',{...again,actions:[],x:0,y:0},'ask')
+await assert.rejects(v('execute',again),/EXPIRED/)
+assert.equal(observations.filter(x=>x==='point').length,1)
+await assert.rejects(v('say',{task:'user text'}),/UNSUPPORTED/)
+await v('say',{task:'done'})
+visualSession.close()
+console.log('PASS vision single target, guide, trusted coordinates, restricted speech and one-use execution')

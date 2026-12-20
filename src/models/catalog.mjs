@@ -1,6 +1,7 @@
 import { freemem, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, stat, statfs } from 'node:fs/promises'
+import {graphRoom} from '../platform/graph.mjs'
 import { platform } from '../platform/index.mjs'
 import { inventory } from './download.mjs'
 
@@ -83,6 +84,8 @@ export function resolveDownload(id, source) {
 // Conservative guidance for GGUF at 8K and NVFP4 at its reference context. Static capacity is not a
 // promise of speed, so report current pressure and unknown adapters separately.
 export function suitability(model, hw) {
+  if (model.draft && Number.isFinite(hw.gpu?.capability) &&
+      (hw.gpu.capability<12 || hw.gpu.capability>=13)) return 'device'
   if (model.packed) {
     if (!hw.packed) return 'missingPack'
     if (!Number.isFinite(hw.gpu?.capability)) return 'unknown'
@@ -96,10 +99,28 @@ export function suitability(model, hw) {
     return hw.available >= bytes ? 'recommended' : 'busy'
   }
   if (hw.ram < model.ram * GiB) return 'memory'
-  if (!hw.gpu) return 'unknown'
+  if (!hw.gpu || !Number.isFinite(hw.gpu.total) || !Number.isFinite(hw.gpu.free) ||
+      hw.gpu.total<=0 || hw.gpu.free<0 || hw.gpu.free>hw.gpu.total) return 'unknown'
+  if (model.graph && hw.vulkan && hw.graphGpu && !hw.graphGpu.integrated) {
+    const weights=model.parts.reduce((n,p)=>n+p.size,0)
+    const {free,total}=hw.graphGpu
+    if (!Number.isFinite(free) || !Number.isFinite(total) || total<=0 || free<0 || free>total) return 'unknown'
+    const room=graphRoom(free,8192)
+    if (total<3.5*GiB) return 'memory'
+    if (hw.available < model.ram*.60*GiB || room<GiB) return 'busy'
+    return room>=weights?'recommended':'partial'
+  }
   if (hw.gpu.total < model.vram * GiB) return 'memory'
   if (hw.available < model.ram * .60 * GiB || hw.gpu.free < Math.min(6,model.vram) * GiB) return 'busy'
   return 'recommended'
+}
+
+// Prefer models that fit now. A partial GPU offload is a fallback only.
+export function suggestedModel(rows) {
+  const good=rows.filter(m=>!m.draft && m.enough && m.room && !m.conflict)
+  const fits=good.filter(m=>m.fit==='recommended')
+  return fits.find(m=>m.packed) ?? fits[0] ??
+    good.filter(m=>m.fit==='partial').sort((a,b)=>a.size-b.size)[0]
 }
 
 export async function describeCatalog(directory, devices, cacheRoot = directory, packed = false) {
@@ -117,12 +138,12 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
     const {id, name, quant, parts} = model
     const status = await inventory(join(directory,id), parts)
     // Cache estimates include room to convert the draft before publication.
-    const extra = model.packed || model.graph || !hw.cuda ? 0 : model.draft ? 2 : 17
+    const extra = model.packed || model.graph || !hw.cuda || !(cudaGpu?.capability>=12 && cudaGpu.capability<13) ? 0 : model.draft ? 2 : 17
     const shared = target.dev === root.dev
     const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
     return {id, name, quant, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
-      fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, hw),
+      fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
       ...status, enough: status.required <= hw.disk}
   }))
-  return {hw, models}
+  return {hw, models, suggested:suggestedModel(models)?.id}
 }

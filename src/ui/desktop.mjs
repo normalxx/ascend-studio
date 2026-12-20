@@ -31,7 +31,7 @@ export function desktopPanel(root,current,english) {
     dialog.setAttribute('aria-labelledby',title.id)
     const stop=button(header,t('停止并关闭','Stop & close'))
     stop.onclick=()=>dialog.close()
-    make('p',t('仅限所选窗口。控件名称交给本机模型，预览和听写留在本机。请避开敏感窗口。','Only this window. Control labels go to the local model. Preview and dictation stay on this PC. Avoid sensitive windows.'))
+    make('p',t('仅限所选窗口。控件或图像文字交给本机模型，预览和听写留在本机。请避开敏感窗口。','Only this window. Control labels or detected text go to the local model. Preview and dictation stay on this PC. Avoid sensitive windows.'))
     const picker=make('div')
     const select=make('select','',picker)
     select.setAttribute('aria-label',t('选择窗口','Choose window'))
@@ -54,29 +54,63 @@ export function desktopPanel(root,current,english) {
     task.setAttribute('aria-label',task.placeholder)
     task.oninput=()=>{invalidate();refresh()}
     const tools=make('div')
+    const option=(zh,en)=>{
+      const label=make('label','',tools)
+      const input=make('input','',label)
+      input.type='checkbox'
+      label.append(t(zh,en))
+      input.onchange=()=>{invalidate();refresh()}
+      return input
+    }
+    const visual=option('看图定位','Use pixels')
+    const voice=option('语音对话','Voice turns')
+    const language=english?'en-US':'zh-CN'
+    let finishTimer, turn=0, previousText='', firstPhrase=false
+    const say=task=>voice.checked && send('say',{language,task}).catch(()=>{})
+    async function stopListening(){
+      clearTimeout(finishTimer)
+      ++turn
+      listening=false
+      await send('silence')
+    }
     const mic=button(tools,'',async()=>{
       invalidate()
-      if (listening) await send('silence')
-      else await send('listen',{language:english?'en-US':'zh-CN'})
-      listening=!listening
+      if (listening) await stopListening()
+      else {
+        await send('listen',{language})
+        previousText=task.value
+        firstPhrase=voice.checked
+        ++turn
+        listening=true
+      }
       status.textContent=listening?t('听写中…','Listening…'):''
     })
-    const plan=button(tools,t('本机规划','Plan locally'),async()=>{
+    const plan=button(tools,t('本机规划','Plan locally'),planNow)
+    async function planNow(){
       invalidate()
       status.textContent=t('正在识别控件并规划…','Planning with local controls…')
-      const res=await send('plan',{task:task.value})
+      const res=await send('plan',{task:task.value,vision:visual.checked})
       ticket=res.ticket
       for (const a of res.actions) {
         const op={set:t('替换','Replace'),toggle:t('切换','Toggle'),click:t('点击','Click')}[a.op]
         const change=a.op==='set'?' '+JSON.stringify(a.before)+' → '+JSON.stringify(a.value):''
-        make('li',op+' · '+(a.name||a.kind)+' (#'+a.index+')'+change,steps)
+        make('li',(visual.checked?t('图像 · ','Pixels · '):'')+op+' · '+(a.name||a.kind)+' (#'+a.index+')'+change,steps)
       }
       status.textContent=(res.planMs/1000).toFixed(2)+' s · '+(readOnly?t('当前权限仅允许指引。','Your permission allows guidance only.'):
         session.access==='ask'&&steps.children.length>1?t('逐次审批模式请每次规划一个动作。','Ask mode requires one action per plan.'):
         t('请核对每一步。60 秒内有效，执行时按 Ctrl + Alt + Esc 停止。','Check each step. Valid for 60 seconds. Stop with Ctrl + Alt + Esc.'))
-    })
+      if (voice.checked) await say('planned')
+    }
     const status=make('p')
     status.setAttribute('role','status')
+    const tip=make('p')
+    function hint() {
+      tip.textContent=[
+        visual.checked?t('仅读取所选窗口图像中的文字或红、绿、蓝色圆点。一次一个目标，建议先标注。','Detect screen text or a red, green or blue dot. Guide one target before clicking.'):'',
+        voice.checked?t('点击听写开始新一轮。停顿后自动规划并语音提示，执行仍须点击确认。','Start a new voice turn with Dictate. A pause starts planning and spoken feedback. You must approve actions.'):''
+      ].join(' ').trim()
+      tip.hidden=!tip.textContent
+    }
     const steps=make('ol')
     const footer=make('div')
     const readOnly=session.access==='read'||session.offline
@@ -90,14 +124,20 @@ export function desktopPanel(root,current,english) {
       const request=send(op,{ticket})
       if (op==='execute') ticket=null
       const result=await request
-      if (op==='execute') image.hidden=true
+      if (op==='execute') {
+        image.hidden=true
+        if (voice.checked) await say('done')
+      }
       status.textContent=(op==='execute'?t('已发送动作，请核对窗口结果。','Actions sent. Check the window.'):t('仅标注，未执行。','Guidance only.'))+' '+result.fields.join(' · ')
     }
     function refresh(){
+      hint()
+      visual.disabled=voice.disabled=busy||listening
       select.disabled=connect.disabled=selected||busy||!select.value
-      preview.disabled=mic.disabled=busy||!selected
+      mic.disabled=busy||!selected
+      preview.disabled=mic.disabled||listening
       mic.textContent=listening?t('结束听写','Stop dictation'):t('本机听写','Dictate')
-      task.disabled=busy||!selected
+      task.disabled=busy||!selected||listening
       plan.disabled=busy||listening||!selected||!task.value.trim()
       guide.disabled=busy||!ticket
       execute.disabled=guide.disabled||readOnly||session.access==='ask'&&steps.children.length>1
@@ -112,27 +152,48 @@ export function desktopPanel(root,current,english) {
         const msg=String(e.message)
         status.textContent=/LOCAL_ONLY/.test(msg)?t('请先在模型空间加载本地模型。','Load a local model first.'):
           /NO_MIC|NO_LANGUAGE/.test(msg)?t('请检查 Windows 离线语音包和麦克风，或直接输入。','Check your offline speech pack and microphone or type instead.'):
+          /NO_TARGET|TARGET_LOST|TARGET_CHANGED/.test(msg)?t('目标缺失、重复或变化，请重新规划。','Target missing, ambiguous or changed. Plan again.'):
           /BAD_PLAN|LOCAL_FAILED/.test(msg)?t('未得到完整方案，请简化指令。','No valid plan. Try a simpler request.'):
           /UNAVAILABLE/.test(msg)?t('桌面组件不可用，请检查安装或重新连接。','Desktop helper unavailable. Check installation or reconnect.'):
           t('已停止，请检查窗口并重新连接。已完成 ','Stopped. Inspect the window and reconnect. Completed ')+done
+        if (voice.checked && !listening) await say('error')
         ticket=null
       } finally { busy=false; refresh() }
     }
     const off=root.onEvent(event=>{
       if (event.type!=='desktop') return
       if (event.eventName==='stop') dialog.close()
-      if (event.eventName==='partial') status.textContent=event.text
-      if (event.eventName==='phrase') {
-        task.value=(task.value+' '+event.text).trim().slice(0,600)
+      if (listening && event.eventName==='partial') {
+        clearTimeout(finishTimer)
+        status.textContent=event.text
+      }
+      if (listening && event.eventName==='voiceEnd' && !busy) run(stopListening)
+      if (listening && event.eventName==='phrase') {
+        clearTimeout(finishTimer)
+        if (/^(?:停止|取消|stop|cancel)[。.!！]?$/i.test(event.text.trim())) {
+          run(async()=>{await stopListening();task.value=previousText;invalidate();status.textContent=t('已停止','Stopped')})
+          return
+        }
+        task.value=((firstPhrase?'':task.value)+' '+event.text).trim().slice(0,600)
+        firstPhrase=false
         status.textContent=t('听写中…','Listening…')
+        const token=turn
+        if (voice.checked) finishTimer=setTimeout(()=>{
+          if (token!==turn || !listening || !dialog.open || !task.value.trim()) return
+          run(async()=>{await stopListening();if(dialog.open)await planNow()})
+        },900)
       }
       if (event.eventName==='step') {
         done=event.count
         const row=steps.children[done-1]
-        if (row) row.className='done'
+        if (row) {
+          row.className='done'
+          if(event.tracking) row.title=event.tracking.frames+t(' 帧',' frames')
+        }
       }
     })
     dialog.onclose=()=>{
+      clearTimeout(finishTimer)
       off()
       send('close').catch(()=>{})
       image.removeAttribute('src')

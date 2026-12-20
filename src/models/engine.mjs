@@ -4,6 +4,7 @@ import { mkdir, realpath } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { loopbackPort, ownedProcess } from '../core/process.mjs'
 import { prepareMtp } from './mtp.mjs'
+import {qwen4Device} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
 import {GraphWorker} from './graph-worker.mjs'
 import {graphPath} from '../platform/graph.mjs'
@@ -46,6 +47,10 @@ export class AscendCore {
     return { cwd: dirname(file), env }
   }
 
+  async cudaInfo() {
+    return platform.cudaMemory?.()
+  }
+
   async devices() {
     return platform.devices(this.runtime)
   }
@@ -86,7 +91,15 @@ export class AscendCore {
       if (!platform.qwen4Host || !['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
       return this.startPacked(profile,context)
     }
+    const qwen=profile.family==='qwen4'
+    const mode=qwen && platform.windowsIntegrations ? qwen4Device(await this.cudaInfo()):null
+    // Ada runs the original routed quantization. An NVFP4 draft is not portable.
+    if (qwen && mode && mode!=='nvfp4') {
+      model={...model,mtp:undefined,directGGUF:true}
+      if (selected==='cuda' && mode==='portable') throw Error('请使用自动或 Vulkan 加载 GGUF。')
+    }
     const candidates = (await this.devices()).filter(d =>
+      !(d.backend==='cuda' && mode==='portable') &&
       d.names.length && (!model.mtp || d.backend === 'cuda') &&
       (selected === 'auto' || d.backend === selected))
     if (!candidates.length)
@@ -144,9 +157,9 @@ export class AscendCore {
     const epoch = this.generation
     const host = platform.qwen4Host(this.runtime)
     if (!existsSync(host)) throw Error('未安装 Qwen4 DFlash2 运行时。')
-    const gpu = await platform.cudaMemory()
-    if (gpu && (gpu.capability < 12 || gpu.capability >= 13))
-      throw Error('此版本需要支持的 Blackwell 显卡。')
+    const gpu = await this.cudaInfo()
+    if (qwen4Device(gpu)!=='nvfp4')
+      throw Error('此设备请在模型空间下载或选择一个 Qwen4-35B GGUF 主模型。')
     const logDir = join(this.state,'logs')
     await mkdir(logDir,{recursive:true})
     const logFile = join(logDir,'qwen4-'+Date.now()+'.log')
@@ -252,8 +265,13 @@ export class AscendCore {
       // The native writer keys the cache by the full shard set and expert layout.
       // Keep it separate from legacy caches and from conversation KV data.
       // In draft mode the native automatic policy skips main-weight conversion.
-      if (draft) options.env.ASCEND_ROUTE04_LOAD_NVFP4 = '1'
-      options.env.ASCEND_QWEN4_NVFP4_CACHE_DIR = join(this.state, 'cache', 'qwen4-nvfp4')
+      if (model.directGGUF) {
+        options.env.ASCEND_ROUTE04_LOAD_NVFP4='0'
+        delete options.env.ASCEND_QWEN4_NVFP4_CACHE_DIR
+      } else {
+        if (draft) options.env.ASCEND_ROUTE04_LOAD_NVFP4 = '1'
+        options.env.ASCEND_QWEN4_NVFP4_CACHE_DIR = join(this.state, 'cache', 'qwen4-nvfp4')
+      }
     }
     const finishLogs=platform.trackNativeLogs?.(host,logDir)
     let job
@@ -314,6 +332,7 @@ export class AscendCore {
             profile,
             executionPath: properties.execution_path ?? 'native',
             route: properties.expert_route,
+            directGGUF: !!model.directGGUF && backend==='cuda',
             mtp: Boolean(properties.mtp?.enabled),
             kvCapability: properties.capabilities?.kv_store === true,
           }

@@ -29,14 +29,21 @@ export async function probeGraph(runtime, backend) {
   }
 }
 
+// The catalog uses the same estimate at 8K as the loader at the actual
+// context length. Keep scratch space separate from model weights.
+export function graphRoom(free,context) {
+  if (!Number.isFinite(free) || free<=0 || !Number.isSafeInteger(context) || context<1) return 0
+  return Math.max(0,free-Math.max(0.75*2**30,free*0.14,context*96*1024))
+}
+
 // Only plan GPU layers for the generic graph path. Expert streaming and CUDA
 // have their own planners. A partial placement still requires a real GPU.
 export function planLayers(profile, adapter, context, backend) {
   if (!adapter?.name) throw Error('No GPU available')
+  if (adapter.free===0 && adapter.total>0 && backend==='vulkan' && !adapter.integrated)
+    throw Error('显存不足，无法将模型层放入 GPU。')
   if (!adapter.free || !profile.size) return -1
-  const GiB = 2**30
-  const reserve = Math.max(0.75*GiB, adapter.free*0.14, context*96*1024)
-  const room = Math.max(0, adapter.free-reserve)
+  const room = graphRoom(adapter.free,context)
   if (room >= profile.size) return -1
   if (backend === 'metal' || adapter.integrated) {
     // Shared memory cannot be counted a second time as a separate CPU pool.

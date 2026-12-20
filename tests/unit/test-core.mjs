@@ -47,6 +47,7 @@ try {
   await writeFile(converter,'fixture')
   const lifecycle = new AscendCore(dir,dir,()=>{})
   lifecycle.resolveCoreHost = backend => windows.serverPath(dir,backend)
+  lifecycle.cudaInfo = async()=>({capability:12})
   lifecycle.devices = async()=>[{backend:'cuda',names:['fixture']}]
   const ready = Promise.withResolvers()
   let child, runs = 0, mode = 'slow'

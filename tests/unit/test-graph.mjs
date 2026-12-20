@@ -22,6 +22,10 @@ assert.ok(count>0 && count<32)
 assert.throws(()=>planLayers({size:80*GiB,blocks:80},mac,4096,'metal'))
 assert.throws(()=>planLayers({size:10*GiB},gpu,4096,'vulkan'))
 assert.throws(()=>planLayers({size:1},null,4096,'vulkan'))
+assert.throws(()=>planLayers({size:4*GiB,blocks:32},{...gpu,free:0},8192,'vulkan'),/显存/)
+const partial=planLayers({size:2740937888,blocks:32},{...gpu,total:4*GiB,free:3*GiB},8192,'vulkan')
+assert.ok(partial>0 && partial<32)
+assert.equal(planLayers({size:2740937888,blocks:32},{...gpu,total:6*GiB,free:5*GiB},8192,'vulkan'),-1)
 const info = {type:'ready',backend:'metal',protocol:1,device:mac,context:4096,
   offloaded:33,architecture:'qwen35',prefix:true}
 const accept = obj=>validateGraph({...info,...obj},'metal',mac,4096)
