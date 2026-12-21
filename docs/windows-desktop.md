@@ -1,5 +1,25 @@
 # Windows desktop assistant
 
+## Global voice on Windows
+
+Load a local model, keep Studio running and press **Ctrl + Alt + Space** in your current app. The microphone starts for this session. There is no dictation window. Studio shows a waveform icon in the Windows notification area. Click it to mute or resume. Right-click for controls. You can also click **Voice** at the top of Studio. To release a conflicting shortcut, open **Desktop** in a chat and clear the global shortcut checkbox.
+
+Describe the whole task. For example, ask to multiply two numbers in Calculator and put the result into a blank Notepad document. The local model routes the request across apps. The planner receives app identifiers without window titles, then the available control labels for the relevant step. Explicitly requested field values can be passed into the next step. The assistant can open Calculator, Notepad, Paint and File Explorer. Other apps must already have visible, supported Windows controls or a clear visual target. Multiple matching windows can require a choice. Open a blank Notepad document first if your current document contains text.
+
+An action card appears near the top of the screen for each proposed step. Verify the app, target and values before approval. Guide highlights a target without pressing it. Speech can replace a proposal but cannot approve one. Switching context or changing controls can invalidate a proposal. After execution check the actual app. A click receipt does not establish that a change was saved. No arbitrary shell commands, unrestricted desktop input, background file saving or access to protected desktops are provided.
+
+Press the shortcut again, say “stop”, or use **Ctrl + Alt + Esc** to stop. Closing an approval card ends the session. The microphone is also released on session lock, sleep, Studio exit or after two idle minutes. A compatible Windows offline speech pack is required for the Studio interface language.
+
+### Windows 全局语音
+
+先在 Studio 加载本地模型，保留程序运行。在其他应用按 **Ctrl + Alt + 空格**，直接说任务。听取语音时不弹听写窗口。点击系统托盘中的波形图标可以静音和恢复，右键可停止。Studio 顶栏的「语音助手」也能启动。对话栏「桌面」里可关闭全局快捷键。
+
+例如“用计算器算出 38 乘 24，把结果写进空白记事本”。可以按需启动计算器、记事本、画图和文件资源管理器。其他程序需要先打开，窗口保持可见。控件要能被 Windows 识别，或能从画面定位。记事本有内容时请先新建空白文档。助手不能保证所有第三方软件都可操作。
+
+每一步的目标和动作都需要核对。可以口头改正待确认计划，不能用语音替代批准。说“停止”、再按一次快捷键或按 **Ctrl + Alt + Esc** 均可停止。两分钟没有新指令或操作会关闭会话。
+
+## Single-window mode
+
 Choose **Desktop** in a chat and connect one visible test window. Load a model in Studio for local planning. An API connection and a signed-in agent CLI cannot act as the desktop planner. Ask for a result such as “Calculate 27 times 13”. Read the proposed steps and use **Guide only** before **Approve & run**. **Ctrl + Alt + Esc** or closing the panel cancels pending steps. Delivered actions cannot be rolled back.
 
 ## Three ways to give instructions

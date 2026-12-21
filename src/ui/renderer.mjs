@@ -1729,8 +1729,19 @@ function go(next) {
 }
 
 const current = () => state?.sessions.find((s) => s.id === selected)
+let voiceSession
 function render() {
   const now = current()
+  if (!root.macOS && voiceSession!== (now?.id||null)) {
+    voiceSession=now?.id||null
+    const voice=$('voice-open')
+    voice.hidden=false
+    voice.querySelector('span').textContent=english?'Voice':'语音助手'
+    voice.onclick=()=>invoke('openVoice')
+    root.invoke('voiceContext',{id:voiceSession,english}).then(({registered:on})=>{
+      voice.title=on?'Ctrl + Alt + Space':(english?'Manage voice shortcut':'设置全局语音快捷键')
+    })
+  }
   const pill = $('engine-pill')
   const chat = view === 'workspace' && now
   const target = state.preferred
@@ -3047,6 +3058,12 @@ const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,colore
 setupCatalog({$, root, el, button, toast, invoke})
 const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
+  if(event.type==='voice:state'){
+    $('voice-open').classList.toggle('armed',!!event.live)
+    $('voice-open').querySelector('span').textContent=event.live?(english?'Stop voice':'停止语音'):(english?'Voice':'语音助手')
+    return
+  }
+  if (event.type==='voice:models') return go('models')
   if (event.type === 'studio:state') {
     state = event.data
     render()

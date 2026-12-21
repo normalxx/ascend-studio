@@ -6,7 +6,9 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.13.0-fly.6 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.13.0-fly.7 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.7/Ascend-Studio-0.13.0-fly.7-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.7/Ascend-Studio-0.13.0-fly.7-Setup-x64.exe.sha256)
+
+**全局语音助手** · 加载本地模型后，在其他程序按 **Ctrl + Alt + 空格**，直接说出跨应用任务。听取指令时不弹听写窗口，可在系统托盘静音。查看操作卡片后确认执行，再按一次快捷键即可停止。[使用说明与支持范围](docs/windows-desktop.md)
 
 在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。**看图定位** 可在本机识别文字、彩色圆点和常见物体。请先标注核对，再确认点击。**语音对话** 支持连续下达指令和说“停止”，语音不能代替审批。
 

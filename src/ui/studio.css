@@ -2922,3 +2922,13 @@ html[lang=en] .pair > * { min-width:0 }
 .desktop-panel li {padding:3px 0;white-space:pre-wrap;unicode-bidi:isolate}
 .desktop-panel li.done {color:var(--accent)}
 .desktop-panel li.done::after {content:' ✓'}
+
+.voice-open:not([hidden]) {
+  display:inline-flex;align-items:center;gap:5px;flex-shrink:0;
+  -webkit-app-region:no-drag;color:var(--accent);
+  border-radius:12px;padding:6px 10px;font-size:13px
+}
+.voice-open:hover {background:var(--lift)}
+
+.voice-open.armed {color:#dc425e}
+.desktop-panel > label {margin-block:10px}
