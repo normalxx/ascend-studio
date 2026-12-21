@@ -110,6 +110,10 @@ try {
   verifyCore({...props,execution_path:'ascend-ggml',expert_route:'03'},'vulkan','qwen4')
   const core = new AscendCore(dir,dir,()=>{})
   core.devices = async () => ['cuda','vulkan'].map(backend=>({backend,names:['device']}))
+  // Mock the driver's live counters as well as device enumeration. The
+  // host may be running a real CUDA workload during this fallback test.
+  const cudaInfo=free=>async()=>({capability:12,total:8*2**30,free})
+  core.cudaInfo=cudaInfo(7*2**30)
   const attempts = []
   core.startCoreBackend = async (backend,model) => {
     attempts.push([backend,model.label])
@@ -121,6 +125,13 @@ try {
   assert.deepEqual(attempts.splice(0),[['cuda','ok'],['vulkan','ok']])
   await assert.rejects(core.switchModel({...prior,label:'bad'},'cuda',4096,prior), /已恢复/)
   assert.deepEqual(attempts.splice(0),[['cuda','bad'],['vulkan','ok']])
+  if(process.platform==='win32'){
+    core.cudaInfo=cudaInfo(512*2**20)
+    await assert.rejects(core.start(prior,'cuda',4096),/显存不足/)
+    assert.deepEqual(attempts,[])
+    await core.start(prior)
+    assert.deepEqual(attempts.splice(0),[['vulkan','ok']])
+  }
   await writeFile(part(2),'invalid')
   await assert.rejects(core.switchModel(prior,'auto',4096,prior), /GGUF/)
   assert.deepEqual(attempts,[])
