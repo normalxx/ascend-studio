@@ -2,13 +2,15 @@
 
 [简体中文](README.zh-CN.md) · [Discussions](https://github.com/normalxx/ascend-studio/discussions) · [Contribute](CONTRIBUTING.md)
 
-Ascend Studio is a desktop coding agent. Pick a folder, describe a change and review the result in one conversation. You can use an API on your own computer, connect a hosted model, or ask an installed CLI for a text response.
+Ascend Studio is a desktop coding agent. Pick a folder, describe a change and review the result in one conversation. Run GGUF files locally, connect a model API or use an installed CLI for a text task.
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.12.0-fly.2 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.6 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
 
-This build keeps Markdown examples as text, checks file line ranges before tool execution and distinguishes weather lookups from translation requests.
+In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** tracks text, colored dots and common objects locally. Check the highlight before approving a click. **Live voice** keeps listening across requests until you stop it. Speech cannot approve actions.
+
+The Windows installer includes direct GGUF and, on compatible hardware, NVFP4 with DFlash2. Studio sizes the context using free VRAM at load time. The Qwen4 pack shares GPU memory between INT8 KV and cached experts as the workload changes. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
 
 Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
 for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2
@@ -23,7 +25,7 @@ Check the download against the published SHA-256 before running it.
 Use Node.js 24 with npm and Python 3.12. Windows x64 uses `python` and Microsoft Edge. Apple Silicon Macs use native arm64 Node.js, `python3.12` and Google Chrome. Run these commands in a writable folder.
 
 ```powershell
-git clone --branch fly https://github.com/normalxx/ascend-studio.git
+git clone https://github.com/normalxx/ascend-studio.git
 cd ascend-studio
 npm ci --ignore-scripts
 npm run setup
@@ -33,7 +35,7 @@ npm start
 
 Setup creates a Python environment and installs the locked dependencies for the model clients, browser, workspace tools and optional semantic retrieval. The first launch downloads Electron. If your Python executable is elsewhere, set `ASCEND_PYTHON` to its full path before setup.
 
-**Apple Silicon Macs** support APIs, installed CLI clients, project tools and GGUF downloads. Run `npm run build:mac` with a relocatable Python 3.12 distribution to create an ad hoc signed app under `dist/macos`. See [Mac setup, tests and limitations](src/platform/macos/README.md).
+For a source preview, check out its branch before running `npm ci`. Install .NET Framework 4.8 and the Windows 10 or 11 SDK. Compile the Windows helper with `npm run build:desktop`. Build a local worker with `npm run build:graph -- vulkan` on Windows or `npm run build:graph -- metal` on Apple Silicon. See [native prerequisites](docs/local-inference.md) and the [Mac package guide](src/platform/macos/README.md). Metal hardware acceptance is pending.
 
 **Start with an API.** Click **New task**, select the model under the prompt, then choose **Connect API**. For an OpenAI-compatible local server, use its actual port, for example `http://127.0.0.1:8080/v1`. Choose Chat Completions and enter the model ID reported by your server. Use HTTPS for a remote provider. Studio also supports Responses, Anthropic Messages and Gemini.
 
@@ -45,7 +47,7 @@ Setup creates a Python environment and installs the locked dependencies for the 
 | GGUF with Ascend Core | Select any shard. Studio verifies the entire set and displays the combined size once. **Unload** stops the managed inference process and keeps the weights. This affects other chats using the same process. |
 | Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
 
-The source tree includes the desktop app, inference adapter, collaboration scheduler and tools. It does not ship the native Ascend Core distribution, model weights, credentials or a portable executable. For local GGUF without that runtime, start your own compatible model server and connect its API. See [runtime notes](docs/runtime.md).
+The repository includes Studio and its native graph worker source. The build uses a pinned llama.cpp revision. The specialized CUDA, streamed Vulkan and DFlash2 runtimes, model weights and credentials are separate. You can connect a local API without a native build. See [runtime notes](docs/runtime.md).
 
 ### CLI accounts
 
@@ -53,7 +55,7 @@ Configure and sign in to the official client first. Studio can detect [Codex](ht
 
 On Windows, discovery checks PATH, common installation folders, global npm locations and versioned Codex and WorkBuddy folders. Click **Refresh** after an update. For a custom install, use **Locate CLI** to pick a trusted program. **Auto-detect** clears the override.
 
-These adapters run a text task in a temporary directory. The client applies its own authentication, permissions and billing. A subscription does not give Studio an API key. Client availability means an executable was found. Check account access with the provider. Use a model API for structured MCP tool calls.
+Run the compatibility check to distinguish a detected executable from a compatible command. Some clients cannot report login status. CLI tasks run in a temporary folder under the client’s own authentication, permissions and billing. Use a tool-capable API or local model for structured MCP requests.
 
 ### Check the weather with a local model
 
@@ -78,9 +80,9 @@ Shared logic lives in `src/core`, `src/agents`, `src/models` and `src/tools`. Th
 in `src/desktop` exposes a small API to `src/ui`. The app supports Windows x64 and Apple Silicon Macs.
 See the [directory guide and test commands](docs/architecture.md).
 
-## Download Qwen4
+## Download local models
 
-Open **Models & API → Download models**. On Mac, the catalog shows unified memory, disk space and two GGUF main models. Resume in the same folder. After verification, select **Open download folder**, load the files in a compatible server and choose **Add connection**.
+Open **Models & API → Download models**. Start with Qwen3.5-4B or 9B for a smaller download. For Qwen4-35B-A3B, check the memory estimate and leave all shards together. With the matching worker installed, select a verified file to load the model in Studio. macOS lists GGUF main models and estimates unified memory.
 
 On Windows, choose **Primary model** for the
 model itself or **Draft heads** for a separate MTP draft. Choose the official
@@ -107,7 +109,7 @@ model. It requires a matching Windows CUDA runtime and converter. See
 
 ## Model settings
 
-Studio starts with local models unloaded. Pick one below the prompt to load it. Use **Unload** in the picker or model list to release the process and keep the files. Sending a message requires a loaded model.
+Studio starts with local models unloaded. Select one under the prompt to load it. **Unload** releases the managed process and retains its files. A direct GitHub lookup can run without a model. For instance, paste a public PR URL and ask for its checks. To open the link in Google Chrome, request Chrome explicitly. Review the destination before approving.
 
 Managed local models automatically budget one third of the context window for output, up to 32,768 tokens. Detailed chat replies can use half the window, up to 65,536 tokens. Larger windows unlock 32K, 64K and 96K shortcuts. You can also type a custom limit. Regular GGUF models typically start with an 8K window. Increase it if the model and available memory allow.
 

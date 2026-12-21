@@ -47,6 +47,7 @@ try {
   await writeFile(converter,'fixture')
   const lifecycle = new AscendCore(dir,dir,()=>{})
   lifecycle.resolveCoreHost = backend => windows.serverPath(dir,backend)
+  lifecycle.cudaInfo = async()=>({capability:12})
   lifecycle.devices = async()=>[{backend:'cuda',names:['fixture']}]
   const ready = Promise.withResolvers()
   let child, runs = 0, mode = 'slow'
@@ -100,15 +101,19 @@ try {
   assert.equal(old.sessions[0].messages[0].resumeLocalId,1)
   await appendFile(part(2),'different')
   assert.notEqual(p.identity,(await readModelProfile(part(1))).identity)
-  const props = {engine:'infflow', model_alias:'ascend-local',
-    execution_path:'infflow-native-qwen4',capabilities:{text_generation:true}}
+  const props = {engine:'ascend', model_alias:'ascend-local',
+    execution_path:'ascend-native-qwen4',capabilities:{text_generation:true}}
   verifyCore(props,'cuda','qwen4')
   assert.throws(()=>verifyCore({...props,engine:'other'},'cuda','qwen4'))
   assert.throws(()=>verifyCore({...props,execution_path:undefined},'cuda','qwen4'))
   assert.throws(()=>verifyCore(props,'vulkan','qwen4'))
-  verifyCore({...props,execution_path:'infflow-ggml',expert_route:'03'},'vulkan','qwen4')
+  verifyCore({...props,execution_path:'ascend-ggml',expert_route:'03'},'vulkan','qwen4')
   const core = new AscendCore(dir,dir,()=>{})
   core.devices = async () => ['cuda','vulkan'].map(backend=>({backend,names:['device']}))
+  // Mock the driver's live counters as well as device enumeration. The
+  // host may be running a real CUDA workload during this fallback test.
+  const cudaInfo=free=>async()=>({capability:12,total:8*2**30,free})
+  core.cudaInfo=cudaInfo(7*2**30)
   const attempts = []
   core.startCoreBackend = async (backend,model) => {
     attempts.push([backend,model.label])
@@ -120,6 +125,13 @@ try {
   assert.deepEqual(attempts.splice(0),[['cuda','ok'],['vulkan','ok']])
   await assert.rejects(core.switchModel({...prior,label:'bad'},'cuda',4096,prior), /已恢复/)
   assert.deepEqual(attempts.splice(0),[['cuda','bad'],['vulkan','ok']])
+  if(process.platform==='win32'){
+    core.cudaInfo=cudaInfo(512*2**20)
+    await assert.rejects(core.start(prior,'cuda',4096),/显存不足/)
+    assert.deepEqual(attempts,[])
+    await core.start(prior)
+    assert.deepEqual(attempts.splice(0),[['vulkan','ok']])
+  }
   await writeFile(part(2),'invalid')
   await assert.rejects(core.switchModel(prior,'auto',4096,prior), /GGUF/)
   assert.deepEqual(attempts,[])

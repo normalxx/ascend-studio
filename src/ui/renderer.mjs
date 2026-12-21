@@ -1,4 +1,7 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
+import {cacheLines} from '../core/cache.mjs'
+import {githubIntent,projectCheck} from '../core/intent.mjs'
+import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
@@ -45,7 +48,7 @@ document.addEventListener('click', (e) => {
     )
       throw Error()
     confirmAction(tr('在系统浏览器打开链接'), url.href, () =>
-      invoke('visit', { href: url.href }),
+      invoke('visit', { href: url.href,id:selected }),
     )
   } catch {
     toast(tr('仅支持打开完整的 HTTP 或 HTTPS 网页地址。'), true)
@@ -53,8 +56,8 @@ document.addEventListener('click', (e) => {
 })
 const $ = (id) => document.getElementById(id)
 const root = window.studio
-const macLocalHelp = tr('Mac 版通过 API 使用本地模型。可下载 GGUF 供兼容的模型服务加载。')
-const macApiHint = tr('通过 API 连接本机服务或云端模型。')
+desktopPanel(root,()=>current(),english)
+const macApiHint = tr('导入本地 GGUF，或通过 API 连接模型。')
 if (root.macOS) {
   for (const [id, key] of [['create-session', 'N'], ['command', 'K'], ['dock-toggle', 'J']]) {
     const button = $(id)
@@ -62,12 +65,6 @@ if (root.macOS) {
     button.setAttribute('aria-keyshortcuts', `Meta+${key} Control+${key}`)
   }
   $('create-session').querySelector('kbd').textContent = '⌘N'
-  for (const id of ['add-model', 'add-model-dir', 'quick-import']) {
-    $(id).hidden = true
-    $(id).disabled = true
-    $(id).title = macLocalHelp
-  }
-  document.querySelector('.engine-config').hidden = true
   // The upstream ACP picker and Codex OAuth launcher require Windows binaries.
   $('add-agent').disabled = true
   $('add-agent').title = tr('当前版本仅支持 Windows 版 ACP 扩展。')
@@ -84,20 +81,11 @@ const names = {
 const outcomes = {
   running: tr('执行中'),
   completed: tr('已完成'),
+  partial: tr('部分完成'),
   failed: tr('失败'),
   interrupted: tr('已停止'),
   paused: tr('待续写'),
   inProgress: tr('执行中'),
-}
-const cacheOutcomes = {
-  hit: tr('已命中'),
-  miss: tr('未命中'),
-  skipped: tr('未启用'),
-  fallback: tr('已重新计算'),
-  queued: tr('正在写入'),
-  committed: tr('已提交'),
-  failed: tr('写入失败'),
-  timeout: tr('写入超时'),
 }
 let state,
   selected,
@@ -436,7 +424,7 @@ function drawHistory() {
       const tail=s.messages.at(-1)
       const flag=state.approvals.some(item=>item.sessionId===s.id)?tr('待确认'):
         s.id===state.running?tr('执行中'):s.queue?.length?tr('队列已暂停'):
-        tail?.state==='paused'?tr('待续写'):tail?.state==='failed'?tr('失败'):''
+        tail?.state==='partial'?tr('部分完成'):tail?.state==='paused'?tr('待续写'):tail?.state==='failed'?tr('失败'):''
       if(flag)b.append(el('small','session-flag',flag))
       return b
     }),
@@ -550,7 +538,6 @@ function teamForm(container, provider, s, edit = false) {
     count.textContent = n ? tr('主模型 + ') + n + tr(' 个协作模型') : tr('主模型独立分工')
   }
   for (const [id, name] of rows) {
-    if (root.macOS && (id === 'local' || id === 'helper')) continue
     const row = el('div', 'team-row')
     const pick = el('label', 'tick')
     if (id === provider) pick.append(icon('Cpu'))
@@ -602,6 +589,7 @@ function renderFlow(article, m, s) {
     working: tr('协作执行'),
     merging: tr('核对与汇总'),
     completed: tr('协作完成'),
+    partial: tr('部分完成'),
     interrupted: tr('协作停止'),
     paused: tr('待续写'),
     failed: tr('未能完成'),
@@ -845,6 +833,12 @@ function renderFlow(article, m, s) {
     const row = el('details', 'context-meter')
     row.dataset.key = m.id + '-context'
     const sum = el('summary')
+    sum.addEventListener('click',()=>{
+      if (!row.open) requestAnimationFrame(()=>{
+        if (row.open && row.isConnected)
+          row.scrollIntoView({block:row.clientHeight>transcript.clientHeight?'start':'nearest'})
+      })
+    })
     const percent = Math.min(
       100,
       Math.round(((ctx.measured ?? ctx.estimate) / ctx.window) * 100),
@@ -885,6 +879,8 @@ function renderFlow(article, m, s) {
           .join(' · '),
       ),
     )
+    for (const line of cacheLines(m.cache,(zh,en)=>english?en:zh))
+      row.append(el('p','',line))
     for (const id of flow.memoryIds ?? []) {
       const item = state.memories.find((r) => r.id === id)
       const hit = flow.retrieval?.hits.find((h) => h.id === id)
@@ -1052,7 +1048,8 @@ function refreshLimits() {
     btn.disabled=btn.hidden || (!!btn.value && !valid)
     btn.setAttribute('aria-pressed',String(btn.value===output.value))
   }
-  const restart=active && valid && active.context!==size
+  const restart=active && valid && (active.context!==size ||
+    $('backend-choice').value !== editingLimits.placement)
   $('limits-warning').textContent=restart ? tr('将重新加载模型。增大上下文会占用更多内存。')
     : local ? tr('应用于使用此模型的所有对话。') : tr('应用于使用此连接的所有对话。请按服务端实际容量填写。')
   $('limits-save').textContent=restart ? tr('保存并重载') : tr('保存')
@@ -1068,7 +1065,23 @@ async function editLimits(id, local) {
     state.helperId===id && state.helper)
   const values=local ? row.limits : row
   const initial=profile?.context ?? 32768
-  editingLimits={id,local,active,initial}
+  const placement=local && row.placement || 'auto'
+  const choices = {auto:tr('自动')}
+  const packed = profile?.family === 'qwen4-dflash2'
+  if (local && !packed) {
+    for (const d of await deviceQuery) {
+      if (!d.names.length || !['vulkan','metal','cuda'].includes(d.backend)) continue
+      const label = d.backend==='metal' ? 'Metal' : d.backend==='cuda' ? 'CUDA' : 'Vulkan'
+      if (d.adapters?.length)
+        for(const gpu of d.adapters) choices[d.backend+'/'+gpu.name]=label+' · '+gpu.description
+      else choices[d.backend]=label+' · '+d.names[0]
+    }
+  }
+  if (!Object.hasOwn(choices,placement)) choices[placement]=tr('设备已不可用，请重新选择')
+  $('backend-field').hidden=!local || Object.keys(choices).length<2
+  opts($('backend-choice'),choices)
+  $('backend-choice').value=placement
+  editingLimits={id,local,active,initial,placement}
   $('limits-model').textContent=diagnostic(row.label)
   $('window-size').max=maxWindow(local,profile?.limit)
   $('window-size').value=active?.context ?? values?.context ?? initial
@@ -1096,6 +1109,7 @@ async function editLimits(id, local) {
 const limitsButton=(id,local)=>ico('Settings2',tr('模型参数'),()=>editLimits(id,local))
 $('limits-form').oninput=refreshLimits
 $('limits-reset').onclick=()=>{
+  $('backend-choice').value='auto'
   $('window-size').value=editingLimits.initial
   $('output-limit').value=''
   $('auto-continue').checked=true
@@ -1106,7 +1120,7 @@ $('limits-form').onsubmit=async e=>{
   e.preventDefault()
   const {id,local}=editingLimits
   const field=$('output-limit')
-  const ok=await invoke('saveLimits',{id,local,
+  const ok=await invoke('saveLimits',{id,local,placement:local ? $('backend-choice').value : undefined,
     context:$('window-size').valueAsNumber,
     max:field.value==='' ? null : field.valueAsNumber,
     autoContinue:$('auto-continue').checked,
@@ -1207,7 +1221,8 @@ function drawPicker() {
     list.append(line)
   }
   for (const model of state.models) {
-    add(model.label, isLoaded(model.id) ? tr('已加载') : tr('点击加载'), 'ModelStack', 'local', model.id)
+    const loaded = state.selectedModel===model.id && state.engine || state.helperId===model.id && state.helper
+    add(model.label, loaded ? loaded.backend.toUpperCase() : tr('点击加载'), 'ModelStack', 'local', model.id)
   }
   for (const c of state.connections) {
     add(
@@ -1302,9 +1317,8 @@ async function newSession(fork, until) {
   selectedFolder = fork.workspace
   $('chosen-workspace').value = folderLabel(selectedFolder)
   const connections = {
-    ...(root.macOS
-      ? Object.fromEntries(state.clients.filter(c=>c.installed).map(c=>[c.id,c.label]))
-      : {local: fork.provider === 'local' ? modelName(fork) : labelFor('local')}),
+    local: fork.provider === 'local' ? modelName(fork) : labelFor('local'),
+    ...Object.fromEntries(state.clients.filter(c=>c.installed).map(c=>[c.id,c.label])),
   }
   for (const c of state.connections)
     connections[c.id] =
@@ -1325,7 +1339,7 @@ function settings() {
   const s = current(),
     f = $('settings-form')
   for (const k of ['title', 'note']) f.elements[k].value = s[k] ?? ''
-  for (const k of ['pinned', 'archived']) f.elements[k].checked = !!s[k]
+  for (const k of ['pinned', 'archived', 'diskCache']) f.elements[k].checked = !!s[k]
   teamForm('edit-team', s.provider, s, true)
   chooseTools('edit-tools', s.tools)
   $('settings-dialog').showModal()
@@ -1360,6 +1374,14 @@ function renderExtras(s) {
   $('quick-policy').value = s.policy
   $('quick-policy').disabled = !!state.running
   $('quick-policy').title = describe[s.policy]
+  $('desktop-assist').disabled=!!(state.running || state.loading)
+  const scope=$('quick-access')
+  scope.disabled=!!(state.running || state.loading)
+  const badge=s.offline?tr('对话离线'):s.access==='full'?tr('完全访问'):s.access==='read'?tr('只读'):
+    s.access==='ask'?tr('逐次审批'):s.location==='local'?tr('仅本机'):tr('默认权限')
+  scope.querySelector('span').textContent=badge
+  scope.dataset.active=s.access==='full'?'elevated':s.offline || s.location==='local' || ['ask','read'].includes(s.access)?'yes':''
+  scope.title=tr('权限与推理位置')+' · '+badge
 
   $('task-status').hidden = !state.loading
   $('task-status').textContent = state.loading
@@ -1549,8 +1571,14 @@ function renderApis() {
   })
   $('client-list').replaceChildren(...state.clients.map(c=>{
     const row=el('div','client-entry')
-    row.append(icon('Cloud'),el('strong','',c.label),
-      el('small','muted', c.installed ? tr('已检测到 CLI') : tr('未检测到 CLI')))
+    const h=c.health
+    const checked=({compatible:tr('参数兼容'),timeout:tr('检测超时'),failed:tr('启动失败'),
+      incompatible:tr('参数不兼容'),quota:tr('额度不足'),login:tr('请登录')})[h?.status]
+    const auth=h?.account==='signed-in' ? tr('已登录') : h?.account==='login' ? tr('请登录') : tr('登录待验证')
+    const info=el('small','muted',!c.installed ? tr('未检测到 CLI') : !h ? tr('已检测到 CLI')+' · '+tr('待验证') :
+      [h.source==='desktop' && tr('桌面轻量版'),h.version,checked,h.status==='compatible' && auth].filter(Boolean).join(' · '))
+    if (h) info.title=new Date(h.at).toLocaleString()
+    row.append(icon('Cloud'),el('strong','',c.label),info)
     if (!root.macOS) {
       const locate=button(c.custom ? tr('自动查找') : tr('指定 CLI'),
         ()=>invoke('chooseClient',{id:c.id,reset:c.custom},locate))
@@ -1559,7 +1587,7 @@ function renderApis() {
     }
     const b=button(c.id===state.preferred ? tr('默认模型') : tr('设为默认'),
       ()=>invoke('setPreferred',{id:c.id}))
-    b.disabled=!c.installed || c.id===state.preferred
+    b.disabled=!c.installed || h?.status==='incompatible' || c.id===state.preferred
     row.append(b)
     return row
   }))
@@ -1771,7 +1799,7 @@ function canSend(session) {
     !!$('prompt').value.trim() &&
     (!state.running || session.id===state.running) &&
     !state.loading &&
-    (remember ||
+    (remember || !!(session.policy!=='chat' && (projectCheck($('prompt').value) || githubIntent($('prompt').value,session.github))) ||
       (session.provider === 'local'
         ? localReady(session)
         : !!connection(session.provider)))
@@ -1857,6 +1885,8 @@ function renderWork(session) {
         article.append(el('div','muted',tr('已到单次输出上限，已保留正文。')))
       if (message.error)
         article.append(el('div', 'error', diagnostic(statusText(message.error))))
+      if (message.state==='partial')
+        article.append(el('div','muted',tr('部分完成 · 仍有项目未核实，队列已暂停')))
       if (message.state === 'interrupted')
         article.append(el('div', 'muted', tr('任务已停止')))
       enrich(article, message, session)
@@ -1868,6 +1898,7 @@ function renderWork(session) {
   restoreCodeScroll()
   renderExtras(session)
   if (wasAtEnd) transcript.scrollTop = transcript.scrollHeight
+  $('local-remainder').hidden = state.running !== selected || !state.canSwitch
   $('stop').hidden = state.running !== selected
   $('prompt').readOnly = false
   $('send').disabled = !canSend(session)
@@ -1878,21 +1909,6 @@ function renderWork(session) {
   )
     ? (state.running===selected ? tr('补充下一条要求，回车加入队列…') : tr('描述任务，输入 @ 引用工作区文件…'))
     : tr('可以先输入任务，发送前在下方选择模型…')
-  const read = session?.kv?.read
-  const write = session?.kv?.write
-  $('cache-state').textContent = [
-    read &&
-      `SSD KV ${cacheOutcomes[read.status] ?? read.status}${read.matched_tokens ? ` · ${read.matched_tokens} tokens` : ''}`,
-    write && (cacheOutcomes[write.status] ?? write.status),
-  ]
-    .filter(Boolean)
-    .join(' / ')
-  $('cache-state').hidden = true
-  const detail = transcript.querySelector(
-    '.message.assistant:last-child .context-meter',
-  )
-  if (detail && $('cache-state').textContent)
-    detail.append(el('p', '', $('cache-state').textContent))
   dock.update(session,true)
   const activeApprovals = state.approvals.filter(
     (row) => row.sessionId === selected,
@@ -1910,6 +1926,21 @@ function renderWork(session) {
           ? coloredPatch(maskSecrets(row.detail))
           : el('pre', '', maskSecrets(statusText(row.detail ?? ''))),
       )
+      if (row.preview) {
+        const preview=el('details','transfer-preview')
+        preview.open=!!row.reviewed
+        const body=el('pre','',maskSecrets(row.preview))
+        body.tabIndex=0
+        preview.append(el('summary','',tr('查看脱敏后的发送内容')),body)
+        const edits=row.choices?.filter(c=>c.id.startsWith('omit-'))
+        if (edits?.length) {
+          const controls=el('div','actions')
+          for (const choice of edits) controls.append(button(tr(choice.label),
+            ()=>invoke('approve',{id:row.id,allow:true,choice:choice.id})))
+          preview.append(controls)
+        }
+        form.append(preview)
+      }
       const fields = Object.entries(row.schema?.properties ?? {})
       const questions = (row.questions ?? []).map((question, index) => {
         const label = el('label', '', question.question)
@@ -1966,10 +1997,12 @@ function renderWork(session) {
       actions.append(
         button(tr('拒绝'), () => invoke('approve', { id: row.id, allow: false })),
       )
+      for (const choice of row.choices ?? []) if (!choice.id.startsWith('omit-')) actions.append(
+        button(tr(choice.label),()=>invoke('approve',{id:row.id,allow:true,choice:choice.id})))
       const confirm = el(
         'button',
         'primary',
-        questions.length ? tr('提交回答') : tr('允许一次'),
+        questions.length ? tr('提交回答') : tr(row.confirm || '允许一次'),
       )
       confirm.type = 'submit'
       actions.append(confirm)
@@ -2073,13 +2106,13 @@ window.addEventListener('message', (e) => {
     )
       return
     confirmAction(tr('在系统浏览器打开链接'), url.href, () =>
-      invoke('visit', { href: url.href }),
+      invoke('visit', { href: url.href,id:selected }),
     )
   } catch {}
 })
 function renderAnswer(body, text, message, session) {
   const streaming = message.state === 'running'
-  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)/m.test(text)) {
+  if (streaming && !/`{3}|~{3}|^(?: {4}|\t)|\$[^$]*\$|\\[)\]]/m.test(text)) {
     body.textContent = text
     return
   }
@@ -2143,12 +2176,8 @@ function item(title, info, path, actions) {
 $('draft-file').onclick = () => invoke('importDraft',{},$('draft-file'))
 $('draft-toggle').onclick = () => invoke('toggleDraft',{enabled:!state.draftEnabled},$('draft-toggle'))
 function renderModels() {
-  if (root.macOS) {
-    $('model-list').replaceChildren(el('div', 'surface section-empty', macLocalHelp))
-    return
-  }
   const paired = state.draftName
-  $('draft-control').hidden = !paired && !state.models.some(m=>m.family==='qwen4')
+  $('draft-control').hidden = root.macOS || !paired && !state.models.some(m=>m.family==='qwen4')
   $('draft-toggle').hidden = !paired
   $('draft-toggle').textContent = tr(state.draftEnabled ? '关闭 MTP' : '启用 MTP')
   $('draft-status').textContent = paired
@@ -2175,7 +2204,7 @@ function renderModels() {
             },
             run,
           )
-          if (value) toast(`${model.label}${tr(" 已启动")}`)
+          if (value) toast(`${value.engine?.model || model.label}${tr(" 已启动")}`)
         },
         'primary',
       )
@@ -2193,7 +2222,7 @@ function renderModels() {
           },
           helper,
         )
-        if (result) toast(helping ? tr('协作实例已停止') : tr('协作模型已就绪'))
+        if (result) toast(helping ? tr('协作实例已停止') : [result.helper?.model,tr('协作模型已就绪')].filter(Boolean).join(' · '))
       })
       helper.title = tr('同时加载两个模型需要更多内存。')
       helper.disabled = Boolean(state.running || state.loading)
@@ -2204,10 +2233,11 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
-          (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : ''),
+          (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : '') +
+          (active||helping ? ' · '+(active ? state.engine : state.helper).backend.toUpperCase() : ''),
         '',
         [limitsButton(model.id,true), remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
       )
@@ -2340,7 +2370,26 @@ function mcpEdit(row, source = '') {
   mcpFields()
   $('mcp-dialog').showModal()
 }
+$('github-form').onsubmit=async event=>{
+  event.preventDefault()
+  const repo=$('github-repo').value.trim(), token=$('github-token').value.trim()
+  $('github-token').value=''
+  if (await invoke('linkGithub',{repo,token},$('github-connect'))) toast(tr('已验证仓库读取权限'))
+}
+$('github-unlink').onclick=async()=>{
+  if (await invoke('unlinkGithub',{},$('github-unlink'))) {
+    $('github-repo').value=''
+    $('github-token').value=''
+    toast(tr('已移除本机凭据'))
+  }
+}
+$('reset-browser').onclick=async e=>{
+  if (await invoke('resetBrowser',{id:selected},e.currentTarget)) toast(tr('已关闭本对话的隔离浏览器'))
+}
 function renderMcp() {
+  $('reset-browser').disabled=!selected || !!state.running
+  $('github-status').textContent=state.github ? state.github.login+' · '+state.github.repo : tr('公开读取')
+  $('github-unlink').hidden=!state.github
   $('channel').value = state.browser
   $('visible').checked = state.visible
   $('browserEnabled').checked = state.browserEnabled
@@ -2667,6 +2716,7 @@ $('settings-form').onsubmit = async (e) => {
       id: selected,
       ...Object.fromEntries(f),
       ...teamValues(f),
+      diskCache: f.has('diskCache'),
       pinned: f.has('pinned'),
       archived: f.has('archived'),
       tools: f.getAll('tools'),
@@ -2678,6 +2728,43 @@ $('settings-form').onsubmit = async (e) => {
     if (current()?.archived !== archived)
       selectSession(state.sessions.find((x) => !!x.archived === archived)?.id)
   }
+}
+function accessNote() {
+  const location=$('inference-location')
+  location.disabled=$('no-external').checked
+  if (location.disabled) location.value='local'
+  $('location-note').textContent=location.disabled?tr('外部访问已关闭，仅使用已加载的本机模型。'):location.value==='auto'
+    ?tr('按需调用已选择的模型，外发前可检查内容并改用本机。')
+    :tr('只选本机模型和回环 API。回环服务自身可能使用网络。')
+  $('access-note').textContent=tr({
+    read:'仅允许项目读取和经确认的公开查询。禁用写入、脚本与通用 MCP。',
+    ask:'每次外发、编辑和执行都需确认。',
+    default:'普通读取直接进行。可按任务授权同范围外发，编辑和外部操作仍需确认。',
+    full:'下一条任务可直接编辑工作区，并运行你明确指定的 npm 脚本。脚本以当前用户权限运行。外发仍需审批。'
+  }[$('workspace-access').value])
+}
+$('quick-access').onclick=()=>{
+  const s=current()
+  $('inference-location').value=s.location ?? 'auto'
+  $('workspace-access').value=s.access ?? 'default'
+  $('no-external').checked=!!s.offline
+  accessNote()
+  $('access-dialog').showModal()
+}
+for (const id of ['no-external','workspace-access','inference-location']) $(id).onchange=accessNote
+$('cancel-access').onclick=()=>$('access-dialog').close()
+$('reset-grants').onclick=async()=>{
+  const {id,access='default',location='auto',offline=false}=current()
+  if (await invoke('taskAccess',{id,access:access==='full'?'default':access,location,offline,reset:true})) {
+    $('access-dialog').close()
+    toast(tr('已清除当前对话的读取授权'))
+  }
+}
+$('access-form').onsubmit=async e=>{
+  e.preventDefault()
+  if (await invoke('taskAccess',{id:selected,access:$('workspace-access').value,
+    location:$('inference-location').value,offline:$('no-external').checked},e.submitter))
+    $('access-dialog').close()
 }
 $('quick-policy').onchange = async () => {
   await invoke('modifySession', {
@@ -2803,15 +2890,16 @@ $('chat-form').onsubmit = async (e) => {
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
   const enqueue=state.running===id
+  const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
     ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
-    : await invoke('run',{id,text})
+    : await invoke('run',{id,text,english})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
     (enqueue || !state.sessions
       .find((s) => s.id === id)
-      ?.messages.some((m) => m.text === text))
+      ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
@@ -2902,6 +2990,9 @@ $('prompt').onkeydown = (e) => {
   e.preventDefault()
   if (!e.repeat && !$('send').disabled) $('chat-form').requestSubmit()
 }
+$('local-remainder').textContent=english?'Continue locally':'余下转本机'
+$('local-remainder').title=english?'Cancel remote inference. Data already sent cannot be recalled. Tools retain their own permissions.':'停止远程推理，已发送的数据无法撤回。工具仍按原权限运行。'
+$('local-remainder').onclick=()=>invoke('useLocal',{id:selected})
 $('stop').onclick = (e) => invoke('cancel', {}, e.target)
 $('add-model').onclick = (e) => importWeights('importModel', e.target)
 $('add-model-dir').onclick = (e) => importWeights('importDirectory', e.target)
@@ -3005,6 +3096,7 @@ root.onEvent((event) => {
   }
   if (event.type === 'agent:flow') message.flow = event.flow
   if (event.type === 'agent:context') message.context = event
+  if (event.type === 'agent:catalog') message.catalog=event
   if (event.type === 'agent:plan') message.steps = event.steps
   if (event.type === 'agent:request') message.requests = event.count
   if (event.type === 'agent:notice') message.notice = event.text
@@ -3014,8 +3106,7 @@ root.onEvent((event) => {
     if (existing) Object.assign(existing, event)
     else message.tools.push(event)
   }
-  if (event.type.startsWith('kv:'))
-    session.kv = { ...(session.kv ?? {}), [event.type.split(':')[1]]: event }
+  if (event.cache) message.cache=event.cache
   if (session.id === selected && view === 'workspace') renderWork(session)
 })
 state = await root.invoke('state')
@@ -3035,7 +3126,8 @@ $('language').onclick = () => {
   invoke('reloadLanguage')
 }
 const devices = await deviceQuery
-$('devices').textContent = devices.length
+$('devices').textContent = root.macOS && !devices.some(d=>d.names.length)
+  ? tr('未检测到 Metal 运行时，仍可连接本地 API。') : devices.length
   ? devices
       .filter((d) => d.names.length)
       .map((d) => d.backend.toUpperCase() + tr(' 可用'))

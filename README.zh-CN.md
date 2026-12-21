@@ -2,13 +2,15 @@
 
 [English](README.md) · [讨论区](https://github.com/normalxx/ascend-studio/discussions) · [参与维护](CONTRIBUTING.md)
 
-Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话里描述修改需求，就可以查看计划、审核改动、运行测试和预览网页。推理既可以走本机模型服务，也可以接云端 API，或通过已安装的命令行客户端生成文本。
+Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话里描述需求、审核改动、运行测试和预览网页。可以直接加载本机 GGUF，连接本机或云端 API，也可以用已安装的命令行客户端生成文本。
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.12.0-fly.2 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.12.0-fly.2/Ascend-Studio-0.12.0-fly.2-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.13.0-fly.6 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
 
-本版修复了 Markdown 示例误触发工具、读取文件时行号越界，以及翻译和取消请求被误判为天气查询的问题。
+在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。**看图定位** 可在本机识别文字、彩色圆点和常见物体。请先标注核对，再确认点击。**语音对话** 支持连续下达指令和说“停止”，语音不能代替审批。
+
+Windows 版支持 GGUF 直读，兼容硬件还可加载 NVFP4 完整包并使用 DFlash2。加载时按当前空闲显存计算上下文上限，Qwen4 完整包可随任务动态分配 INT8 KV 和专家缓存。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
 
 下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
 这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、
@@ -21,7 +23,7 @@ MTP 转换组件、桌面工具和本地语义检索模型。大语言模型权�
 准备带 npm 的 Node.js 24 和 Python 3.12。Windows x64 默认使用命令 `python` 和 Microsoft Edge。Apple 芯片 Mac 使用原生 arm64 Node.js、`python3.12` 和 Google Chrome。在有写入权限的目录执行以下命令。
 
 ```powershell
-git clone --branch fly https://github.com/normalxx/ascend-studio.git
+git clone https://github.com/normalxx/ascend-studio.git
 cd ascend-studio
 npm ci --ignore-scripts
 npm run setup
@@ -31,7 +33,7 @@ npm start
 
 安装脚本会创建 Python 环境，按锁定版本安装模型接口、浏览器、工作区工具及语义检索依赖。首次启动会下载 Electron。如果 Python 没有加入系统路径，请先用环境变量 `ASCEND_PYTHON` 指定解释器完整路径。
 
-**Apple 芯片 Mac** 支持本机和远程 API、客户端账户、项目工具与模型下载。运行 `npm run build:mac` 可以在 `dist/macos` 下创建本地临时签名的应用，打包需要可迁移的 Python 3.12。详见 [Mac 构建、验证和功能范围](src/platform/macos/README.md)。
+测试预览版请在 `npm ci` 前切到对应分支。Windows 桌面助手需安装 .NET Framework 4.8 和 Windows 10 或 11 SDK，然后运行 `npm run build:desktop`。Windows 运行 `npm run build:graph -- vulkan`，Apple 芯片 Mac 运行 `npm run build:graph -- metal`。请先阅读[构建要求](docs/local-inference.md)和 [Mac 打包说明](src/platform/macos/README.md)。Metal 尚待 Mac 真机验收。
 
 **建议从 API 开始。** 点击「新建任务」，在输入框下方的模型菜单中选择「连接 API」。如果本机运行了兼容 OpenAI 的服务，可以填写类似 `http://127.0.0.1:8080/v1` 的地址。端口和模型 ID 以实际服务为准。选择 Chat Completions 即可试用。远程服务须使用 HTTPS。也支持 Responses、Anthropic Messages 和 Gemini。
 
@@ -43,7 +45,7 @@ npm start
 | 通过 Ascend Core 加载 GGUF | 导入任意分片，自动检查整组文件并显示总大小。点「卸载」结束受管理的推理进程，保留模型文件。共享该进程的其他会话也会受影响。 |
 | 已安装的命令行客户端 | 每轮确认后交给客户端生成文本。点「断开」不会退出客户端账户。 |
 
-源码仓库包含桌面程序、推理适配器、协同调度和工具源码。原生 Ascend Core 发行文件、权重、凭据和便携程序未随仓库分发。没有原生运行时也可以在自己的电脑上启动兼容的 GGUF 推理服务，再通过本机 API 接入。详见[运行时说明](docs/runtime.md)。
+仓库包含桌面程序和原生推理模块源码，构建时引入固定版本的 llama.cpp。专用 CUDA、专家流式加载版 Vulkan、DFlash2 运行时及权重需另行准备。使用本机 API 可以跳过原生构建。详见[运行时说明](docs/runtime.md)。
 
 ### 客户端账户
 
@@ -51,7 +53,7 @@ npm start
 
 Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 WorkBuddy 的版本目录。更新客户端后可点「重新检测」。自定义安装位置可点「指定 CLI」选择可信的命令行程序，点「自动查找」恢复自动检测。
 
-客户端在临时目录处理文本任务，沿用自身的登录、权限和计费方式。Studio 不会将订阅转换成 API 密钥。检测到程序只表示已安装，实际可用额度和模型取决于客户端账户。需要结构化 MCP 工具调用时，请接入支持工具的模型 API。
+兼容性检查可区分「已找到程序」和「命令可用」。部分客户端无法报告登录状态。文本任务在临时目录执行，沿用客户端的登录、权限和计费方式。需要结构化 MCP 调用时，请使用支持工具的本地模型或模型 API。
 
 ### 用本地模型查天气
 
@@ -76,9 +78,9 @@ Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 W
 通过受限接口连接 `src/ui`。支持 Windows x64 和 Apple 芯片 Mac。
 详见[目录说明和测试命令](docs/architecture.md)。
 
-## 下载 Qwen4
+## 下载本地模型
 
-打开 **模型与 API → 下载模型**。Mac 版可下载两种 GGUF 主模型，显示统一内存和磁盘容量。校验完成后点「打开下载目录」，使用支持对应模型的本机服务加载分片，再通过「添加连接」接入。支持在同一目录续传。
+打开 **模型与 API → 下载模型**。可从较小的 Qwen3.5-4B、9B 开始。选择 Qwen4-35B-A3B 时请核对内存预算，保留全部分片。安装匹配的推理模块后，选择已校验的 GGUF 即可在 Studio 内加载。Mac 版显示 GGUF 主模型和统一内存估算。
 
 Windows 版在「主模型」下载完整模型，在「草稿头」单独下载 MTP。
 中文界面或上海时区默认使用第三方中国镜像 hf-mirror.com，可切换到 Hugging Face 官方源。
@@ -104,7 +106,7 @@ Windows CUDA 运行时和转换组件。详见[本地部署说明](docs/qwen4.md
 
 ## 模型参数
 
-启动时不会加载上次使用的本地模型。点对话下方的模型选择器，选择要加载的模型。使用完毕后，在选择器或「模型与 API」中点「卸载」。这会释放推理进程，保留文件。加载前无法向该模型发送新消息。
+启动时不会加载上次使用的本地模型。点对话下方的模型选择器加载模型。点「卸载」释放推理进程，保留模型文件。直接查询 GitHub 可以不加载模型。例如粘贴公开 PR 地址并要求检查 CI，或明确要求用 Google Chrome 打开链接，核对目标后批准。
 
 本地托管模型的自动输出预算默认取上下文的三分之一，最多 32,768 个 token。详细回答模式下的普通对话最多可用一半窗口，上限为 65,536。根据窗口大小，快捷选项可选到 32K、64K 或 96K。也可直接输入数值。普通 GGUF 初始窗口通常为 8K，可在模型支持、内存充足时调大。
 

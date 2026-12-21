@@ -2,6 +2,7 @@ import { randomUUID, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { sortTools } from './responses.mjs'
+import {providerCache} from '../core/cache.mjs'
 
 export const apiRoutes = {
   chat: '/chat/completions',
@@ -252,7 +253,7 @@ export async function check(row, key) {
   return { ms: Date.now() - start, model }
 }
 // A different loopback capability is generated for every turn. No upstream keys in agent config.
-export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000}={}) {
+export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000,beforeSend,dispatchCheck,outside}={}) {
   const prefix = '/' + randomBytes(24).toString('hex') + '/v1'
   const controller = new AbortController()
   let count = 0
@@ -319,7 +320,9 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           maxOutputTokens: capped(body.generationConfig?.maxOutputTokens),
         }
       const clock = new AbortController()
-      const signal = AbortSignal.any([controller.signal, stop.signal, clock.signal, AbortSignal.timeout(900000)])
+      const signal = AbortSignal.any([controller.signal, stop.signal, clock.signal, AbortSignal.timeout(900000),...(outside?[outside]:[])])
+      if (beforeSend) await beforeSend(body,signal)
+      signal.throwIfAborted()
       let received = false, watchdog, notice
       function arm() {
         clearTimeout(watchdog)
@@ -342,11 +345,22 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
       try {
         meter?.()
         report({ type: 'agent:request', count })
+        dispatchCheck?.(signal)
         const up = await fetchUpstream(row, key, route, body, signal)
         const requestId = up.headers.get('x-request-id') ?? up.headers.get('x-kong-request-id')
         const transport = { type:'agent:transport',host:new URL(row.base).host, model:row.model,
           protocol:row.protocol,status:up.status,requestId:requestId && /^[\w-]{1,100}$/.test(requestId) ? requestId : undefined }
         report(transport)
+        const cache=providerCache(row.protocol,report)
+        let announced=false
+        function observeResponse(value) {
+          cache.observe(value)
+          const name=value?.model ?? value?.response?.model ?? value?.message?.model ?? value?.modelVersion
+          if (!announced && typeof name==='string' && /^[\w./:-]{1,100}$/.test(name)) {
+            announced=true
+            report({...transport,servedModel:name})
+          }
+        }
         const type = up.headers.get('content-type') || ''
         if (/text\/html/i.test(type)) {
           await up.body?.cancel()
@@ -357,6 +371,8 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           const v = await up.json()
           const c = v.choices?.[0]
           if (!c?.message || v.error) throw Error('接口未返回有效的聊天消息。')
+          observeResponse(v)
+          cache.finish()
           const delta = { ...c.message }
           if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((t,index) => ({...t,index}))
           const data = {id:v.id,model:v.model,object:'chat.completion.chunk',created:v.created,
@@ -367,11 +383,17 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           return
         }
         const sse = /text\/event-stream/i.test(type)
-        let pending = '', announced = false, done = false
+        let pending = '', done = false, raw = ''
         const decoder = new TextDecoder()
         for await (const chunk of up.body) {
           if (!res.headersSent) res.writeHead(200,{'content-type':type || 'application/json','cache-control':'no-store'})
-          if (!sse) progress()
+          if (!sse) {
+            progress()
+            if (raw!=null && /json/i.test(type)) {
+              raw+=decoder.decode(chunk,{stream:true})
+              if (raw.length>4194304) raw=null
+            }
+          }
           else {
             pending += decoder.decode(chunk,{stream:true})
             if (pending.length > 4194304) throw Error('单条流式消息过大。')
@@ -384,19 +406,18 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
               if (!data) continue
               let v
               try { v=JSON.parse(data) } catch { continue }
+              observeResponse(v)
               const d = v.choices?.[0]?.delta
               if (d?.content || d?.tool_calls?.length || d?.reasoning_content || d?.reasoning ||
                   v.delta || v.candidates?.length || v.type === 'content_block_start' || v.choices?.[0]?.finish_reason) progress()
-              if (!announced && typeof v.model==='string' && /^[\w./:-]{1,100}$/.test(v.model)) {
-                report({...transport,servedModel:v.model})
-                announced=true
-              }
             }
           }
           if (!res.write(chunk)) await once(res,'drain',{signal})
           if (done) break
         }
         if (!res.headersSent) throw Error('接口返回空响应。')
+        if (raw) {try {observeResponse(JSON.parse(raw+decoder.decode()))} catch {}}
+        cache.finish()
         res.end()
       } finally {
         clearTimeout(watchdog)

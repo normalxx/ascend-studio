@@ -23,7 +23,7 @@ async function stamps(paths) {
 const before = await stamps(inputs)
 let cached
 for (let pass = 1; pass <= 2; pass++) {
-  const core = new AscendCore(resolve('runtime'), state, () => {})
+  const core = new AscendCore(resolve(process.env.ASCEND_TEST_RUNTIME || 'runtime'), state, () => {})
   try {
     const active = await core.start({...model, mtp:draftPath}, 'cuda', 8192)
     assert(active.mtp)

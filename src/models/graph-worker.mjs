@@ -1,0 +1,236 @@
+import {snapshotLimit} from './graph-cache.mjs'
+import {createWriteStream} from 'node:fs'
+import {StringDecoder} from 'node:string_decoder'
+import {ownedProcess} from '../core/process.mjs'
+import {planLayers} from '../platform/graph.mjs'
+import {chatPrompt} from './qwen4-chat.mjs'
+
+const errors = {
+  context:'Context length exceeded',
+  device:'GPU unavailable',
+  offload:'No model layers on requested GPU',
+  load:'Cannot load GGUF weights',
+  allocate:'Cannot allocate model context',
+  metadata:'Invalid GGUF metadata',
+  template:'Unsupported GGUF chat template',
+  cancel:'Generation cancelled',
+}
+
+export function validateGraph(info, backend, adapter, context) {
+  if (info?.type !== 'ready' || info.protocol !== 1 || info.backend !== backend ||
+      info.device?.name !== adapter.name || info.device.description !== adapter.description ||
+      !Number.isSafeInteger(info.offloaded) || info.offloaded < 1 || info.context !== context ||
+      !/^[a-z0-9_-]+$/i.test(info.architecture ?? ''))
+    throw Error('GGUF worker did not confirm GPU execution')
+  return {backend, context, device:adapter.name, gpu:adapter.description,
+    layers:info.offloaded, architecture:info.architecture, prefix:info.prefix === true}
+}
+
+// The worker emits JSONL except for explicitly sized checkpoint frames. Bytes
+// may contain newlines, NUL or non-UTF-8 data and can span any pipe boundary.
+export async function* graphFrames(source) {
+  let partial=Buffer.alloc(0), header, bytes, pos=0
+  for await (const chunk of source) {
+    let i=0
+    while (i<chunk.length) {
+      if (header) {
+        const n=Math.min(bytes.length-pos,chunk.length-i)
+        chunk.copy(bytes,pos,i,i+n)
+        i+=n
+        pos+=n
+        if (pos===bytes.length) {
+          yield {...header,bytes}
+          header=bytes=undefined
+        }
+        continue
+      }
+      const eol=chunk.indexOf(10,i)
+      const slice=chunk.subarray(i,eol<0?chunk.length:eol)
+      if (partial.length+slice.length>2**20) throw Error('GGUF frame overflow')
+      const line=partial.length ? Buffer.concat([partial,slice]) : slice
+      if (eol<0) {partial=line; break}
+      partial=Buffer.alloc(0)
+      i=eol+1
+      const frame=JSON.parse(line.toString())
+      if (frame.type!=='checkpoint') {yield frame;continue}
+      if (!Number.isSafeInteger(frame.size) || frame.size<=0 || frame.size>snapshotLimit)
+        throw Error('Invalid GGUF checkpoint size')
+      header=frame
+      bytes=Buffer.allocUnsafe(frame.size)
+      pos=0
+    }
+  }
+  if (header || partial.length) throw Error('Incomplete GGUF frame')
+}
+
+export class GraphWorker {
+  constructor(file, options, logFile, snapshots) {
+    this.snapshots = snapshots
+    this.file = file
+    this.options = options
+    this.logFile = logFile
+    this.queue = Promise.resolve()
+    this.serial = 0
+  }
+
+  async next() {
+    const {done,value} = await this.lines.next()
+    if (done) throw Error('GGUF worker stopped')
+    return value
+  }
+
+  send(msg) {
+    if (this.closing || !this.job?.child.stdin.writable) throw Error('GGUF worker unavailable')
+    this.job.child.stdin.write(JSON.stringify(msg)+'\n')
+  }
+
+  launch() {
+    return ownedProcess(this.file,[],{...this.options,stdio:['pipe','pipe','pipe']})
+  }
+
+  async start(profile, context, backend, adapter) {
+    const layers = planLayers(profile,adapter,context,backend)
+    this.context = context
+    this.executionPath = 'ascend-graph-'+backend
+    if (this.closing) throw Error('Startup cancelled')
+    const job = this.launch()
+    this.job = job
+    const log = createWriteStream(this.logFile)
+    log.on('error',()=>{})
+    job.child.stderr.pipe(log)
+    job.child.stdin.on('error',()=>job.child.kill())
+    this.lines = graphFrames(job.child.stdout)
+    const timer = setTimeout(()=>job.child.kill(),600000)
+    try {
+      this.send({path:profile.path,context,backend,device:adapter.name,layers})
+      const ready = await this.next()
+      if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
+      this.info = validateGraph(ready,backend,adapter,context)
+      if (ready.snapshot_v1===true && this.info.prefix && this.snapshots) {
+        this.disk=this.snapshots.worker(this.file,profile,this.info)
+        this.info.snapshots=true
+      }
+      return this.info
+    } catch (error) {
+      await this.close()
+      throw error
+    } finally { clearTimeout(timer) }
+  }
+
+  prompt(body) {
+    return chatPrompt(body,!this.info.architecture.startsWith('qwen'))
+  }
+
+  count(body, signal) {
+    return this.request({type:'count'},this.prompt(body),{signal})
+  }
+
+  generate({prompt,max,temperature=0,top_p=0.95,top_k=20,seed,scope}, options) {
+    if (!Number.isSafeInteger(max) || max < 1 || max >= this.context ||
+        !Number.isFinite(temperature) || temperature < 0 || temperature > 2 ||
+        !Number.isFinite(top_p) || top_p < 0 || top_p > 1 ||
+        !Number.isSafeInteger(top_k) || top_k < 0 || top_k > 1000000 ||
+        (seed != null && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)))
+      throw Error('Invalid generation parameters')
+    return this.request({type:'generate',max,temperature,top_p,top_k,seed:seed ?? undefined,
+      scope:/^agent-[a-f0-9]{28}$/.test(scope) ? scope : ''},prompt,options)
+  }
+
+  request(params,prompt,{signal,onText}={}) {
+    const run = this.queue.then(async()=>{
+      signal?.throwIfAborted()
+      const cold=this.scope!==params.scope
+      const disk=params.scope && this.disk ? await this.disk.begin(params.scope,cold) : undefined
+      signal?.throwIfAborted()
+      const id = ++this.serial
+      const decoder = new StringDecoder('utf8')
+      let text = '', pieces = 0, timer, complete = false
+      const idle = setTimeout(()=>this.job.child.kill(),180000)
+      const cancel = () => {
+        try { this.send({id,type:'stop'}) } catch {}
+        timer = setTimeout(()=>this.job.child.kill(),15000)
+      }
+      signal?.addEventListener('abort',cancel,{once:true})
+      try {
+        const {text:input,plain,turns} = prompt
+        this.send({...params,id,...(turns ? {turns} : {text:input,plain}),
+          ...(disk ? {restore_bytes:disk.bytes?.length ?? 0,checkpoint_min:disk.min,
+            persisted:!cold && this.persisted} : {})})
+        if (disk?.bytes) {
+          this.job.child.stdin.write(disk.bytes)
+          delete disk.bytes
+        }
+        for (;;) {
+          const message = await this.next()
+          idle.refresh()
+          if (message.id !== id) throw Error('GGUF response mismatch')
+          if (message.type === 'checkpoint') {
+            if (!disk?.save || this.committing) throw Error('Unexpected GGUF checkpoint')
+            this.committing = disk.save(message.bytes,signal)
+            continue
+          }
+          if (message.type === 'error') {
+            this.scope=undefined
+            complete = true
+            signal?.throwIfAborted()
+            throw Error(errors[message.error] ?? 'GGUF generation failed')
+          }
+          if (params.type === 'count') {
+            if (message.type !== 'count' || !Number.isInteger(message.tokens) || message.tokens < 1 ||
+                message.tokens > this.context) throw Error('GGUF tokenizer failed')
+            complete = true
+            signal?.throwIfAborted()
+            return message.tokens
+          }
+          if (message.type === 'token' && /^(?:[a-f0-9]{2})*$/.test(message.hex)) {
+            const chunk = decoder.write(Buffer.from(message.hex,'hex'))
+            if (++pieces > params.max) throw Error('GGUF output overflow')
+            text += chunk
+            if (chunk && !signal?.aborted) onText?.(chunk)
+            continue
+          }
+          const {timings:t} = message
+          if (message.type !== 'done' || !['length','stop'].includes(message.reason) ||
+              t?.predicted_n !== pieces || !Number.isSafeInteger(t.prompt_n) ||
+              !Number.isSafeInteger(t.cache_n) || t.cache_n < 0 || t.cache_n >= t.prompt_n ||
+              t.prompt_n+pieces > this.context) throw Error('Incomplete GGUF output')
+          complete = true
+          signal?.throwIfAborted()
+          const end = decoder.end()
+          if (end) onText?.(end)
+          const restored=t.disk_n ?? 0
+          if (!Number.isSafeInteger(restored) || restored<0 || restored>t.cache_n ||
+              (restored && disk?.read!=='candidate')) throw Error('Invalid GGUF cache count')
+          const result={text:text+end,finish_reason:message.reason,timings:t}
+          this.scope=params.scope
+          if (disk) {
+            const status=restored ? 'hit' : disk.read==='candidate' ? 'mismatch' : disk.read
+            const write=this.committing ? await this.committing : disk.write
+            const matched=t.prompt_n-1===t.cache_n
+            this.persisted=write==='committed' || (matched && (!!restored || (!cold && this.persisted)))
+            result.kv_cache={
+              ...(status==='warm'?{}:{read:{status,matched_tokens:restored,prompt_tokens:t.prompt_n}}),
+              write:{status:write},
+            }
+          } else this.persisted=false
+          signal?.throwIfAborted()
+          return result
+        }
+      } finally {
+        clearTimeout(timer)
+        clearTimeout(idle)
+        signal?.removeEventListener('abort',cancel)
+        if (!complete) await this.close()
+        if (this.committing) {await this.committing;this.committing=null}
+      }
+    })
+    this.queue = run.catch(()=>{})
+    return run
+  }
+
+  async close() {
+    this.closing = true
+    if (this.job) await this.job.close()
+    await this.committing
+  }
+}

@@ -133,6 +133,7 @@ export async function buildPage(o) {
     initial,
   } = o
   const [writer, helper] = pool.filter((m) => !m.account)
+  if (!writer) throw Error('当前客户端仅支持文本，未执行工具。请连接支持工具的模型。')
   const reviewer = helper ?? writer
   const before = await readProject(workspace, path).catch((e) => {
     if (e.code === 'ENOENT') return null
@@ -284,6 +285,7 @@ export async function buildPage(o) {
         }
       }
       signal.throwIfAborted()
+      const reviewed=await o.reviewArtifact?.({path,source})
       announce('reviewing', '等待确认写入 · ' + path)
       const change = await applyChange({ ...o, expected: before }, path, source)
       if (change.id) notify({ type: 'agent:change', change })
@@ -303,7 +305,7 @@ export async function buildPage(o) {
           (snake ? '方向键控制，空格暂停或继续，R 重开。' : '')
         notify({ type: 'agent:delta', delta: note })
       }
-      return { status: 'completed', change, report, source }
+      return { status: reviewed===false?'partial':'completed', change, report, source }
     }
     throw Error(
       '预览未通过，未写入 ' + path + '。' + (report?.error ?? '推理预算不足。'),

@@ -1,6 +1,8 @@
 // Exercise the packaged app without inheriting the developer's runtime or settings.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import {execFileSync} from 'node:child_process'
+import {graphPath,graphAdapters} from '../src/platform/graph.mjs'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -11,6 +13,14 @@ if (process.platform !== 'darwin' || !process.argv[2])
   throw Error('Usage on macOS: node scripts/test-macos.mjs "/path/to/Ascend Studio.app"')
 const executablePath = resolve(process.argv[2], 'Contents/MacOS/Ascend Studio')
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url)))
+const runtime=resolve(process.argv[2],'Contents/Resources/runtime')
+const skipMetal=process.env.ASCEND_API_ONLY==='1'
+if (!skipMetal) {
+  const file=graphPath(runtime,'metal')
+  const result=JSON.parse(execFileSync(file,['--probe'],{encoding:'utf8',timeout:30000}))
+  assert.ok(graphAdapters(result,'metal').length,'The packaged worker was unable to discover Metal')
+  execFileSync('codesign',['--verify','--strict',file])
+}
 const captures = process.env.ASCEND_TEST_CAPTURES
 if (captures) await mkdir(captures, { recursive: true })
 const state = await mkdtemp(join(tmpdir(), 'ascend-mac-'))
@@ -51,9 +61,13 @@ try {
       path: join(captures, 'mac-' + name + '.png'), scale: 'css', animations: 'disabled',
     })
   }
-  assert.deepEqual(await desktop.evaluate(({ app }) => [app.isPackaged, app.getVersion()]),
-    [true, version])
-  await $('#welcome-text').filter({ hasText: '通过 API 连接本机服务或云端模型。' }).waitFor()
+  const [packaged,build]=await desktop.evaluate(({app})=>[app.isPackaged,app.getVersion()])
+  assert.ok(packaged && [version,version.split('-')[0]].includes(build))
+  assert.equal(JSON.parse(await readFile(resolve(runtime,'../app/package.json'))).version,version)
+  await $('#welcome-text').filter({ hasText: '导入本地 GGUF，或通过 API 连接模型。' }).waitFor()
+  const backends=await page.evaluate(()=>window.studio.invoke('devices'))
+  assert.deepEqual(backends.map(d=>d.backend),['metal'])
+  assert.equal(!!backends[0].adapters.length,!skipMetal)
   await shot('home-zh')
   await $('#empty-api').click()
   await $('#protocol').selectOption('chat')
@@ -64,11 +78,11 @@ try {
   await $('#test-result').filter({ hasText: 'local-smoke' }).waitFor()
   await $('#save-api').click()
   await $('#models').waitFor()
-  assert.ok(await $('#add-model').isDisabled())
+  assert.ok(await $('#add-model').isEnabled())
   await $('#catalog-toggle').click()
   await $('#catalog-all').check()
   await $('#catalog-rows button').nth(1).waitFor()
-  assert.equal(await $('#catalog-rows button').count(), 2)
+  assert.equal(await $('#catalog-rows button').count(), 4)
   assert.match(await $('#catalog').innerText(), /统一内存/)
   assert.doesNotMatch(await $('#catalog').innerText(), /CUDA|DFlash2|MTP/)
   await shot('catalog-zh')
@@ -123,3 +137,10 @@ try {
   await desktop?.close()
   await rm(state, { recursive: true, force: true })
 }
+if (!skipMetal && process.env.ASCEND_GGUF) {
+  for (const name of ['graph','snapshots','desktop']) {
+    const test=resolve(import.meta.dirname,'../tests/hardware/'+name+'.mjs')
+    execFileSync(process.execPath,[test,...(name==='desktop'?[executablePath]:[])],{
+      env:{...process.env,ASCEND_GRAPH_RUNTIME:runtime},stdio:'inherit',timeout:1800000})
+  }
+} else console.log('SKIP real Metal inference. Set ASCEND_GGUF and use a Metal build.')

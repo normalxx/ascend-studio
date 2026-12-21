@@ -3,14 +3,20 @@ import { createWriteStream } from 'node:fs'
 import { ownedProcess } from '../core/process.mjs'
 import { packContext, readPack, tokenDecoder } from './qwen4-pack.mjs'
 
-export function qwen4Args(path, context) {
+import {freeMiB,packBudget,parseResize,observeMemory} from './vram.mjs'
+
+export function qwen4Args(path, context, gpu) {
   if (!Number.isSafeInteger(context) || context < 2048 || context > packContext)
     throw Error('Invalid Qwen4 context')
-  // The path-only preset uses mapped experts and disables adaptive replacement.
-  // Explicit auto sizing keeps the resident tier and its default swap schedule.
-  return ['--serve','--model',path,'--max-context',String(context),'--kv','int8',
+  const {reserveMiB:reserve,context:planned,segmented}=packBudget(gpu,context)
+  return ['--serve','--model',path,'--max-context',String(planned),'--kv','int8',
     '--prefill','auto','--expert-cache','auto','--stop-eos','--prompt-cache','0',
-    '--conversation-cache-mib','0','--suffix-draft','0','--spec','8','--drafter','dflash2']
+    '--conversation-cache-mib','0','--suffix-draft','0','--spec','8','--drafter','dflash2',
+    ...(segmented?['--vram-elastic','--vram-segment-mib','128']:[]),
+    // Long prompts periodically evict many slots for KV. Amortize the
+    // routing update over two decode windows on the elastic-KV path.
+    ...(reserve&&!segmented?['--adapt-every','2']:[]),
+    ...(reserve?['--adapt-swaps','64','--vram-reserve-mib',String(reserve)]:[])]
 }
 
 export function requestLine({max, temperature=0, top_p=0.95, top_k=20, seed, ids, prompt}, context) {
@@ -55,8 +61,11 @@ export class Qwen4Worker {
     this.queue = Promise.resolve()
   }
 
-  async start(path, context) {
-    const args = qwen4Args(path,context)
+  async start(path, requested, gpu, sample) {
+    const budget=packBudget(gpu,requested)
+    const {context}=budget
+    this.sample=sample
+    const args = qwen4Args(path,context,gpu)
     this.words = await readPack(path,true)
     if (this.closing) throw Error('Startup cancelled')
     const job = ownedProcess(this.file,args,{...this.options,stdio:['pipe','pipe','pipe']})
@@ -64,6 +73,8 @@ export class Qwen4Worker {
     const log = createWriteStream(this.logFile,{flags:'a'})
     log.on('error',()=>{})
     job.child.stderr.pipe(log)
+    const metrics=createInterface({input:job.child.stderr,crlfDelay:Infinity})
+    metrics.on('line',line=>{if (this.info) observeMemory(this.info,line)})
     job.child.stdin.on('error',()=>job.child.kill())
     const lines = createInterface({input:job.child.stdout,crlfDelay:Infinity})
     this.lines = lines[Symbol.asyncIterator]()
@@ -86,7 +97,8 @@ export class Qwen4Worker {
             !(Number(info.expert_slots)>0) || !(Number(info.ram_experts_mib)>0))
           throw Error('Qwen4 NVFP4, resident experts or INT8 KV unavailable')
         this.info = {kv:'int8', drafter:'dflash2', window:8, expertSlots:+info.expert_slots,
-          residentMiB:+info.ram_experts_mib, context}
+          residentMiB:+info.ram_experts_mib,minimumSlots:+info.expert_slots,
+          fullSlots:+info.expert_slots,requested,...budget}
         return this.info
       }
     } catch (error) {
@@ -101,11 +113,44 @@ export class Qwen4Worker {
     return value
   }
 
+  // Called inside the same queue as GEN. A delayed VRAM reply must never
+  // be interpreted as the next generation's output.
+  async resize(reserve) {
+    const timer=setTimeout(()=>this.job.child.kill(),12000)
+    try {
+      this.job.child.stdin.write('VRAM '+reserve+'\n')
+      const line=await this.next()
+      const counters=parseResize(line)
+      Object.assign(this.info,counters,{liveReserveMiB:reserve})
+      this.info.minimumSlots=Math.min(this.info.minimumSlots,counters.expertSlots)
+    } catch(error) {
+      this.closing=true
+      this.job.child.kill()
+      throw error
+    } finally {clearTimeout(timer)}
+  }
+
+  async rebalance() {
+    const t=this.info
+    if (!this.sample || !t?.segmented || Date.now()-this.sampledAt<1000) return
+    const free=freeMiB(await this.sample())
+    this.sampledAt=Date.now()
+    if (free===null || this.closing) return
+    const guard=t.reserveMiB
+    // The native allocator checks the real device again before changing
+    // its segment map. Avoid oscillation when demand changes by one page.
+    if (free<guard-64) await this.resize(guard+128)
+    else if (free>guard+192 && t.expertSlots<t.fullSlots) await this.resize(guard)
+  }
+
   generate(request, {signal, onText, onToken} = {}) {
     const line = requestLine(request,this.context)
     const run = this.queue.then(async () => {
       signal?.throwIfAborted()
       if (this.closing || !this.job) throw Error('Qwen4 runtime is unavailable')
+      await this.rebalance()
+      signal?.throwIfAborted()
+      if (this.closing) throw Error('Qwen4 runtime is unavailable')
       const input = this.job.child.stdin
       const decode = tokenDecoder(this.words)
       let text = '', tokens = 0, cancelTimer, terminal = false

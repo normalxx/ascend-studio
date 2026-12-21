@@ -8,14 +8,14 @@ set(ASCEND_CORE_ADAPTER "" CACHE PATH "Directory containing the matching Core MT
 set(GGML_INCLUDE_DIR "" CACHE PATH "Directory with matching ggml headers")
 set(GGML_BASE_LIB "" CACHE FILEPATH "Matching ggml-base import library")
 foreach(asset IN ITEMS
-    "${ASCEND_CORE_ADAPTER}/infflow-mtp-gguf.cpp"
-    "${ASCEND_CORE_ADAPTER}/infflow-mtp-gguf.h"
+    "${ASCEND_CORE_ADAPTER}/ascend-mtp-gguf.cpp"
+    "${ASCEND_CORE_ADAPTER}/ascend-mtp-gguf.h"
     "${GGML_INCLUDE_DIR}/ggml.h" "${GGML_BASE_LIB}")
   if(NOT EXISTS "${asset}")
     message(FATAL_ERROR "Missing runtime build input: ${asset}")
   endif()
 endforeach()
-add_executable(ascend-mtp mtp.cpp "${ASCEND_CORE_ADAPTER}/infflow-mtp-gguf.cpp")
+add_executable(ascend-mtp mtp.cpp "${ASCEND_CORE_ADAPTER}/ascend-mtp-gguf.cpp")
 target_include_directories(ascend-mtp PRIVATE "${ASCEND_CORE_ADAPTER}" "${GGML_INCLUDE_DIR}")
 target_compile_features(ascend-mtp PRIVATE cxx_std_17)
 target_compile_options(ascend-mtp PRIVATE /utf-8)

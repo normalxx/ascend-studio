@@ -43,7 +43,12 @@ function orderResults(messages) {
   }
 }
 
-export function chatPrompt(body) {
+// Keep the prefix used to start generation when rendering the same turn
+// as history. Hybrid recurrent checkpoints cannot rewind a changed suffix.
+const assistantStart = '<think>\n\n</think>\n\n'
+
+export function chatPrompt(body, templateTurns = false) {
+  const turns = []
   const messages = []
   if (body.instructions) messages.push({role:'system',content:body.instructions})
   const history = body.messages ?? body.input
@@ -69,6 +74,7 @@ export function chatPrompt(body) {
     bytes = end
   }
   function turn(role, value) {
+    if (templateTurns) turns.push({role,content:value})
     append('<|im_start|>'+role+'\n')
     append(value,true)
     append('<|im_end|>\n')
@@ -83,8 +89,11 @@ export function chatPrompt(body) {
     const role = m.role === 'developer' ? 'system' : m.role
     if (!['user','system','assistant','tool'].includes(role)) throw Error('Invalid message role')
     append('<|im_start|>'+(role==='tool'?'user':role)+'\n')
+    const start = text.length
     if (role==='tool') append('<tool_response>\n')
-    append(textOf(m.content),true)
+    const content = textOf(m.content)
+    if (role==='assistant' && !templateTurns && !content.startsWith('<think>')) append(assistantStart)
+    append(content,true)
     if (role==='tool') append('\n</tool_response>')
     if (role==='assistant') for (const item of m.tool_calls ?? []) {
       const fn = item.function ?? item
@@ -97,10 +106,11 @@ export function chatPrompt(body) {
       }
       append('</function>\n</tool_call>')
     }
+    if (templateTurns) turns.push({role:role==='tool'?'user':role,content:text.slice(start)})
     append('<|im_end|>\n')
   }
-  append('<|im_start|>assistant\n<think>\n\n</think>\n\n')
-  return {text,plain,tools}
+  append('<|im_start|>assistant\n'+assistantStart)
+  return {text,plain,tools,...(templateTurns ? {turns} : {})}
 }
 
 // JSON.parse silently keeps the last duplicate key. Reject the whole batch

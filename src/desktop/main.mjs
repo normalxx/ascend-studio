@@ -1,3 +1,7 @@
+import {openChrome} from '../platform/chrome.mjs'
+import {projectCheckRun} from '../tools/project-check.mjs'
+import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
+import {githubRun,verifyGithub,repoAccess} from '../tools/github.mjs'
 import { inspectMtp } from '../models/mtp.mjs'
 import { ModelDownloads } from './downloads.mjs'
 import { platform } from '../platform/index.mjs'
@@ -6,7 +10,7 @@ import { standalone } from '../agents/web-build.mjs'
 import { setupPreview, preparePreview } from './preview.mjs'
 import { diagnostic, displayText } from '../core/privacy.mjs'
 import { createEncoder } from '../core/vectors.mjs'
-import { accountLane, clients, setClientFile } from '../agents/clients/cloud-worker.mjs'
+import { accountLane, clients, checkClients, setClientFile } from '../agents/clients/cloud-worker.mjs'
 import { member, openUnified, needsTeam } from '../agents/unified.mjs'
 import { memoryCommand, upsertMemory, scopeKey } from '../core/context.mjs'
 import {
@@ -24,8 +28,10 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  net,
   dialog,
   ipcMain,
+  globalShortcut,
   shell,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -40,10 +46,16 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { modelLimits } from '../models/model-settings.mjs'
+import {GraphCache,snapshotKey} from '../models/graph-cache.mjs'
+import {recordCache} from '../core/cache.mjs'
 import { AscendCore } from '../models/engine.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
-import { inspectMcp, withMcp, searchRegistry } from '../tools/mcp.mjs'
+import {matchingGGUF} from '../models/qwen4-device.mjs'
+import {packFamily} from '../models/qwen4-pack.mjs'
+import {DesktopSession,openBridge} from '../tools/desktop.mjs'
+import {BrowserSessions} from '../tools/browser-sessions.mjs'
+import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp,runPanelTool } from '../tools/mcp.mjs'
 
 const here = import.meta.dirname
 const projectRoot = resolve(here, '../..')
@@ -78,12 +90,16 @@ let data,
   win,
   engine,
   helperEngine,
+  snapshots,
   activeRun,
   oauthClient,
   operation = null,
   quit = false,
   persistQueue = Promise.resolve()
 const approvals = new Map()
+const githubGrants = new Map()
+const browsers=new BrowserSessions(runtime)
+const githubRequest = (url,options) => net.fetch(url,{...options,bypassCustomProtocolHandlers:true})
 let draftChange = Promise.resolve()
 function updateDraft(change) {
   const pending = draftChange.then(change)
@@ -96,16 +112,17 @@ function broadcast(event) {
 }
 const downloads = new ModelDownloads({
   cacheRoot:statePath,
-  packed: () => platform.managedInference && existsSync(platform.qwen4Host(runtime)),
+  packed: () => !!platform.qwen4Host && existsSync(platform.qwen4Host(runtime)),
   directory: () => data.downloadDirectory || join(statePath, 'models'),
   models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
   register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
   broadcast,
 })
 function snapshot() {
-  const {downloadDirectory, qwen4Draft, clientFiles, ...visible} = data
+  const {downloadDirectory, qwen4Draft, clientFiles, githubAccount, ...visible} = data
   return {
     ...visible,
+    github:githubAccount ? {repo:githubAccount.repo,login:githubAccount.login} : null,
     models: platform.managedInference ? data.models : [],
     draftName: qwen4Draft ? basename(qwen4Draft) : null,
     draftEnabled: Boolean(qwen4Draft && data.enableDraft),
@@ -119,6 +136,7 @@ function snapshot() {
     helper: helperEngine.active,
     loading: operation !== null,
     running: activeRun?.session.id ?? null,
+    canSwitch:!!activeRun?.client?.canSwitch?.(),
     approvals: [...approvals].map(([id, entry]) => ({ id, ...entry.request })),
   }
 }
@@ -139,7 +157,7 @@ async function save() {
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
 function launchProfile(model, backend) {
-  if (backend === 'vulkan' || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
+  if (!platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
     return model
   return {...model, mtp:data.qwen4Draft}
 }
@@ -148,6 +166,7 @@ function updateSession(s, message, event) {
   if (event.type === 'agent:flow') {
     message.flow = event.flow
     if (event.flow.privateContext) message.privateContext = true
+    if (event.flow.answeredBy) message.model=event.flow.answeredBy
     if (
       event.flow.phase === 'working' &&
       event.flow.tasks.some((t) => t.finished)
@@ -155,6 +174,7 @@ function updateSession(s, message, event) {
       void persist().catch(() => {})
   }
   if (event.type === 'agent:context') message.context = event
+  if (event.type === 'agent:catalog') message.catalog=event
   if (event.type === 'agent:change') (message.changes ??= []).push(event.change)
   if (event.type === 'agent:plan') message.steps = event.steps
   if (event.type === 'agent:request') message.requests = event.count
@@ -173,9 +193,8 @@ function updateSession(s, message, event) {
     if (tool) Object.assign(tool, event)
     else message.tools.push(event)
   }
-  if (event.type.startsWith('kv:')) {
-    s.kv = { ...(s.kv ?? {}), [event.type.split(':')[1]]: event }
-  }
+  const cache=recordCache(message,event)
+  if (cache) event={...event,cache}
   broadcast({ ...event, sessionId: s.id, messageId: message.id })
 }
 
@@ -351,6 +370,7 @@ function sessionConfig(raw) {
     policy,
     budget: +budget,
     tools: allowed,
+    access:'default', location:'auto', offline:false,
     ...teamConfig(raw, provider),
   }
 }
@@ -383,7 +403,7 @@ function localSlots(session) {
     helper: helperEngine.active,
   }
 }
-async function openRun(session, question) {
+async function openRun(session, question, target, english) {
   if (!(await stat(session.workspace)).isDirectory())
     throw Error('会话的工作区目录已不存在。')
   const run = activeRun
@@ -391,6 +411,16 @@ async function openRun(session, question) {
     if (run === activeRun) updateSession(session, run.message, event)
   }
   const request = (r) => (run.cancelled ? false : ask(session, r))
+  if (target?.kind==='script') return projectCheckRun({question,runtime,workspace:session.workspace,
+    notify,ask:request,access:run.access,offline:session.offline,policy:session.policy})
+  if (target) {
+    const grants=githubGrants.get(session.id) ?? new Set()
+    githubGrants.set(session.id,grants)
+    return githubRun({target,previous:session.github,policy:session.policy,workspace:session.workspace,offline:session.offline,
+      notify,ask:request,access:run.access,english,open:openChrome,request:githubRequest,
+      identity:repo=>repoAccess(()=>data.githubAccount,safeStorage,repo),
+      saveTarget:value=>{session.github=value},grant:key=>grants.has(key),remember:key=>grants.add(key)})
+  }
   const pool = [],
     warnings = []
   const ids = [
@@ -405,8 +435,17 @@ async function openRun(session, question) {
         ? session.roster
         : []),
   ]
-  for (const id of ids) {
+  const offline = session.offline===true || forbidsNetwork(question)
+  const localOnly = offline || session.location==='local' || localInference(question)
+  const backup=!ids.includes('local') && !!localSlots(session).local
+  if (backup) ids.push('local')
+  const cacheScope=JSON.stringify([scopeKey(session.workspace),run.access,session.policy,offline,
+    session.location,session.useMemory,session.cacheGeneration,[...session.tools].sort()])
+  let standby
+  for (const id of new Set(ids)) {
     if (run.cancelled) throw Error('已取消。')
+    if (offline && !['local','helper'].includes(id)) continue
+    if (localOnly && id.startsWith('account-')) continue
     if (id.startsWith('account-')) {
       const client = connectionFor(id)
       if (!client) {
@@ -414,20 +453,14 @@ async function openRun(session, question) {
         warnings.push('未找到协作客户端，已跳过。')
         continue
       }
-      const granted = await request({
-        title: '使用客户端 · ' + client.label,
-        detail:
-          '本轮会通过该客户端的账户和模型发送任务、对话历史、相关代码及共享记忆，可能计费。客户端在临时目录生成文本，按其自身配置处理数据。',
-      })
-      if (granted) pool.push(accountLane(id))
-      else if (id === session.provider) throw Error('未授权使用客户端。')
-      else warnings.push('已跳过客户端 · ' + client.label)
+      pool.push(accountLane(id))
       continue
     }
     const profile = connectionFor(id),
       active =
         id === 'local' || id === 'helper' ? localSlots(session)[id] : null
     const main = id === session.provider
+    if (localOnly && !active && !profile?.local) continue
     if (!profile && !active) {
       if (main) throw Error('请先启动 Ascend Core 或连接模型 API。')
       if (id !== 'helper' || data.helperId)
@@ -439,34 +472,9 @@ async function openRun(session, question) {
       : 'Ascend Core|' + active.identity
     if (main && session.target && session.target !== stamp && profile)
       throw Error('连接信息已变更。请在输入框下方重新选择模型后再发送。')
-    const grantStamp =
-      stamp + (main && session.autoMemory !== false ? '|memory-v6' : '')
-    if (profile && !profile.local && session.consents?.[id] !== grantStamp) {
-      const accepted = await request({
-        title: '确认发送至 ' + new URL(profile.base).host,
-        detail: [
-          (main ? '主模型 · ' : '协作模型 · ') + profile.model,
-          profile.base,
-          '本会话的请求、切换前的对话历史、项目资料、工具结果、协作产出和允许远程使用的记忆可能发送到此服务并产生费用。本会话对此地址和模型沿用此授权。',
-          ...(main && session.autoMemory !== false
-            ? [
-                '自动记忆已开启。无本地协作模型时，可能额外请求一次主模型整理本轮用户语句，仅附已授权共享的记忆。',
-              ]
-            : []),
-          main ? '拒绝将取消此次任务。' : '拒绝将跳过此模型。',
-        ].join('\n'),
-      })
-      if (!accepted) {
-        if (main) throw Error('未授权向远程 API 发送。')
-        warnings.push('已跳过未授权的 ' + profile.model)
-        continue
-      }
-      ;(session.consents ??= {})[id] = grantStamp
-    }
     if (main) session.target = stamp
     try {
-      pool.push(
-        member({
+      const lane=member({
           id,
           profile: await fitLocalProfile(profile),
           key: profile ? credential(profile, safeStorage) : '',
@@ -474,24 +482,26 @@ async function openRun(session, question) {
           limits: active ? modelFor(active===engine.active ? data.selectedModel : data.helperId)?.limits : null,
           sessionId: session.id,
           preference: session.preferences?.[id],
-        }),
-      )
+          cacheScope,
+          snapshotOwner:session.diskCache===true ? session.id : undefined,
+        })
+      if (backup && id==='local' && !localOnly) standby=lane
+      else pool.push(lane)
     } catch (e) {
       if (main) throw e
       warnings.push(profile.label + ' 未连接 · ' + e.message)
     }
   }
-  const remote = pool.some((m) => !m.local)
-  const history = session.messages
-    .slice(0, -2)
-    .map((m) =>
-      m.privateContext && (remote || !session.useMemory)
-        ? { ...m, localOnly: true }
-        : m,
-    )
-  if (!remote && session.useMemory && history.some((m) => m.privateContext))
-    run.message.privateContext = true
+  if (!pool.length) throw Error(offline?'离线模式需要已加载的本机模型。':'本轮需要可用的本机模型。')
+  const history = session.messages.slice(0,-2)
+  if (pool[0].id!==session.provider) {
+    run.message.model=pool[0].model
+    run.message.providerId=pool[0].id
+    warnings.push('按本轮限制使用本机模型。')
+  }
   return openUnified({
+    access:run.access,localOnly,offline,standby,
+    browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
     pool,
     question,
@@ -525,9 +535,9 @@ const titleOverlay = (dark) => ({
   height: 52,
 })
 async function draftAvailable() {
-  if (!platform.managedInference || !existsSync(platform.mtpConverter(runtime))) return false
+  if (!platform.mtpConverter || !existsSync(platform.mtpConverter(runtime))) return false
   const gpu = await platform.cudaMemory()
-  return Boolean(gpu && gpu.capability >= 10 && gpu.capability < 13)
+  return Boolean(gpu && gpu.capability >= 12 && gpu.capability < 13)
 }
 
 function registerDraft(path) {
@@ -582,7 +592,58 @@ function scheduleNext(session) {
   if (session.queue?.length && !session.queuePaused)
     setImmediate(()=>dispatchNext(session).catch(()=>{}))
 }
+let desktop
+function closeDesktop() {
+  const session=desktop
+  if (!session) return
+  desktop=null
+  session.close()
+  if (session.shortcut) globalShortcut.unregister('Control+Alt+Escape')
+}
+
 const actions = {
+  async desktop({id,op,...payload}) {
+    if (!platform.windowsIntegrations) throw Error('UNAVAILABLE')
+    if (op==='close') { closeDesktop(); return }
+    const s=sessionFor(id)
+    if (!s) throw Error('NEED_SESSION')
+    idle()
+    if (op==='windows') {
+      closeDesktop()
+      const exe=join(runtime,'ascend','ascend-desktop.exe')
+      if (!existsSync(exe)) throw Error('UNAVAILABLE')
+      const notify=message=>{
+        if (desktop!==session) return
+        if (session.speech(message)) {
+          closeDesktop()
+          broadcast({type:'desktop',eventName:'stop'})
+          return
+        }
+        broadcast({type:'desktop',...message})
+      }
+      const session=new DesktopSession(openBridge(exe,notify),notify)
+      session.id=id
+      desktop=session
+    }
+    const session=desktop
+    if (!session||session.id!==id) throw Error('STOPPED')
+    if (session.busy) throw Error('BUSY')
+    if (op==='execute'||op==='guide') {
+      session.shortcut=globalShortcut.register('Control+Alt+Escape',()=>{
+        closeDesktop()
+        broadcast({type:'desktop',eventName:'stop'})
+      })
+      if (!session.shortcut) throw Error('NO_SHORTCUT')
+    }
+    try {
+      return await session.handle({op,...payload},localSlots(s).local,s.offline?'read':s.access)
+    } finally {
+      if (desktop===session && session.shortcut && (op==='execute'||op==='guide')) {
+        globalShortcut.unregister('Control+Alt+Escape')
+        session.shortcut=false
+      }
+    }
+  },
   async queuePrompt(payload) {
     const session=getSession(payload.id)
     if (operation) throw Error('请先等待当前操作结束。')
@@ -734,10 +795,16 @@ const actions = {
     await save()
     return true
   },
-  refreshClients() {
-    clients(runtime, true)
-    broadcast({ type: 'studio:state', data: snapshot() })
-    return true
+  async refreshClients() {
+    idle()
+    operation='clients'
+    try {
+      await checkClients(runtime,statePath)
+      return true
+    } finally {
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
+    }
   },
   async chooseClient({ id, reset }) {
     idle()
@@ -771,12 +838,18 @@ const actions = {
     idle()
     if (!['msedge', 'chrome'].includes(channel))
       throw Error('选择 Edge 或 Chrome。')
+    await browsers.close()
     data.browser = channel
     data.browserEnabled = !!enabled
     if (typeof storage === 'boolean') data.browserStorage = storage
     if (typeof localKit === 'boolean') data.localKit = localKit
     data.visible = !!visible
     await save()
+    return true
+  },
+  async resetBrowser({id}) {
+    idle()
+    await browsers.reset(getSession(id).id)
     return true
   },
   async mcpTest({ id, name, tool, args }) {
@@ -793,9 +866,14 @@ const actions = {
     const cwd =
       sessionFor(id)?.workspace ?? join(statePath, 'projects', 'scratch')
     if (!sessionFor(id)) await mkdir(cwd, { recursive: true })
-    const value = await withMcp(runtime, server, cwd, (client, settings) =>
-      client.callTool({ name: tool, arguments: args }, settings),
-    )
+    const call=(client,settings)=>runPanelTool(client,settings,tool,args)
+    let value
+    if (name==='browser' && sessionFor(id)) {
+      const lease=await browsers.use(id,server,cwd)
+      try { value=await call(lease.client,lease.options) }
+      catch (error) { await browsers.reset(id); throw error }
+      finally { await lease.release() }
+    } else value=await withMcp(runtime,server,cwd,call)
     return {
       text: JSON.stringify(value, null, 2).slice(0, 80000),
       failed: !!value.isError,
@@ -837,6 +915,7 @@ const actions = {
           backend: 'auto',
           keepDefault: true,
         })
+        localId=data.selectedModel
       }
     } else if (!connectionFor(provider)) throw Error('连接已移除，请重新选择。')
     // Switching is explicit. Never inherit a previous grant, or silently
@@ -859,7 +938,35 @@ const actions = {
     if (!dir) return false
     idle()
     if (s.messages.length || s.seed) throw Error('任务已开始。')
+    githubGrants.delete(s.id)
+    await browsers.reset(s.id)
+    delete s.github
+    s.access='default'
     s.workspace = resolve(dir)
+    await save()
+    return true
+  },
+  async taskAccess({id,access,location,offline,reset=false}) {
+    idle()
+    const s=getSession(id)
+    if (!['read','ask','default','full'].includes(access) || !['local','auto'].includes(location) ||
+        typeof offline!=='boolean') throw Error('无效的权限。')
+    if (access==='full') {
+      if (s.queue?.length) throw Error('请先清空或处理队列。')
+      const {response}=await dialog.showMessageBox(win,{
+        type:'warning',title:'Ascend Studio',message:'仅下一条任务允许工作区完全访问？',
+        detail:s.workspace+'\n可以直接写入可撤销的文本文件，并执行明确要求的 npm 项目脚本。脚本以当前用户权限运行，可能影响工作区以外的内容。远程推理、外部工具与发布仍需确认。',
+        buttons:['取消','允许下一条任务'],defaultId:0,cancelId:0,noLink:true})
+      if (response!==1) return false
+      idle()
+    }
+    if (reset || s.access!==access || s.offline!==offline) {
+      githubGrants.delete(s.id)
+      s.cacheGeneration=randomUUID()
+      await browsers.reset(s.id)
+      if (s.diskCache) await snapshots.clear(s.id)
+    }
+    Object.assign(s,{access,location:offline?'local':location,offline})
     await save()
     return true
   },
@@ -868,6 +975,7 @@ const actions = {
     title,
     pinned,
     archived,
+    diskCache,
     note,
     tools,
     policy,
@@ -898,8 +1006,8 @@ const actions = {
             ...s,
             roster,
             width: width ?? s.width,
-            useMemory,
-            autoMemory,
+            useMemory: useMemory ?? s.useMemory,
+            autoMemory: autoMemory ?? s.autoMemory,
             parallelEdits: parallelEdits ?? s.parallelEdits,
             preferences: preferences ?? s.preferences,
           },
@@ -909,7 +1017,16 @@ const actions = {
     if (typeof title === 'string' && title.trim())
       s.title = title.trim().slice(0, 100)
     if (typeof pinned === 'boolean') s.pinned = pinned
+    if (typeof diskCache==='boolean' || archived) {
+      const enabled=!!diskCache && !archived
+      if (enabled && !s.diskCache) {
+        try {await snapshots.key()} catch {throw Error('系统安全存储不可用，无法启用加密快照。')}
+      }
+      if (!enabled && s.diskCache) await snapshots.clear(s.id)
+      s.diskCache=enabled
+    }
     if (typeof archived === 'boolean') s.archived = archived
+    if (archived || (Array.isArray(tools) && !tools.includes('browser'))) await browsers.reset(s.id)
     if (typeof note === 'string') s.note = note.slice(0, 8000)
     if (Array.isArray(tools))
       s.tools = registeredServers()
@@ -989,7 +1106,7 @@ const actions = {
   state: () => snapshot(),
   async devices() {
     const devices = await engine.devices()
-    if (platform.managedInference && !devices.some(d=>d.backend==='cuda' && d.names.length) &&
+    if (platform.qwen4Host && !devices.some(d=>d.backend==='cuda' && d.names.length) &&
         existsSync(platform.qwen4Host(runtime))) {
       const gpu = await platform.cudaMemory()
       if (gpu?.capability >= 12 && gpu.capability < 13)
@@ -1032,7 +1149,7 @@ const actions = {
   async importModel() {
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile','multiSelections'],
-      filters: [{name:'GGUF / Qwen4 NVFP4',extensions:['gguf','ascend','nvfp4','basalt']}],
+      filters: [platform.qwen4Host ? {name:'GGUF / Qwen4 NVFP4',extensions:['gguf','ascend','nvfp4','basalt']} : {name:'GGUF',extensions:['gguf']}],
     })
     if (result.canceled) return snapshot()
     return registerModels(result.filePaths)
@@ -1044,7 +1161,7 @@ const actions = {
     const entries = await readdir(folder,{withFileTypes:true})
     return registerModels(entries.filter(e=>e.isFile() && e.name.toLowerCase()!=='experts.ascend').map(e=>join(folder,e.name)))
   },
-  async saveLimits({id, local, context, max, autoContinue, effort}) {
+  async saveLimits({id, local, context, max, autoContinue, effort, placement}) {
     await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
@@ -1056,10 +1173,23 @@ const actions = {
       const profile = local ? await readModelProfile(row.path) : null
       const settings = modelLimits({context,max,autoContinue,effort},local,profile?.limit)
       if (local) {
-        if (runner && context !== runner.active.context) {
-          broadcast({type:'studio:state',data:snapshot()})
-          await runner.switchModel(launchProfile(row,runner.active.backend),runner.active.backend,context,row)
+        const choice = placement ?? row.placement ?? 'auto'
+        if (typeof choice !== 'string' || choice.length>64) throw Error('所选推理设备不可用。')
+        const [backend,device] = choice.split('/')
+        const changed = choice !== (row.placement ?? 'auto')
+        if (changed && choice !== 'auto') {
+          const devices = await engine.devices()
+          if (!devices.some(d=>d.names.length && (choice === d.backend ||
+            d.adapters?.some(a=>choice === d.backend+'/'+a.name))) ||
+            (profile.family==='qwen4-dflash2' && backend!=='cuda'))
+            throw Error('所选推理设备不可用。')
         }
+        if (runner && (changed || context !== runner.active.context)) {
+          broadcast({type:'studio:state',data:snapshot()})
+          const launch = launchProfile({...row,device},backend)
+          await runner.switchModel(launch,backend,context,row)
+        }
+        row.placement=choice
         row.limits=settings
       } else {
         Object.assign(row, settings)
@@ -1100,7 +1230,7 @@ const actions = {
     if (!platform.managedInference) throw Error('请通过 API 连接本机模型服务。')
     await draftChange
     if (activeRun || operation || quit) throw new Error('请等当前操作完成。')
-    const model = modelFor(id)
+    let model = modelFor(id)
     if (
       !model ||
       !(backend === 'auto' || platform.backends.includes(backend)) ||
@@ -1109,8 +1239,18 @@ const actions = {
     ) {
       throw new Error('检查模型、后端或上下文配置。')
     }
+    if (model.family===packFamily && backend==='auto' && (!model.placement || model.placement==='auto')) {
+      const gpu=await platform.cudaMemory?.()
+      idle()
+      if(quit || modelFor(id)!==model) throw Error('请重新选择模型。')
+      model=matchingGGUF(model,backend,gpu,data.models)
+      id=model.id
+    }
     context ??= model.limits?.context ?? null
-    const launch = launchProfile(model,backend)
+    let device
+    if (backend==='auto' && model.placement) [backend,device] = model.placement.split('/')
+    if (backend!=='auto' && !platform.backends.includes(backend)) throw Error('所选推理设备不可用。')
+    const launch = launchProfile({...model,device},backend)
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
@@ -1131,7 +1271,7 @@ const actions = {
       } else data.defaultLocalId ??= data.selectedModel ?? id
       data.selectedModel = id
       data.backend = backend
-      data.context = context
+      data.context = engine.active.context
       await save()
       return snapshot()
     } finally {
@@ -1199,7 +1339,30 @@ const actions = {
     await save()
     return row.id
   },
-  async run({ id, text }, queuedId) {
+  async linkGithub({repo,token}) {
+    if (operation || activeRun) throw Error('请先结束当前任务。')
+    operation='github'
+    try {
+      const account=await verifyGithub(repo,token,safeStorage,{request:githubRequest})
+      data.githubAccount=account
+      githubGrants.clear()
+      await save()
+      return true
+    } finally { operation=null; broadcast({type:'studio:state',data:snapshot()}) }
+  },
+  async unlinkGithub() {
+    if (operation==='github') throw Error('请等待验证结束。')
+    delete data.githubAccount
+    githubGrants.clear()
+    if (activeRun?.message.flow?.kind==='github') {
+      activeRun.cancelled=true
+      for (const pending of approvals.values()) pending.finish(false)
+      await activeRun.client?.cancel()
+    }
+    await save()
+    return true
+  },
+  async run({ id, text, english=false }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
@@ -1210,9 +1373,12 @@ const actions = {
       throw new Error('输入有效的任务。')
     if (!queuedId && session.queue?.length) session.queuePaused=true
     const remember = memoryCommand(text)
-    if (!remember && session.provider==='disconnected') throw Error('请先选择模型。')
+    const target=!remember && session.policy!=='chat' &&
+      (projectCheck(text)?{kind:'script'}:githubIntent(text,session.github))
+    const needModel=!remember && !target
+    if (needModel && session.provider==='disconnected') throw Error('请先选择模型。')
     if (
-      !remember &&
+      needModel &&
       session.provider === 'local' &&
       !localSlots(session).local
     ) {
@@ -1222,13 +1388,13 @@ const actions = {
     if (
       activeRun ||
       operation ||
-      (!remember &&
+      (needModel &&
         (session.provider === 'local'
           ? !localSlots(session).local
           : !connectionFor(session.provider)))
     )
       throw new Error('请启动模型并等待当前操作结束。')
-    if (!remember && session.provider === 'local')
+    if (needModel && session.provider === 'local')
       session.localId ??= data.selectedModel
     const message = {
       id: randomUUID(),
@@ -1289,12 +1455,21 @@ const actions = {
         throw e
       }
     }
-    const run = { session, message }
+    if (target) {
+      session.messages.at(-2).localOnly=true
+      const script=target.kind==='script'
+      Object.assign(message,{localOnly:true,model:script?'npm':'GitHub',providerId:script?'npm':'github'})
+      if (!script && session.messages.length===2)
+        session.title=['GitHub',target.repo,target.num?'#'+target.num:target.ref].filter(Boolean).join(' · ')
+    }
+    const run = {session,message,access:queuedId && session.access==='full'?'default':session.access}
+    if (session.access==='full') session.access='default'
     activeRun = run
     try {
       await save()
-      const client = await openRun(session, text.trim())
+      const client = await openRun(session, text.trim(), target, english===true)
       run.client = client
+      if (client.canSwitch?.()) broadcast({type:'studio:state',data:snapshot()})
       await persist()
       if (run.cancelled) {
         message.state = 'interrupted'
@@ -1311,6 +1486,7 @@ const actions = {
       message.state =
         output.status === 'completed'
           ? 'completed'
+          : output.status === 'partial' ? 'partial'
           : output.status === 'interrupted'
             ? 'interrupted'
             : 'failed'
@@ -1338,9 +1514,21 @@ const actions = {
       await Promise.allSettled([run.client?.close()])
       if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
       activeRun = null
-      await save()
+      // The API and composer must agree about whether Enter sends or queues,
+      // even while the completed turn is waiting for a slow disk write.
+      const saved = persist()
+      broadcast({ type: 'studio:state', data: snapshot() })
+      await saved
       scheduleNext(session)
     }
+  },
+  useLocal({id}) {
+    if (activeRun?.session.id!==id || !activeRun?.client?.canSwitch?.()) return false
+    activeRun.client.useLocal()
+    for (const pending of approvals.values())
+      if (pending.request.sessionId===id && pending.request.transfer) pending.finish({choice:'local'})
+    broadcast({type:'studio:state',data:snapshot()})
+    return true
   },
   async cancel() {
     if (activeRun) {
@@ -1351,8 +1539,11 @@ const actions = {
       await activeRun.client?.cancel()
     }
   },
-  approve({ id, allow, content }) {
-    approvals.get(id)?.finish(allow === true && (content ? { content } : true))
+  approve({ id, allow, content, choice }) {
+    const pending=approvals.get(id)
+    if (!pending) return
+    if (choice && !pending.request.choices?.some(item=>item.id===choice)) throw Error('无效的审批选项。')
+    pending.finish(allow === true && (choice ? {choice} : content ? { content } : true))
   },
   async mcpSave(row) {
     if (activeRun) throw new Error('请先结束当前任务。')
@@ -1382,16 +1573,18 @@ const actions = {
     operation = 'mcp'
     const cwd =
       sessionFor(id)?.workspace ?? join(statePath, 'projects', 'scratch')
-    if (!sessionFor(id)) await mkdir(cwd, { recursive: true })
     try {
-      return {
-        data: await Promise.all(
-          registeredServers()
-            .slice(0,builtinOnly ? 2 : undefined)
-            .filter((row) => row.enabled)
-            .map((row) => inspectMcp(runtime, row, cwd)),
-        ),
+      if (!sessionFor(id)) await mkdir(cwd,{recursive:true})
+      let rows=registeredServers().filter(r=>r.enabled && (!builtinOnly || builtInMcp(r)) &&
+        (sessionFor(id)?.access!=='read' || r.name==='studio_local'))
+      const extra=rows.filter(r=>!builtInMcp(r))
+      if (extra.length) {
+        const {response}=await dialog.showMessageBox(win,{type:'question',title:'Ascend Studio',
+          message:'启动以下第三方 MCP 并读取工具列表？',detail:extra.map(contactSummary).join('\n'),
+          buttons:['仅检查内置工具','同时检查第三方服务'],defaultId:0,cancelId:0,noLink:true})
+        if (response!==1) rows=rows.filter(builtInMcp)
       }
+      return {data:await Promise.all(rows.map(row=>inspectMcp(runtime,row,cwd)))}
     } finally {
       operation = null
     }
@@ -1471,7 +1664,8 @@ const actions = {
       operation = null
     }
   },
-  async visit({ href }) {
+  async visit({ href,id }) {
+    if (sessionFor(id)?.offline) throw Error('当前对话已关闭外部访问。')
     const url = new URL(href)
     if (
       url.username ||
@@ -1479,6 +1673,7 @@ const actions = {
       !['http:', 'https:'].includes(url.protocol)
     )
       throw Error('不支持该地址。')
+    if (url.hostname==='github.com') return openChrome(url.href)
     await shell.openExternal(url.href)
   },
   revealData() {
@@ -1533,6 +1728,8 @@ async function startDesktop() {
       .filter((x) => x.enabled)
       .map((x) => x.name)
     s.policy ??= 'plan'
+    if (!['read','ask','default'].includes(s.access)) s.access='default'
+    s.location = s.offline || s.location==='local' ? 'local' : 'auto'
     s.budget ??= 12
   }
   for (const s of data.sessions)
@@ -1547,11 +1744,12 @@ async function startDesktop() {
         }
       }
   await reconcileModels(data)
-  engine = new AscendCore(runtime, statePath, broadcast)
+  snapshots=new GraphCache(statePath,snapshotKey(statePath,safeStorage))
+  engine = new AscendCore(runtime, statePath, broadcast,snapshots)
   helperEngine = new AscendCore(runtime, join(statePath, 'helper'), (e) => {
     if (e.type === 'engine:stopped')
       broadcast({ type: 'studio:state', data: snapshot() })
-  })
+  },snapshots)
   ipcMain.handle('studio:invoke', (event, method, payload) => {
     if (
       event.sender !== win?.webContents ||
@@ -1559,11 +1757,15 @@ async function startDesktop() {
       !Object.hasOwn(actions, method)
     )
       throw new Error('操作不可用。')
-    if (!platform.managedInference && [
-      'importModel', 'importDirectory', 'importDraft', 'toggleDraft',
-    ].includes(method)) throw Error('请通过 API 连接本机模型服务。')
+    if (!platform.mtpConverter && ['importDraft','toggleDraft'].includes(method))
+      throw Error('MTP 需要支持 NVFP4 的 CUDA 显卡和配套转换组件。')
     if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin', 'chooseClient'].includes(method))
       throw Error('此功能仅适用于 Windows。')
+    if (['mcpTest','mcpInspect','mcpContent','mcpLogin'].includes(method)) {
+      const s=sessionFor(payload?.id)
+      if (!canUseMcp(s,method,payload))
+        throw Error('本对话的权限不允许启动该 MCP 服务。')
+    }
     return actions[method](payload ?? {})
   })
   win = new BrowserWindow({
@@ -1590,6 +1792,9 @@ async function startDesktop() {
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.webContents.on('render-process-gone',closeDesktop)
+  win.webContents.on('did-start-loading',closeDesktop)
+  win.on('closed',closeDesktop)
   await win.loadFile(join(here, '../ui/index.html'))
   app.on('window-all-closed', () => app.quit())
   let cleaned = false
@@ -1598,11 +1803,13 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    closeDesktop()
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
       downloads.pause(),
+      browsers.close(),
       draftChange,
       run?.client?.close(),
       helperEngine.close(),

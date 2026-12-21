@@ -1,6 +1,30 @@
+import {isDeepStrictEqual} from 'node:util'
 import { join } from 'node:path'
+import {maskSecrets} from '../core/privacy.mjs'
+import {validArguments} from './arguments.mjs'
 import { pathToFileURL } from 'node:url'
 import { runtimeEnv } from '../agents/clients/adapters.mjs'
+
+export const builtInMcp=row=>['browser','studio_local'].includes(row.name)
+export function contactSummary(row) {
+  const remote=row.transport==='streamable-http'
+  const dest=remote ? new URL(row.url).origin : [row.command,...row.args??[]].map(a=>JSON.stringify(a)).join(' ')
+  return maskSecrets(row.name+' · '+dest).slice(0,1200)
+}
+export function canUseMcp(session,method,payload={}) {
+  if (session?.offline) return false
+  if (session?.access!=='read') return true
+  return method==='mcpInspect' ? payload.builtinOnly===true :
+    method!=='mcpLogin' && payload.name==='studio_local'
+}
+export async function runPanelTool(client,settings,name,args,discovered) {
+  const {tools}=await pages(client,'listTools','tools',settings)
+  const rows=tools.filter(t=>t.name===name)
+  if (rows.length!==1 || (discovered && !isDeepStrictEqual(discovered,rows[0])) || !validArguments({name,parameters:rows[0].inputSchema},args))
+    throw Error('工具或参数已变化，请重新获取工具列表并核对输入。')
+  settings?.signal?.throwIfAborted()
+  return client.callTool({name,arguments:args},settings)
+}
 
 export async function connectMcp(runtime, entry, cwd) {
   const modules = join(
@@ -15,7 +39,7 @@ export async function connectMcp(runtime, entry, cwd) {
     pathToFileURL(join(modules, 'index.mjs'))
   )
   const client = new Client(
-    { name: 'ascend-studio', version: '0.11.0' },
+    { name: 'ascend-studio', version: '0.13.0-fly.3' },
     { versionNegotiation: { mode: 'auto' } },
   )
   let transport

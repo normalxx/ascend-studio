@@ -218,7 +218,7 @@ try {
   await run('今天天气',[['请问哪个城市？','stop']], 'auto', 3, true, {}, browser)
   assert.deepEqual(calls[0].tools.map(t=>t.function.name),['get_weather'])
   const weather = await run('上海',[[weatherCall,'tool_calls'],['未授权联网。','stop']], 'auto', 3, true, {}, browser)
-  assert.equal(weather.state,'completed',weather.error)
+  assert.equal(weather.state,'partial',weather.error)
   assert.equal(approvals,1)
   assert.equal(calls.length,1)
   assert.match(weather.text,/取消联网/)
@@ -264,6 +264,17 @@ try {
     globalThis.fetch = originalFetch
   }
   console.log('PASS weather follow-up, scoped tools, refusal and browser opt-out')
+  history=[]
+  approvals=0
+  allowWeather=false
+  const extra=[{name:'thirdparty',transport:'stdio',command:process.execPath,
+    args:['-e','throw Error("must not start")'],enabled:true}]
+  const blocked=await run('用 thirdparty 工具检查网页',[['完成','stop']],'research',2,true,{},extra)
+  assert.equal(approvals,1)
+  assert.match(toolEvents.find(e=>e.name==='thirdparty').message,/未启动/)
+  assert.equal(blocked.state,'partial')
+  assert.ok(!calls[0].tools?.some(t=>t.function.name.includes('thirdparty')))
+  console.log('PASS third-party MCP refusal prevents startup and false completion')
   console.log(
     'PASS length continuation, overlap, tail, manual resume, privacy, budget, API and partial tool',
   )

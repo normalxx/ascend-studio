@@ -1,12 +1,14 @@
 # Ascend Studio on Apple Silicon
 
-Use native arm64 Node.js 24 with npm, Python 3.12 and Google Chrome for browser tests.
+Use native arm64 Node.js 24 with npm, Python 3.12 and Google Chrome for browser tests. For local inference install Xcode and CMake 3.22 or newer. Follow the [GPU guide](../../../docs/local-inference.md). Metal support in this preview is awaiting native acceptance.
 Run these commands in the repository root. If Python is outside PATH, set
 `ASCEND_PYTHON` to the absolute path of your Python 3.12 executable before setup.
 
 ```sh
 npm ci --ignore-scripts
 npm run setup
+npm run build:graph -- metal
+runtime/ascend/metal/ascend-graph --probe
 npm test
 npm run test:e2e
 npm start
@@ -15,8 +17,10 @@ npm start
 ## Local package
 
 Use a relocatable arm64 Python 3.12 distribution and a standalone Node.js binary.
-The build checks the copied Python environment and signs the app locally.
-Use the path printed by the first command in the second command.
+The build compiles the Metal worker with embedded shaders, stages both upstream
+licenses, and signs the worker and the app locally. Use the path printed by the
+first command in the second command. Set `ASCEND_API_ONLY=1` for both commands
+to omit native inference explicitly.
 
 ```sh
 npm run build:mac
@@ -33,13 +37,16 @@ Connect a local or remote model via API, or use a supported installed CLI for te
 See [client paths](../../../docs/runtime.md). Command+N creates a task, Command+K
 opens the command palette and Command+J toggles the task panel.
 
-Under **Models & API → Download models**, choose a source and a folder. Enable
-**All variants** to see both GGUF sizes. Resume in the same folder. Studio checks
-the SHA-256 of each part. Select **Open download folder**, load the files in a
-server supporting the model architecture and quantization, then use **Add connection**.
-Check the server's memory requirements before downloading. This build provides
-no managed Metal inference, CUDA MTP, DFlash2, Windows ACP executable picker
-or bundled Codex MCP OAuth login.
+Choose a GGUF main model under **Models & API → Download models**. The catalog
+uses a unified memory estimate. Resume in the same folder. After the SHA-256
+checks, select the model in the chat picker. Verify that the worker lists a GPU
+and that the running model reports Metal. Unload releases the process.
+For the packaged GPU checks, put a small local chat GGUF in `ASCEND_GGUF` as an
+absolute path and run `npm run test:mac` again with the app path. Without the
+variable the test reports a skip for actual model inference. Set
+`ASCEND_GRAPH_TOOLS=1` to include the function-call check with a suitable Qwen
+model. No CUDA MTP, DFlash2, Windows ACP executable picker or bundled Codex MCP
+OAuth login is included. Use an API if no Metal device is available.
 
 ![GGUF downloads on Apple Silicon](../../../docs/en/catalog-macos.png)
 
@@ -59,9 +66,13 @@ or bundled Codex MCP OAuth login.
 通过 API 接入本机或远程服务，也可使用已安装的客户端完成文本任务。
 ⌘N 新建任务，⌘K 打开命令面板，⌘J 切换任务面板。
 
-在「模型与 API → 下载模型」选择来源和目录。勾选「显示所有规格」查看两种 GGUF 主模型。
-可在同一目录续传，每个分片都会校验 SHA-256。下载前请确认服务支持对应模型、量化规格和内存需求。
-完成后点「打开下载目录」，由兼容服务加载，再用「添加连接」接入。
-当前尚未集成 Metal 推理、CUDA MTP、DFlash2、Windows ACP 程序选择器或内置 Codex MCP 授权登录。
+本机推理请先安装 Xcode 和 CMake 3.22 或以上，按上文构建并确认探测到了 Metal。
+在「模型与 API → 下载模型」查看统一内存估算，选择主模型并下载。可在同一目录续传，
+每个分片都会校验 SHA-256。随后在对话下方选择并加载 GGUF，确认推理设备为 Metal。
+可用「卸载」释放进程。Mac 不使用 CUDA MTP 或 DFlash2。
+
+构建和测试均设置 `ASCEND_API_ONLY=1` 可跳过本地推理组件。完整验收需在 Apple 芯片
+真机设置 `ASCEND_GGUF` 为本机聊天模型的绝对路径，配合 `npm run test:mac` 检查推理、
+跨进程缓存和桌面交互。当前版本仍待真机验收，未设置模型时的测试仅覆盖基础功能。
 
 ![Mac 版模型下载中心](../../../docs/zh/catalog-macos.png)

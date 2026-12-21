@@ -17,13 +17,15 @@
 
 [Platform selection](../src/platform/index.mjs) enables Windows x64 and
 [Apple Silicon macOS](../src/platform/macos/README.md). Platform modules handle
-executable paths, native windows and device detection. Windows can run optional
-Ascend Core backends. On Mac, verified GGUF downloads are for external servers.
-The pull request workflow runs on Windows.
+executable paths, native windows and device detection. [Native inference](local-inference.md)
+uses a shared worker in `src/models/native`, platform-specific GPU selection, and
+the same request and cache path for Vulkan and Metal. The Windows-specific CUDA
+and streamed MoE runtimes remain separate. Windows CI covers the JS and desktop
+layers. Native GPU acceptance runs separately.
 
-支持 Windows x64 和 Apple 芯片 Mac。平台层负责程序路径、窗口和设备探测。
-Windows 可选装本地推理组件。Mac 可下载校验 GGUF，再通过外部模型服务接入。
-当前 PR 自动检查运行在 Windows。
+平台层负责路径、窗口和设备探测。Vulkan 和 Metal 共享原生推理、请求与缓存逻辑。
+Windows 专用 CUDA 和 MoE 流式加载仍为独立组件。Windows 自动检查与真机 GPU
+验收分开记录，见[验证范围](verification.md)。
 
 ## Checks / 验证
 

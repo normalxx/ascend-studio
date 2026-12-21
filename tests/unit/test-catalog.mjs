@@ -9,7 +9,7 @@ import { downloadModel, inventory } from '../../src/models/download.mjs'
 
 const GiB=1024**3
 const [small,large,draft]=catalog
-assert.deepEqual(catalog.filter(m=>downloadable(m,false)),[small,large])
+assert.deepEqual(catalog.filter(m=>downloadable(m,false)),[small,large,...catalog.filter(m=>m.graph)])
 assert.deepEqual(catalog.filter(m=>downloadable(m,true)),catalog)
 const hw={ram:31*GiB,available:24*GiB,gpu:{total:8*GiB,free:7*GiB},cuda:true}
 assert.equal(suitability(small,hw),'recommended')
@@ -71,14 +71,15 @@ try {
   await link(first,second+'.part')
   await assert.rejects(downloadModel(model,dir,{fetcher}),/conflict/)
   assert.deepEqual(await readFile(first),bytes[0])
-  if (process.platform === 'darwin') {
-    // Verify a complete pair on disk without a network call or a managed engine.
+  {
+    // A managed download registers only after the digest of every shard matches.
     const original = small.parts
     const local = join(dir, small.id)
+    const saved=[]
     const downloads = new ModelDownloads({
       directory: () => dir, broadcast: () => {},
-      models: () => assert.fail('Mac downloads must not read the managed library'),
-      register: () => assert.fail('Mac downloads must not register a managed model'),
+      models: () => saved, cacheRoot:dir,
+      register: paths => saved.push({path:paths[0]}),
     })
     try {
       small.parts = model.parts
@@ -89,16 +90,17 @@ try {
       await downloads.pending
       assert.equal(downloads.status.phase,'done')
       const result = await downloads.list([])
-      assert.equal(result.downloadOnly,true)
-      assert.equal(result.models.length,2)
+      assert.equal(saved.length,1)
+      assert.equal(result.models.length,process.platform==='darwin'?4:6)
       assert.equal(result.models[0].complete,true)
-      assert.equal(result.models[0].registered,undefined)
+      assert.equal(result.models[0].registered,true)
       await writeFile(join(local,'1.gguf'),Buffer.alloc(bytes[1].length))
       downloads.start(item)
       await downloads.pending
       assert.equal(downloads.status.phase,'conflict')
+      assert.equal(saved.length,1)
     } finally { small.parts = original }
-    console.log('PASS macOS download-only verification, no registration and conflict detection')
+    console.log('PASS verified model registration and conflict detection')
   }
   console.log('PASS hardware guidance, pinned downloads, safe redirects, range resume, SHA-256 and collisions')
 }finally{ await rm(dir,{recursive:true,force:true}) }

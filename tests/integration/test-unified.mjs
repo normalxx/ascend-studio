@@ -16,7 +16,9 @@ import {
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
-import { resolve } from 'node:path'
+import { resolve, join } from 'node:path'
+import {mkdtemp,rm,mkdir,readFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
 
 const runtime = resolve(process.argv[2] ?? 'runtime'),
@@ -145,7 +147,16 @@ const server = createServer(async (req, res) => {
         : goal === 'source-b'
           ? 'FACT-B'
           : 'CHECK-C'
-  } else content = 'DONE'
+  } else if(sys.includes('Independently review the supplied artifact'))content='ARTIFACT_REVIEW'
+  else if(mode.startsWith('page'))content='<!doctype html><html><body>ARTIFACT_MARK</body></html>'
+  else if(mode==='project')content='export const label="ARTIFACT_MARK"'
+  else content = 'DONE'
+  const served=['alias','alias-json','page-alias'].includes(mode)?'shared-engine':body.model
+  if(mode==='alias-json'){
+    res.writeHead(200,{'content-type':'application/json'})
+    res.end(JSON.stringify({model:served,choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}))
+    return
+  }
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   for (const [delta, finish_reason] of [
     [{ role: 'assistant', content }, null],
@@ -156,7 +167,7 @@ const server = createServer(async (req, res) => {
         JSON.stringify({
           id: 'cmpl',
           object: 'chat.completion.chunk',
-          model: body.model,
+          model: served,
           choices: [{ delta, index: 0, finish_reason }],
         }) +
         '\n\n',
@@ -249,6 +260,10 @@ try {
   )
   assert.equal(peak, 2)
   assert.equal(flow.tasks[1].model, 'beta')
+  const rendered=JSON.parse(calls.at(-1).raw).messages.map(m=>m.content).join('\n')
+  assert.match(rendered,/The user did not supply these drafts/)
+  assert.match(rendered,/"source":"assistant","task":"T1"/)
+  assert.match(rendered,/"finding":"CHECK-C"/)
   assert(
     calls.at(-1).raw.includes('CHECK-C') &&
       calls
@@ -264,18 +279,150 @@ try {
   )
   const partial = await scenario('fail')
   assert.equal(partial.flow.tasks[2].status, 'skipped')
+  assert.equal(partial.flow.phase,'partial')
   const invalid = await scenario('bad')
   assert.equal(invalid.flow.plan, 'rules')
   await scenario('budget', { budget: 4 })
   assert.equal(calls.length, 4)
-  await scenario('remote', { pool: [pool[0], model('beta', 'review', false)] })
+  await scenario('remote', { pool: [pool[0], model('beta', 'review', false)],ask:async()=>true })
   assert(
     calls.every(
       (c) =>
-        !c.raw.includes('RMB-VIOLET') &&
+        c.raw.includes('RMB-VIOLET')===(c.phase==='final') &&
         (c.phase === 'plan' || c.raw.includes('CSV')),
     ),
   )
+  const revised=[]
+  const trimmed=await scenario('trimmed',{pool:[model('alpha','analysis',false),pool[1]],
+    seed:'BRANCH_TEXT',history:[{role:'user',text:'PRIOR_QUERY'},
+      {role:'assistant',state:'completed',text:'PRIOR_RESULT'}],
+    ask:async row=>{
+      if (!row.detail.includes('生成回答')) return true
+      revised.push(row)
+      const choice=['omit-history','omit-memory','omit-drafts'][revised.length-1]
+      if (!choice) return true
+      assert.ok(row.choices.some(o=>o.id===choice))
+      return {choice}
+    }})
+  assert.equal(revised.length,4)
+  assert.ok(revised[0].preview.includes('BRANCH_TEXT') && revised[0].preview.includes('PRIOR_RESULT'))
+  assert.ok(revised.slice(1).every(r=>r.reviewed && !/BRANCH_TEXT|PRIOR_/.test(r.preview)))
+  assert.ok(revised[1].preview.includes('CSV') && !revised[2].preview.includes('CSV'))
+  assert.ok(revised[2].preview.includes('CHECK-C') && !revised[3].preview.includes('CHECK-C'))
+  assert.equal(calls.filter(c=>c.phase==='final').length,1)
+  assert.ok(!/BRANCH_TEXT|PRIOR_|CSV|FACT-[AB]|CHECK-C/.test(calls.at(-1).raw))
+  assert.ok(calls.at(-1).raw.includes('并行分析报表并交叉验证'))
+  assert.equal(trimmed.flow.transfers.filter(t=>t.phase==='final').length,1)
+  const mixed = [pool[0],model('beta','review',false)]
+  const unused=await scenario('unused',{pool:mixed,ask:()=>assert.fail('unused remote asked')},'告诉我报表单位')
+  assert.equal(calls.length,1)
+  assert.equal(unused.flow.memoryIds.length,2)
+  assert.ok(calls[0].raw.includes('RMB-VIOLET') && !calls[0].raw.includes('不得引用'))
+  const seen=[]
+  await scenario('mixed',{pool:mixed,instructions:'CONSTRAINT',history:[
+    {role:'user',text:'OLD_REQUEST'},{role:'assistant',state:'completed',text:'ORDINARY_HISTORY'},
+    {role:'user',text:'PRIVATE_QUESTION'},{role:'assistant',state:'completed',text:'PRIVATE_RESULT',privateContext:true}
+  ],ask:async r=>{seen.push(r);return true}},'继续并行分析报表并交叉验证')
+  assert.ok(seen.length>0 && seen.every(r=>r.preview.includes('CONSTRAINT') &&
+    r.preview.includes('ORDINARY_HISTORY') && !/PRIVATE_|RMB-VIOLET/.test(r.preview)))
+  assert.ok(calls.filter(c=>c.model==='beta').every(c=>!/PRIVATE_|RMB-VIOLET/.test(c.raw)))
+  assert.ok(calls.at(-1).raw.includes('PRIVATE_RESULT'))
+  for (const stay of [true,false]) {
+    const turns=await scenario('retry',{pool:mixed,
+      ask:async r=>r.preview ? true : stay?{choice:'local'}:true})
+    const remote=calls.filter(c=>c.model==='beta')
+    assert.equal(remote.length,stay?1:2)
+    assert.equal(turns.flow.phase,'completed')
+    assert.deepEqual(turns.flow.tasks[1].attempts.map(a=>a.model),['beta','alpha'])
+  }
+  const allLocal=await scenario('all-local',{pool:mixed,ask:async()=>({choice:'local'})})
+  assert.equal(calls.some(c=>c.model==='beta'),false)
+  assert.equal(allLocal.flow.location,'local')
+  const remotePrimary=model('away','analysis',false)
+  const switchNow=async()=>({choice:'local'})
+  const switched=await scenario('review-after-switch',
+    {pool:[remotePrimary,pool[1]],ask:switchNow},'请并行分析并进行独立复核')
+  assert.equal(switched.flow.phase,'partial')
+  assert(switched.flow.warnings.some(w=>w.includes('独立复核未完成')))
+  assert.equal(switched.flow.answeredBy,'beta')
+  assert.equal(calls.length,5)
+  assert(calls.every(c=>c.model==='beta'))
+  const single=await scenario('standby-workers',
+    {pool:[remotePrimary],standby:pool[0],ask:switchNow})
+  assert.equal(single.flow.phase,'completed')
+  assert.equal(single.flow.answeredBy,'alpha')
+  assert.equal(calls.filter(c=>c.phase==='worker').length,3)
+  assert(calls.every(c=>c.model==='alpha'))
+  assert(single.flow.tasks.every(t=>t.status==='completed'&&t.model==='alpha'))
+  for (const q of ['请做独立复核','Please provide an independent review']) {
+    const two=await scenario('short-independent',{pool},q)
+    assert.equal(two.flow.phase,'completed')
+    assert.equal(new Set(calls.map(c=>c.model)).size,2)
+  }
+  for(const name of ['alias','alias-json']){
+    const same=await scenario(name,{},'请做独立复核')
+    assert.equal(same.flow.phase,'partial')
+    assert(same.flow.warnings.includes('独立复核未完成。'))
+    assert.equal(same.flow.answeredBy,'shared-engine')
+    assert(same.flow.tasks.every(t=>t.model==='shared-engine'))
+  }
+  const omitted=await scenario('omitted',{pool:[remotePrimary,pool[1]],
+    ask:async row=>row.choices?.some(c=>c.id==='omit-drafts')?{choice:'omit-drafts'}:true},
+    '请做独立复核')
+  assert.equal(omitted.flow.phase,'partial')
+  assert(!calls.at(-1).raw.includes('CHECK-C'))
+
+  for(const name of ['page','page-alias','page-denied','page-switch','project']){
+    const root=await mkdtemp(join(tmpdir(),'asc-review-'))
+    const space=join(root,'work')
+    await mkdir(space)
+    const project=name==='project'
+    mode=name
+    calls=[]
+    const useRemote=['page-denied','page-switch'].includes(mode)
+    let latest,output='',approvals=0
+    const c=openUnified({runtime,directory:root,workspace:space,policy:'build',budget:10,servers:[],
+      pool:useRemote?[pool[0],remotePrimary]:pool,
+      notify:e=>{if(e.flow)latest=e.flow;if(e.delta)output+=e.delta},
+      testPreview:async()=>({ok:true,checks:['loaded']}),
+      ask:async row=>{
+        if(!row.transfer)return true
+        approvals++
+        assert(row.preview.includes('ARTIFACT_MARK'))
+        assert(row.detail.includes('独立复核'))
+        return name==='page-switch'?{choice:'local'}:false
+      }})
+    try{
+      const r=await c.run(project?'请并行开发两个模块并独立复核\none.mjs: 写一个常量模块\ntwo.mjs: 写第二个常量模块':
+        '请生成 index.html 并进行独立复核')
+      const status=(project||name==='page')?'completed':'partial'
+      assert.equal(r.status,status)
+      assert.equal(latest.phase,status)
+      assert.equal(approvals,useRemote?1:0)
+      assert(!calls.some(c=>c.model==='away'))
+      assert.equal(output.includes('ARTIFACT_REVIEW'),status==='completed')
+      if (status==='partial')assert(latest.warnings.includes('独立复核未完成。'))
+      else {
+        assert.equal(calls.at(-1).model,'beta')
+        assert(calls.at(-1).raw.includes('ARTIFACT_MARK'))
+        if(project)assert(['one.mjs','two.mjs'].every(s=>calls.at(-1).raw.includes(s)))
+      }
+      for(const path of project?['one.mjs','two.mjs']:['index.html'])
+        assert.match(await readFile(join(space,path),'utf8'),/ARTIFACT_MARK/)
+      console.log('PASS independent artifact review',name,status)
+    } finally {
+      await c.close()
+      await rm(root,{recursive:true,force:true,maxRetries:4})
+    }
+  }
+  let missing
+  const small=openUnified({pool:mixed,policy:'auto',budget:3,workspace,runtime,ask:()=>assert.fail(),
+    notify:e=>{if (e.flow) missing=e.flow}})
+  const before=calls.length
+  assert.equal((await small.run('请做独立复核')).status,'partial')
+  assert.equal(calls.length,before)
+  assert.ok(missing.warnings.some(w=>w.includes('独立复核')))
+  await small.close()
   const direct = await scenario(
     'short',
     {
