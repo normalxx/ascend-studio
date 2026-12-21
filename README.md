@@ -6,7 +6,7 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.13.0-fly.5 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.6 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
 
 In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** tracks text, colored dots and common objects locally. Check the highlight before approving a click. **Live voice** keeps listening across requests until you stop it. Speech cannot approve actions.
 

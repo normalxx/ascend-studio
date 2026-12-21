@@ -352,6 +352,15 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           protocol:row.protocol,status:up.status,requestId:requestId && /^[\w-]{1,100}$/.test(requestId) ? requestId : undefined }
         report(transport)
         const cache=providerCache(row.protocol,report)
+        let announced=false
+        function observeResponse(value) {
+          cache.observe(value)
+          const name=value?.model ?? value?.response?.model ?? value?.message?.model ?? value?.modelVersion
+          if (!announced && typeof name==='string' && /^[\w./:-]{1,100}$/.test(name)) {
+            announced=true
+            report({...transport,servedModel:name})
+          }
+        }
         const type = up.headers.get('content-type') || ''
         if (/text\/html/i.test(type)) {
           await up.body?.cancel()
@@ -362,7 +371,7 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           const v = await up.json()
           const c = v.choices?.[0]
           if (!c?.message || v.error) throw Error('接口未返回有效的聊天消息。')
-          cache.observe(v)
+          observeResponse(v)
           cache.finish()
           const delta = { ...c.message }
           if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((t,index) => ({...t,index}))
@@ -374,7 +383,7 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           return
         }
         const sse = /text\/event-stream/i.test(type)
-        let pending = '', announced = false, done = false, raw = ''
+        let pending = '', done = false, raw = ''
         const decoder = new TextDecoder()
         for await (const chunk of up.body) {
           if (!res.headersSent) res.writeHead(200,{'content-type':type || 'application/json','cache-control':'no-store'})
@@ -397,21 +406,17 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
               if (!data) continue
               let v
               try { v=JSON.parse(data) } catch { continue }
-              cache.observe(v)
+              observeResponse(v)
               const d = v.choices?.[0]?.delta
               if (d?.content || d?.tool_calls?.length || d?.reasoning_content || d?.reasoning ||
                   v.delta || v.candidates?.length || v.type === 'content_block_start' || v.choices?.[0]?.finish_reason) progress()
-              if (!announced && typeof v.model==='string' && /^[\w./:-]{1,100}$/.test(v.model)) {
-                report({...transport,servedModel:v.model})
-                announced=true
-              }
             }
           }
           if (!res.write(chunk)) await once(res,'drain',{signal})
           if (done) break
         }
         if (!res.headersSent) throw Error('接口返回空响应。')
-        if (raw) {try {cache.observe(JSON.parse(raw+decoder.decode()))} catch {}}
+        if (raw) {try {observeResponse(JSON.parse(raw+decoder.decode()))} catch {}}
         cache.finish()
         res.end()
       } finally {

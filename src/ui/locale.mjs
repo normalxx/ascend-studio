@@ -399,6 +399,8 @@ const labels = {
   "分析": "Analysis",
   "代码": "Code",
   "复核": "Review",
+  "独立复核": "Independent review",
+  "独立复核未完成。": "Independent review was not completed.",
   "自动协作": "Automatic collaboration",
   "复杂开发任务在独立目录并行改码和执行测试。审核合并差异后写回项目。远程模型会接收任务相关代码，请仅选择可信服务。": "Workers edit and test in separate folders. Review the merged diff before applying changes. Only select providers you trust with project code.",
   "本地协作 ·": "Local partner ·",

@@ -1,8 +1,18 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.5 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+The first section covers the 0.13.0-fly.6 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
+
+## Windows 0.13.0-fly.6
+
+This update addresses independent review. The loopback integration tests exercise two API names resolving to one reported model, both streaming and JSON, plus removal of drafts before the final answer. These cases must remain partial. Provider-reported names are compared within the same service. If the service supplies no usable model name, Studio can only compare the configured names. Distinct underlying weights cannot be verified from API labels.
+
+For an explicit independent review, the standalone HTML and multi-file workflows reserve a different reviewer and submit the generated HTML or combined diff. A cloud reviewer requires its own transfer approval. Failed or denied review leaves a partial result. A completed review can contain findings. The user still controls file approval.
+
+Run `node tests/integration/test-unified.mjs` after setup. The examples use temporary workspaces, a loopback model service and a stubbed HTML preview. The prior [hardware measurements](qwen4.md#preview-0130-fly5) belong to .5. No changes to GPU kernels were made in .6.
+
+本版复核测试覆盖同服务的模型别名、移除协作草稿、拒绝外发和中途切换本机模型。独立复核会检查最终网页或多文件补丁。若服务不返回实际模型名，Studio 只能依据配置判断，无法证明两套权重确实不同。下方历史性能数据来自上一版。
 
 ## Windows 0.13.0-fly.5
 

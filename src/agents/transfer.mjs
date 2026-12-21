@@ -2,7 +2,7 @@ import {maskSecrets} from '../core/privacy.mjs'
 import {estimate} from '../core/context.mjs'
 
 const phases={plan:'拆解任务',worker:'协作分析',final:'生成回答',verify:'验证项目',
-  develop:'编写与修复',page:'生成与测试页面',memory:'提取记忆'}
+  develop:'编写与修复',review:'独立复核',page:'生成与测试页面',memory:'提取记忆'}
 const switched=()=>Object.assign(Error('余下任务已切至本机。'),{code:'LOCAL_ONLY'})
 
 export function historyFor(history,privateAllowed) {
@@ -22,7 +22,7 @@ export function transferScope(body,meta={}) {
   if (meta.history) tags.push('对话参考')
   if (meta.memory) tags.push('共享记忆')
   if (meta.derived) tags.push('协作产出')
-  if (['develop','page','verify'].includes(meta.phase)) tags.push('项目材料')
+  if (['develop','page','review','verify'].includes(meta.phase)) tags.push('项目材料')
   if (body.tools?.length || body.functions?.length) tags.push('工具定义')
   if (/"(?:role|type)"\s*:\s*"(?:tool|function_call_output|tool_result)"|"functionResponse"\s*:/.test(wire))
     tags.push('工具结果')
@@ -76,7 +76,7 @@ export function transferGate({ask,pool,signal,flow,publish,localOnly=false,acces
     const name=m.service || m.model
     const key=JSON.stringify([m.id,name,m.model,m.protocol,m.endpoint,meta.phase,data.tags])
     const reuse=access!=='ask' && !m.account && !meta.revised && !data.large && !data.tags.includes('工具结果')
-      && !['develop','page','memory','verify'].includes(meta.phase)
+      && !['develop','page','memory','review','verify'].includes(meta.phase)
     const covered=reuse && grants.get(key)>=data.bytes
     if (!covered) {
       const revisions=(meta.optional ?? []).map(key=>({

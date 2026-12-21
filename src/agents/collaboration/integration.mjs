@@ -400,6 +400,7 @@ async function publishChanges(opts, original, merged) {
   )
   if (patches.join('\n').length > 110000)
     throw Error('合并变更过大，请分批提交。')
+  const reviewed=await opts.reviewArtifact?.({patches})
   if (
     !(await ask({
       title: '验证通过 · 合并 ' + changes.length + ' 份文件',
@@ -454,7 +455,7 @@ async function publishChanges(opts, original, merged) {
     )
   }
   for (const change of saved) notify({ type: 'agent:change', change })
-  return saved.map((c) => c.path)
+  return {paths:saved.map((c) => c.path),reviewed}
 }
 
 // Derive a compact projection for SQLite adapters from public project data.
@@ -1343,7 +1344,8 @@ export async function develop(opts) {
     for (const [path, required] of requiredByFile)
       await call({ op: 'required', code: merged.get(path), required })
     emit('reviewing')
-    flow.saved = await publishChanges(opts, original, merged)
+    const saved=await publishChanges(opts, original, merged)
+    flow.saved=saved.paths
     const summary =
       '已合并 **' +
       flow.saved.length +
@@ -1365,9 +1367,9 @@ export async function develop(opts) {
         )
         .join('\n')
     notify({ type: 'agent:delta', delta: summary })
-    flow.phase = 'completed'
+    flow.phase = saved.reviewed===false?'partial':'completed'
     publish()
-    return { status: 'completed', verified: flow.verified, paths: flow.saved }
+    return { status: flow.phase, verified: flow.verified, paths: flow.saved }
   } finally {
     if (observations.length && !signal.aborted)
       await call({ op: 'record', stats, rows: observations }).catch(() =>

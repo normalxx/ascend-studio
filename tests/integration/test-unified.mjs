@@ -16,7 +16,9 @@ import {
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
-import { resolve } from 'node:path'
+import { resolve, join } from 'node:path'
+import {mkdtemp,rm,mkdir,readFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
 
 const runtime = resolve(process.argv[2] ?? 'runtime'),
@@ -145,7 +147,16 @@ const server = createServer(async (req, res) => {
         : goal === 'source-b'
           ? 'FACT-B'
           : 'CHECK-C'
-  } else content = 'DONE'
+  } else if(sys.includes('Independently review the supplied artifact'))content='ARTIFACT_REVIEW'
+  else if(mode.startsWith('page'))content='<!doctype html><html><body>ARTIFACT_MARK</body></html>'
+  else if(mode==='project')content='export const label="ARTIFACT_MARK"'
+  else content = 'DONE'
+  const served=['alias','alias-json','page-alias'].includes(mode)?'shared-engine':body.model
+  if(mode==='alias-json'){
+    res.writeHead(200,{'content-type':'application/json'})
+    res.end(JSON.stringify({model:served,choices:[{message:{role:'assistant',content},finish_reason:'stop'}]}))
+    return
+  }
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   for (const [delta, finish_reason] of [
     [{ role: 'assistant', content }, null],
@@ -156,7 +167,7 @@ const server = createServer(async (req, res) => {
         JSON.stringify({
           id: 'cmpl',
           object: 'chat.completion.chunk',
-          model: body.model,
+          model: served,
           choices: [{ delta, index: 0, finish_reason }],
         }) +
         '\n\n',
@@ -347,6 +358,62 @@ try {
     const two=await scenario('short-independent',{pool},q)
     assert.equal(two.flow.phase,'completed')
     assert.equal(new Set(calls.map(c=>c.model)).size,2)
+  }
+  for(const name of ['alias','alias-json']){
+    const same=await scenario(name,{},'请做独立复核')
+    assert.equal(same.flow.phase,'partial')
+    assert(same.flow.warnings.includes('独立复核未完成。'))
+    assert.equal(same.flow.answeredBy,'shared-engine')
+    assert(same.flow.tasks.every(t=>t.model==='shared-engine'))
+  }
+  const omitted=await scenario('omitted',{pool:[remotePrimary,pool[1]],
+    ask:async row=>row.choices?.some(c=>c.id==='omit-drafts')?{choice:'omit-drafts'}:true},
+    '请做独立复核')
+  assert.equal(omitted.flow.phase,'partial')
+  assert(!calls.at(-1).raw.includes('CHECK-C'))
+
+  for(const name of ['page','page-alias','page-denied','page-switch','project']){
+    const root=await mkdtemp(join(tmpdir(),'asc-review-'))
+    const space=join(root,'work')
+    await mkdir(space)
+    const project=name==='project'
+    mode=name
+    calls=[]
+    const useRemote=['page-denied','page-switch'].includes(mode)
+    let latest,output='',approvals=0
+    const c=openUnified({runtime,directory:root,workspace:space,policy:'build',budget:10,servers:[],
+      pool:useRemote?[pool[0],remotePrimary]:pool,
+      notify:e=>{if(e.flow)latest=e.flow;if(e.delta)output+=e.delta},
+      testPreview:async()=>({ok:true,checks:['loaded']}),
+      ask:async row=>{
+        if(!row.transfer)return true
+        approvals++
+        assert(row.preview.includes('ARTIFACT_MARK'))
+        assert(row.detail.includes('独立复核'))
+        return name==='page-switch'?{choice:'local'}:false
+      }})
+    try{
+      const r=await c.run(project?'请并行开发两个模块并独立复核\none.mjs: 写一个常量模块\ntwo.mjs: 写第二个常量模块':
+        '请生成 index.html 并进行独立复核')
+      const status=(project||name==='page')?'completed':'partial'
+      assert.equal(r.status,status)
+      assert.equal(latest.phase,status)
+      assert.equal(approvals,useRemote?1:0)
+      assert(!calls.some(c=>c.model==='away'))
+      assert.equal(output.includes('ARTIFACT_REVIEW'),status==='completed')
+      if (status==='partial')assert(latest.warnings.includes('独立复核未完成。'))
+      else {
+        assert.equal(calls.at(-1).model,'beta')
+        assert(calls.at(-1).raw.includes('ARTIFACT_MARK'))
+        if(project)assert(['one.mjs','two.mjs'].every(s=>calls.at(-1).raw.includes(s)))
+      }
+      for(const path of project?['one.mjs','two.mjs']:['index.html'])
+        assert.match(await readFile(join(space,path),'utf8'),/ARTIFACT_MARK/)
+      console.log('PASS independent artifact review',name,status)
+    } finally {
+      await c.close()
+      await rm(root,{recursive:true,force:true,maxRetries:4})
+    }
   }
   let missing
   const small=openUnified({pool:mixed,policy:'auto',budget:3,workspace,runtime,ask:()=>assert.fail(),
