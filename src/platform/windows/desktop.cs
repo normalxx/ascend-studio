@@ -193,8 +193,12 @@ partial class Bridge {
     }
 
     static System.Speech.Synthesis.SpeechSynthesizer voice;
+    static bool Speaking() {
+        try {return voice!=null && voice.State==System.Speech.Synthesis.SynthesizerState.Speaking;}
+        catch(ObjectDisposedException){return false;}
+    }
     static object Say(Input q) {
-        if(speech!=null)throw new Exception("LISTENING");
+        // While listening, accept only the fixed status phrases below.
         if(voice==null)voice=new System.Speech.Synthesis.SpeechSynthesizer();
         var v=voice.GetInstalledVoices().FirstOrDefault(x=>x.Enabled&&x.VoiceInfo.Culture.Name==q.language);
         if(v==null)throw new Exception("NO_LANGUAGE");
@@ -229,8 +233,16 @@ partial class Bridge {
             engine.LoadGrammar(new Grammar(stop){Priority=12});
             if(input==null)engine.SetInputToDefaultAudioDevice();
             else engine.SetInputToWaveStream(input);
-            engine.SpeechHypothesized+=(s,e)=>{if(speech==s)Send(new {eventName="partial",text=Trim(e.Result.Text,600)});};
-            engine.SpeechRecognized+=(s,e)=>{if(speech==s)Send(new {eventName="phrase",text=Trim(e.Result.Text,600)});};
+            engine.SpeechHypothesized+=(s,e)=>{
+                if(speech==s&&!Speaking())Send(new {eventName="partial",text=Trim(e.Result.Text,600)});
+            };
+            engine.SpeechRecognized+=(s,e)=>{
+                if(speech!=s)return;
+                var text=Trim(e.Result.Text,600);
+                bool stopNow=System.Text.RegularExpressions.Regex.IsMatch(text.Trim(),
+                    @"^(停止|取消|stop|cancel)[。.!！]?$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if(!Speaking() || stopNow)Send(new {eventName="phrase",text=text});
+            };
             engine.RecognizeCompleted+=(s,e)=>{if(speech==s)Send(new {eventName="voiceEnd"});};
             speech=engine;
             engine.RecognizeAsync(RecognizeMode.Multiple);
@@ -295,6 +307,7 @@ partial class Bridge {
             }
         }
         Silence();
+        CloseDetector();
         if(voice!=null)voice.Dispose();
     }
 }

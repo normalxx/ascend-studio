@@ -83,8 +83,8 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
         $('catalog-draft-note').textContent=tr('本机直接使用 GGUF 主模型，已跳过草稿头。')
       }
       if (!hw.cuda && !root.macOS) $('catalog-note').textContent = tr('GGUF 使用 Vulkan 加载，自动检测可用设备。')
-      if (hw.vulkan && !root.macOS && !hw.shared && hw.gpu && hw.gpu.total<7.5*2**30)
-        note.textContent=tr('显存较小，优先选择 4B。Vulkan 可按空闲显存分配模型层。')
+      if (hw.vulkan && !root.macOS && !hw.shared && data.models.some(m=>m.id===data.suggested && m.graph))
+        note.textContent=tr('根据当前空闲显存推荐模型，Vulkan 会自动分配模型层。')
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
         root.macOS ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),

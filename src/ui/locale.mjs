@@ -165,7 +165,7 @@ const labels = {
   "未检测到本地推理后端，下载后需另行安装。": "Install a local runtime to run this model after download.",
   "当前内存或显存较紧张，建议先释放资源。": "Free RAM or VRAM before loading.",
   "部分层在 GPU 运行，其余使用内存。":"Some layers run on the GPU. Others use system memory.",
-  "显存较小，优先选择 4B。Vulkan 可按空闲显存分配模型层。":"Start with 4B on smaller GPUs. Vulkan places layers according to available VRAM.",
+  "根据当前空闲显存推荐模型，Vulkan 会自动分配模型层。":"Recommendations use current free VRAM. Vulkan places layers automatically.",
   "内存或显存可能不足。": "RAM or VRAM may be insufficient.",
   "显存或后端兼容性待确认。": "GPU memory or backend compatibility is unverified.",
   "磁盘空间不足，请更改目录。": "Insufficient disk space. Choose another folder.",

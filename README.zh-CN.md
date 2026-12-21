@@ -6,9 +6,11 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.13.0-fly.4 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.4/Ascend-Studio-0.13.0-fly.4-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.4/Ascend-Studio-0.13.0-fly.4-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.13.0-fly.5 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe.sha256)
 
-在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。选中 **看图定位** 可识别文字和追踪彩色圆点。开启 **语音对话** 后，听写停顿会触发规划，执行仍需确认。RTX 40 系列建议选用 Q4_K_M GGUF 直读，受支持的 RTX 50 系列可以使用完整 NVFP4 包。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
+在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。**看图定位** 可在本机识别文字、彩色圆点和常见物体。请先标注核对，再确认点击。**语音对话** 支持连续下达指令和说“停止”，语音不能代替审批。
+
+Windows 版支持 GGUF 直读，兼容硬件还可加载 NVFP4 完整包并使用 DFlash2。加载时按当前空闲显存计算上下文上限，Qwen4 完整包可随任务动态分配 INT8 KV 和专家缓存。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
 
 下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
 这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、

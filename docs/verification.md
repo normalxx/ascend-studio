@@ -1,8 +1,31 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.4 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+The first section covers the 0.13.0-fly.5 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
+
+## Windows 0.13.0-fly.5
+
+All inference used local models or loopback. The desktop had one RTX 5060 Ti with 8 GB VRAM and 32 GB system memory. No 16 GB or physical Ada result is implied. See [CUDA results and limits](qwen4.md#preview-0130-fly5) for the six original inputs, live memory counters and a second CUDA allocation. The suite includes 18 unit, nine integration and one end-to-end test files.
+
+### CLI latency
+
+A native Codex executable ran with a fresh home directory, no credentials, disabled tools and a temporary provider pointed at the local Qwen4 Responses endpoint. The control used direct Chat Completions with thinking disabled. Run `node tests/hardware/cli-loopback.mjs` on a dedicated Windows machine with `ASCEND_TEST_NVFP4` set. This isolates the two request paths, including their different templates. It does not measure a hosted provider or an authenticated session.
+
+| Same question, three runs | Input / output tokens | Median first model text | Median total |
+|---|---:|---:|---:|
+| Direct local API | 41 / 3 | 328 ms | 383 ms |
+| Codex → local API | 5,489 / 3 | 955 ms | 1,006 ms |
+
+All six answers were 79. A repeat using the checked-in harness while packaging was in progress produced 388 ms vs 1,195 ms medians, with 41 vs 5,486 input tokens. Prompt size may vary with the temporary directory and CLI version. Excludes initial model load. Each CLI turn starts a process. The first event can be session setup. Studio's signed-in text adapter waits for final validation and process exit before delivering text. That time can include generation and cleanup. Do not interpret the first model delta as the time a user sees the answer.
+
+### Vision and speech
+
+The test guide is [here](windows-desktop.md). An isolated Chrome canvas exercises OCR, tracking, two differently colored moving dots and a moving photo with a dog and bicycle. Click acceptance uses only the dog's region. Ambiguous, missing and resized targets must block execution. On a different white-dog photo, an earlier detector incorrectly reported a cat. After adding confidence checks, five small views yielded no object. Five enlarged views yielded a dog. Small objects and similar classes remain error-prone. This is a fixed-vocabulary detector.
+
+A single synthesized Mandarin recording went through Windows speech recognition, including interim text, two commands and a stop phrase. The Chrome panel replayed the SAPI phrases into a local Qwen4 session with a fixture bridge. One listen operation produced two successive plans and two status requests. The stop phrase closed the panel without an approved click. Session tests cover correction during planning, invalidation of an approval and refusal of voice-only execution. No physical microphone, ambient noise or acoustic echo test was performed.
+
+同一台 Windows 电脑完成显存压力、CUDA、视觉和离线语音测试。直连和 Codex 本地回环均使用已加载的 Qwen4。表格比较不同请求路径的总耗时，包含客户端附加的输入，不代表云端账号速度。小图可能识别错误或直接没有候选，点击前请核对标注。语音为合成音频，未测试真实麦克风。
 
 ## Windows 0.13.0-fly.4
 

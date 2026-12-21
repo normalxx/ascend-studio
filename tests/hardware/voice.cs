@@ -13,7 +13,12 @@ partial class Bridge {
             var voice=synth.GetInstalledVoices().First(v=>v.Enabled&&v.VoiceInfo.Culture.Name=="zh-CN");
             synth.SelectVoice(voice.VoiceInfo.Name);
             synth.SetOutputToWaveStream(input);
-            synth.Speak("点击红点");
+            var script=new PromptBuilder(new System.Globalization.CultureInfo("zh-CN"));
+            foreach(var phrase in new[]{"点击红点","点击蓝点","停止"}) {
+                script.AppendText(phrase);
+                script.AppendBreak(TimeSpan.FromMilliseconds(1500));
+            }
+            synth.Speak(script);
             synth.SetOutputToNull();
             input.Position=0;
             var output=Console.Out;
@@ -28,7 +33,7 @@ partial class Bridge {
             } finally { Silence(); Console.SetOut(output); }
             var result=log.ToString();
             Console.WriteLine(result);
-            if(!result.Contains("phrase")||!result.Contains("红点")||!result.Contains("voiceEnd"))
+            if(!result.Contains("phrase")||!result.Contains("红点")||!result.Contains("蓝点")||!result.Contains("停止")||!result.Contains("voiceEnd"))
                 throw new Exception("Speech round trip did not preserve the requested target");
         }
     }

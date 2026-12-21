@@ -116,3 +116,36 @@ await assert.rejects(v('say',{task:'user text'}),/UNSUPPORTED/)
 await v('say',{task:'done'})
 visualSession.close()
 console.log('PASS vision single target, guide, trusted coordinates, restricted speech and one-use execution')
+
+const voiceOps=[]
+let pendingPlan
+const started=new Promise(resolve=>{pendingPlan=resolve})
+const live=new DesktopSession({
+  async call(op){voiceOps.push(op);return op==='read'?nodes:true},close(){}
+},()=>{},async(_,task,n,signal)=>{
+  if(task==='slow'){
+    pendingPlan()
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+  }
+  return parseActions('[["click","OK"]]',n,true)
+})
+const talk=(op,fields={})=>live.handle({op,...fields},active,'ask')
+try {
+  await talk('select',{window:'d'.repeat(32)})
+  await talk('listen',{continuous:true})
+  const oldPlan=await talk('plan',{task:'first'})
+  assert.equal(live.speech({eventName:'partial',text:'correction'}),false)
+  await assert.rejects(talk('execute',oldPlan),/EXPIRED/)
+  const planning=talk('plan',{task:'slow'})
+  await started
+  assert.equal(live.speech({eventName:'phrase',text:'approve'}),false)
+  await assert.rejects(planning,{name:'AbortError'})
+  assert(!voiceOps.includes('click'))
+  const nextPlan=await talk('plan',{task:'next'})
+  await talk('say',{task:'planned'})
+  await talk('execute',nextPlan)
+  assert.equal(voiceOps.filter(op=>op==='click').length,1)
+  assert.equal(live.speech({eventName:'phrase',text:'停止'}),true)
+} finally {live.close()}
+assert.equal(live.speech({eventName:'phrase',text:'stop'}),false)
+console.log('PASS voice correction revokes approval, interrupts planning and never approves execution')

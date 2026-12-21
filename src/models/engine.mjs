@@ -4,10 +4,11 @@ import { mkdir, realpath } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { loopbackPort, ownedProcess } from '../core/process.mjs'
 import { prepareMtp } from './mtp.mjs'
+import {packBudget,ggufContext} from './vram.mjs'
 import {qwen4Device} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
 import {GraphWorker} from './graph-worker.mjs'
-import {graphPath} from '../platform/graph.mjs'
+import {graphPath,graphContext} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
 import { startLocalApi } from './qwen4-http.mjs'
 import { platform } from '../platform/index.mjs'
@@ -92,7 +93,8 @@ export class AscendCore {
       return this.startPacked(profile,context)
     }
     const qwen=profile.family==='qwen4'
-    const mode=qwen && platform.windowsIntegrations ? qwen4Device(await this.cudaInfo()):null
+    const gpu=qwen && platform.windowsIntegrations ? await this.cudaInfo():null
+    const mode=qwen && platform.windowsIntegrations ? qwen4Device(gpu):null
     // Ada runs the original routed quantization. An NVFP4 draft is not portable.
     if (qwen && mode && mode!=='nvfp4') {
       model={...model,mtp:undefined,directGGUF:true}
@@ -129,7 +131,8 @@ export class AscendCore {
       for (const route of routes) {
         try {
           if (route==='graph') return await this.startGraph(backend,adapter,profile,context)
-          return await this.startCoreBackend(backend,model,profile,context,adapter)
+          const effective=qwen && backend==='cuda'?ggufContext(gpu,context):context
+          return await this.startCoreBackend(backend,model,profile,effective,adapter)
         } catch (error) {
           await this.stopWorkers()
           if (epoch !== this.generation) throw error
@@ -141,7 +144,8 @@ export class AscendCore {
     throw Error(failed.join('\n'))
   }
 
-  async startGraph(backend, adapter, profile, context) {
+  async startGraph(backend, adapter, profile, requested) {
+    const context=graphContext(profile,adapter,requested,backend)
     const epoch = this.generation
     const host = graphPath(this.runtime,backend)
     const logDir = join(this.state,'logs')
@@ -153,7 +157,7 @@ export class AscendCore {
       executionPath:'ascend-graph-'+backend, setup:()=>worker.start(profile,context,backend,adapter)})
   }
 
-  async startPacked(profile, context) {
+  async startPacked(profile, requested) {
     const epoch = this.generation
     const host = platform.qwen4Host(this.runtime)
     if (!existsSync(host)) throw Error('未安装 Qwen4 DFlash2 运行时。')
@@ -164,9 +168,10 @@ export class AscendCore {
     await mkdir(logDir,{recursive:true})
     const logFile = join(logDir,'qwen4-'+Date.now()+'.log')
     if (epoch !== this.generation) throw Error("Startup cancelled")
+    const {context}=packBudget(gpu,requested)
     const worker = new Qwen4Worker(host,this.options(host),logFile)
     return this.startWorker({worker,backend:'cuda',profile,context,logFile,epoch,
-      executionPath:packFamily,setup:()=>worker.start(profile.path,context,gpu)})
+      executionPath:packFamily,setup:()=>worker.start(profile.path,requested,gpu,()=>this.cudaInfo())})
   }
 
   async startWorker({worker,backend,profile,context,logFile,epoch,executionPath,setup}) {
@@ -262,6 +267,7 @@ export class AscendCore {
     ]
     const options = this.options(host)
     if (backend === 'cuda' && profile.family === 'qwen4') {
+      options.env.ASCEND_VRAM_FREE='device'
       // The native writer keys the cache by the full shard set and expert layout.
       // Keep it separate from legacy caches and from conversation KV data.
       // In draft mode the native automatic policy skips main-weight conversion.

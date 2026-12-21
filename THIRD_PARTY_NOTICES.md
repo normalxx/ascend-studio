@@ -6,6 +6,7 @@ The project license covers original Ascend Studio work. Software from other auth
 | --- | --- |
 | Icon geometry in `src/ui/vendor/icons.mjs` | [Lucide](https://github.com/lucide-icons/lucide) and Feather-derived artwork, [license and attribution](licenses/lucide.txt) |
 | Bundled renderer in `src/ui/vendor/markdown.mjs` | [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3, [MIT](licenses/markdown-it-LICENSE.txt) |
+| Windows object detection | [YOLOX-S 640](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox) from OpenCV Zoo, [Apache-2.0](licenses/yolox-LICENSE.txt), unmodified ONNX weights in the Windows installer |
 | TeX to MathML in `src/ui/vendor/katex.mjs` | [KaTeX](https://github.com/KaTeX/KaTeX) 0.19.1, [MIT](licenses/katex-LICENSE.txt) |
 | URL and entity code in the renderer | [mdurl](licenses/mdurl-LICENSE.txt) and [entities](licenses/entities-LICENSE.txt) |
 | Bundle helpers | [Rolldown](licenses/rolldown-LICENSE.txt) and [Oxc runtime](licenses/oxc-project-runtime-LICENSE.txt) |

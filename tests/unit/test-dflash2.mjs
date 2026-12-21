@@ -47,10 +47,8 @@ assert.deepEqual(qwen4Args('a b.ascend',packContext),[
 assert.throws(()=>qwen4Args('x',66662))
 const card={total:8192*2**20,free:7000*2**20,capability:12}
 assert.deepEqual(qwen4Args('x',8192,card).slice(-4),['--adapt-swaps','64','--vram-reserve-mib','256'])
-assert.deepEqual(qwen4Args('x',66661,{...card,free:7440*2**20}).slice(-4),
-  ['--adapt-swaps','64','--vram-reserve-mib','348'])
-for(const patch of [{total:16384*2**20},{free:8000*2**20},{free:6000*2**20},{capability:9}])
-  assert.deepEqual(qwen4Args('x',8192,{...card,...patch}),qwen4Args('x',8192))
+assert.deepEqual(qwen4Args('x',8192,{...card,total:16384*2**20}),qwen4Args('x',8192,card))
+assert.deepEqual(qwen4Args('x',8192,{...card,free:NaN}),qwen4Args('x',8192))
 assert.throws(()=>requestLine({ids:[1],max:9,seed:'121\nSTOP'},10))
 assert.throws(()=>requestLine({ids:[1,2],max:9},10))
 assert.equal(requestLine({ids:[1,2],max:8,temperature:0.6,seed:121},10),

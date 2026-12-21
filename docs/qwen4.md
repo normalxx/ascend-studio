@@ -38,11 +38,11 @@ On Windows, Studio checks the compute capability reported by the driver. The bun
 | Desktop GPU | VRAM | CUDA path for Qwen4-35B | Residency policy |
 | --- | --- | --- | --- |
 | [RTX 4060 family](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) | 8 GB, also 16 GB on Ti | Ada · original GGUF | Native allocation, no NVFP4 or converted MTP |
-| [RTX 5060 family](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/) | 8 GB, also 16 GB on Ti | Blackwell · NVFP4 pack or GGUF | Automatic sizing. The desktop adjustment below applies only to eligible 8 GB devices |
+| [RTX 5060 family](https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/) | 8 GB, also 16 GB on Ti | Blackwell · NVFP4 pack or GGUF | Free VRAM, requested context and native allocation |
 
-The 16 GB configurations have selection tests only. More VRAM can hold more experts, but does not add hardware FP4 instructions. Studio checks total memory separately from currently free memory.
+The 16 GB configurations have selection tests only. More VRAM can hold more experts, but does not add hardware FP4 instructions. Studio samples the primary GPU at load time. It caps the requested context using available memory and an estimate of the model's working set. Reload to reclaim context after freeing other GPU allocations. For the full Qwen4 pack, short contexts can use segmented expert resizing between turns. Longer contexts use elastic INT8 KV and trade expert slots for KV as the sequence grows. The two modes are mutually exclusive. Direct GGUF uses the native placement planner. Discrete Vulkan uses its own adapter budget.
 
-4060 Ti 与 5060 Ti 都有 8 GB 和 16 GB 两种规格。显存影响专家驻留空间，架构决定能否走硬件 FP4。16 GB 卡使用引擎自动预算，即使只剩 7 GB 空闲，也不会套用 8 GB 卡参数。16 GB 两种配置均只做了选路回归，未在实卡上测速。
+4060 Ti 与 5060 Ti 都有 8 GB 和 16 GB 两种规格。显存影响专家驻留空间，架构决定能否走硬件 FP4。加载时按当前空闲显存估算上下文上限，释放显存后重新加载可恢复更长窗口。完整包按预算选择短上下文的分段专家调整或长上下文的弹性 KV。GGUF 直读由原生服务调度，Vulkan 使用所选设备的显存。16 GB 两种配置均只做了选路回归，未在实卡上测速。
 
 If Auto encounters a complete pack on an incompatible device, it can switch to a single registered compatible GGUF. With no match or more than one match, choose a main GGUF explicitly. The pack cannot be converted back to GGUF. Other known unsupported CUDA architectures use an available Vulkan backend in Auto. If device capability is unknown, Studio can try the GGUF route without FP4. Selecting CUDA explicitly never silently changes an NVFP4 pack into a different model.
 
@@ -183,13 +183,32 @@ external folder of six matching output token arrays in JSON format
 草稿接受数、初始驻留槽数与推理计时。可指定原始输出目录逐个核对生成的词元。
 预填充统计输入速度，生成题统计解码速度，均不计模型启动和界面耗时。
 
+### Preview 0.13.0-fly.5
+
+Windows x64, RTX 5060 Ti (8 GB), 32 GB system RAM, Qwen4-35B-A3B NVFP4, INT8 KV, DFlash2 window 8 and 66,661 context. Both runs use the same six input token arrays. Prompt caches off. Sampled tasks use temperature 0.6, top-p 0.95, top-k 20 and seed 121. Prefill and ordered JSON use greedy sampling. Rates exclude model load and UI time. Each column is one run on the same desktop. The long-context scheduler now applies up to 64 replacements every two decode windows.
+
+| Task | Input tokens | Output tokens .4 / .5 | .4 tok/s | .5 tok/s | Earlier target |
+|---|---:|---:|---:|---:|---:|
+| Conversation | 38 | 784 / 1,025 | 101.87 | 94.19 | 110.54 |
+| 16K prefill | 16,676 | 32 / 32 | 7,592.77 | 7,751.23 | 7,760.97 |
+| 64K prefill | 66,617 | 1 / 1 | 8,481.60 | 8,528.18 | 8,746.75 |
+| Ordered JSON | 98 | 7,230 / 7,230 | 236.33 | 239.06 | 254.56 |
+| English | 19 | 1,200 / 890 | 102.94 | 106.91 | 107.19 |
+| Chinese | 47 | 595 / 525 | 77.08 | 78.00 | 82.55 |
+
+For both prefill rows and ordered JSON, output hashes match the earlier reference. The JSON validation checked all 200 records. The .4 English answer reached its limit. Sampled outputs differ across runs. The table does not establish a speedup on arbitrary tasks. Conversation was slower and all six results remain below the earlier target.
+
+On the long run the native worker grew KV to 66,664 physical cells (including alignment), reducing 1,846 expert slots to 1,407. It returned to 1,818 slots by the end. A separate real CUDA allocation left 5,000 MiB free at startup. The worker reduced the requested 66,661 ceiling to 38,912 and served a short arithmetic query with 709 slots. We did not fill that entire reduced context. A separate 8,192-token test forced an increased reserve between requests. Slots fell from 1,829 to 1,668, then automatically returned to 1,829 without relaunch. Run `node tests/hardware/elastic.mjs 8192` with the same runtime and NVFP4 environment variables.
+
+本轮对照使用同一台机器和六组原始输入，每种设置各跑一次。预填行按输入速度计算，其他行按生成速度计算。两项预填和结构化题的输出哈希与历史记录一致，抽样题输出长度和内容有变化。对话变慢，六项均未超过历史目标。显存压力测试使用真实 CUDA 分配，验证了启动时缩短上下文、短请求成功和进程内专家槽位回收恢复，未在受压状态下填满缩短后的窗口。
+
 ### Preview 0.13.0-fly.4
 
 Qwen4-35B-A3B, complete NVFP4 model, Windows x64, RTX 5060 Ti 8 GB, 32 GB RAM. All four trials used a 66,661-token context, INT8 KV, DFlash2 window 8, automatic prefill and expert sizing. Both caches were disabled. The six input hashes were checked. The 200 ordered JSON records and all 7,230 output token IDs matched the reference. Conversation and prose used the same seed 121, temperature 0.6, top-p 0.95 and top-k 20. Their output lengths and token sequences can vary.
 
 - A used the previous preview's desktop policy, reserving 256 MiB with 1,717 expert slots.
 - B reduced the reserve to 192 MiB. C combined that change with a 64-expert adaptive replacement budget. D restored the 256 MiB reserve while keeping the budget at 64. B, C and D each selected 1,723 slots.
-- D ships only for the eligible 8 GiB desktop profile in [the launcher](../src/models/qwen4-worker.mjs). It retained the larger memory margin and improved the fixed JSON run. Conversation, Chinese and 64K prefill were slower than A. This is a single sample per setting, with other desktop allocations present.
+- In .4, D applied only to eligible 8 GiB desktop profiles. It retained the larger memory margin and improved the fixed JSON run. Conversation, Chinese and 64K prefill were slower than A. This is a single sample per setting, with other desktop allocations present.
 
 Rates in tokens/s measure engine prefill for 16K and 64K and decode for the other cases. They exclude load time, speech, approvals and interaction. Historical values are from a separate reference session.
 

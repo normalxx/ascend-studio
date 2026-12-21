@@ -52,7 +52,7 @@ try {
   assert.match(await dialog.innerText(),/圆点/)
   await controls.first().uncheck()
   await controls.last().check()
-  assert.match(await dialog.innerText(),/停顿/)
+  assert.match(await dialog.innerText(),/连续/)
   await controls.last().uncheck()
   const title='Ascend Test '+form.pid
   const option=dialog.locator('option').filter({hasText:title})

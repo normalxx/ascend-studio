@@ -31,7 +31,7 @@ export function desktopPanel(root,current,english) {
     dialog.setAttribute('aria-labelledby',title.id)
     const stop=button(header,t('停止并关闭','Stop & close'))
     stop.onclick=()=>dialog.close()
-    make('p',t('仅限所选窗口。控件或图像文字交给本机模型，预览和听写留在本机。请避开敏感窗口。','Only this window. Control labels or detected text go to the local model. Preview and dictation stay on this PC. Avoid sensitive windows.'))
+    make('p',t('仅限所选窗口。控件、识别文字和物体名称交给本机模型，预览和听写留在本机。请避开敏感窗口。','Only this window. Control labels, detected text and object names go to the local model. Preview and dictation stay on this PC. Avoid sensitive windows.'))
     const picker=make('div')
     const select=make('select','',picker)
     select.setAttribute('aria-label',t('选择窗口','Choose window'))
@@ -63,9 +63,9 @@ export function desktopPanel(root,current,english) {
       return input
     }
     const visual=option('看图定位','Use pixels')
-    const voice=option('语音对话','Voice turns')
+    const voice=option('语音对话','Live voice')
     const language=english?'en-US':'zh-CN'
-    let finishTimer, turn=0, previousText='', firstPhrase=false
+    let finishTimer, turn=0, previousText='', firstPhrase=false, revision=0
     const say=task=>voice.checked && send('say',{language,task}).catch(()=>{})
     async function stopListening(){
       clearTimeout(finishTimer)
@@ -77,7 +77,7 @@ export function desktopPanel(root,current,english) {
       invalidate()
       if (listening) await stopListening()
       else {
-        await send('listen',{language})
+        await send('listen',{language,continuous:voice.checked})
         previousText=task.value
         firstPhrase=voice.checked
         ++turn
@@ -89,7 +89,11 @@ export function desktopPanel(root,current,english) {
     async function planNow(){
       invalidate()
       status.textContent=t('正在识别控件并规划…','Planning with local controls…')
-      const res=await send('plan',{task:task.value,vision:visual.checked})
+      const at=revision
+      let res
+      try {res=await send('plan',{task:task.value,vision:visual.checked})}
+      catch(error){if(at!==revision)return;throw error}
+      if(at!==revision||!dialog.open)return
       ticket=res.ticket
       for (const a of res.actions) {
         const op={set:t('替换','Replace'),toggle:t('切换','Toggle'),click:t('点击','Click')}[a.op]
@@ -106,8 +110,8 @@ export function desktopPanel(root,current,english) {
     const tip=make('p')
     function hint() {
       tip.textContent=[
-        visual.checked?t('仅读取所选窗口图像中的文字或红、绿、蓝色圆点。一次一个目标，建议先标注。','Detect screen text or a red, green or blue dot. Guide one target before clicking.'):'',
-        voice.checked?t('点击听写开始新一轮。停顿后自动规划并语音提示，执行仍须点击确认。','Start a new voice turn with Dictate. A pause starts planning and spoken feedback. You must approve actions.'):''
+        visual.checked?t('在所选窗口定位文字、常见物体或彩色圆点。小目标可能误识别，请先放大并标注确认。','Locate visible words, common objects or colored dots. Small targets can be misidentified. Enlarge and guide before clicking.'):'',
+        voice.checked?t('点击听写后可连续说出多条指令。新指令替换待确认计划，说“停止”结束。执行仍须点击确认。','Dictate continuously. A pause starts planning. A new request replaces the pending plan. Say “stop” to end. Click to approve.'):''
       ].join(' ').trim()
       tip.hidden=!tip.textContent
     }
@@ -136,7 +140,7 @@ export function desktopPanel(root,current,english) {
       select.disabled=connect.disabled=selected||busy||!select.value
       mic.disabled=busy||!selected
       preview.disabled=mic.disabled||listening
-      mic.textContent=listening?t('结束听写','Stop dictation'):t('本机听写','Dictate')
+      mic.textContent=listening?(voice.checked?t('语音中 · 结束','Listening · Stop'):t('结束听写','Stop dictation')):t('本机听写','Dictate')
       task.disabled=busy||!selected||listening
       plan.disabled=busy||listening||!selected||!task.value.trim()
       guide.disabled=busy||!ticket
@@ -156,7 +160,7 @@ export function desktopPanel(root,current,english) {
           /BAD_PLAN|LOCAL_FAILED/.test(msg)?t('未得到完整方案，请简化指令。','No valid plan. Try a simpler request.'):
           /UNAVAILABLE/.test(msg)?t('桌面组件不可用，请检查安装或重新连接。','Desktop helper unavailable. Check installation or reconnect.'):
           t('已停止，请检查窗口并重新连接。已完成 ','Stopped. Inspect the window and reconnect. Completed ')+done
-        if (voice.checked && !listening) await say('error')
+        if (voice.checked && dialog.open) await say('error')
         ticket=null
       } finally { busy=false; refresh() }
     }
@@ -165,23 +169,31 @@ export function desktopPanel(root,current,english) {
       if (event.eventName==='stop') dialog.close()
       if (listening && event.eventName==='partial') {
         clearTimeout(finishTimer)
+        if(voice.checked){revision++;invalidate();refresh()}
         status.textContent=event.text
       }
-      if (listening && event.eventName==='voiceEnd' && !busy) run(stopListening)
+      if (listening && event.eventName==='voiceEnd') {clearTimeout(finishTimer);dialog.close();return}
       if (listening && event.eventName==='phrase') {
         clearTimeout(finishTimer)
         if (/^(?:停止|取消|stop|cancel)[。.!！]?$/i.test(event.text.trim())) {
           run(async()=>{await stopListening();task.value=previousText;invalidate();status.textContent=t('已停止','Stopped')})
           return
         }
+        if(voice.checked){revision++;invalidate();refresh()}
         task.value=((firstPhrase?'':task.value)+' '+event.text).trim().slice(0,600)
         firstPhrase=false
         status.textContent=t('听写中…','Listening…')
         const token=turn
-        if (voice.checked) finishTimer=setTimeout(()=>{
-          if (token!==turn || !listening || !dialog.open || !task.value.trim()) return
-          run(async()=>{await stopListening();if(dialog.open)await planNow()})
-        },900)
+        if (voice.checked) {
+          const at=revision
+          const finish=()=>{
+            if(token!==turn||!listening||!dialog.open||!task.value.trim()||revision!==at)return
+            if(busy){finishTimer=setTimeout(finish,80);return}
+            firstPhrase=true
+            run(planNow)
+          }
+          finishTimer=setTimeout(finish,400)
+        }
       }
       if (event.eventName==='step') {
         done=event.count

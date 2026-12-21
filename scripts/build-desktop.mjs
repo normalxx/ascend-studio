@@ -16,5 +16,5 @@ const refs = ['System.Web.Extensions','System.Drawing','System.Windows.Forms','W
   'System.Runtime','System.Runtime.InteropServices.WindowsRuntime','System.Runtime.WindowsRuntime','WPF/UIAutomationClient','WPF/UIAutomationTypes','WPF/WindowsBase']
 execFileSync(join(framework,'csc.exe'),['/nologo','/optimize+','/platform:x64','/codepage:65001',
   '/out:'+target,...(speechTest?['/main:VoiceTest',resolve('tests/hardware/voice.cs')]:[]),...refs.map(x=>'/reference:'+join(framework,x+'.dll')),'/reference:'+metadata,
-  resolve('src/platform/windows/desktop.cs'),resolve('src/platform/windows/vision.cs')],
+  resolve('src/platform/windows/desktop.cs'),resolve('src/platform/windows/vision.cs'),resolve('src/platform/windows/objects.cs')],
   {stdio:'inherit',windowsHide:true})

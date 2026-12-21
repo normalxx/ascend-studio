@@ -613,7 +613,13 @@ const actions = {
       const exe=join(runtime,'ascend','ascend-desktop.exe')
       if (!existsSync(exe)) throw Error('UNAVAILABLE')
       const notify=message=>{
-        if (desktop===session) broadcast({type:'desktop',...message})
+        if (desktop!==session) return
+        if (session.speech(message)) {
+          closeDesktop()
+          broadcast({type:'desktop',eventName:'stop'})
+          return
+        }
+        broadcast({type:'desktop',...message})
       }
       const session=new DesktopSession(openBridge(exe,notify),notify)
       session.id=id
@@ -1265,7 +1271,7 @@ const actions = {
       } else data.defaultLocalId ??= data.selectedModel ?? id
       data.selectedModel = id
       data.backend = backend
-      data.context = context
+      data.context = engine.active.context
       await save()
       return snapshot()
     } finally {

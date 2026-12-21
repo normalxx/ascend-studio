@@ -6,9 +6,11 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.13.0-fly.4 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.4/Ascend-Studio-0.13.0-fly.4-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.4/Ascend-Studio-0.13.0-fly.4-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.5 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.5/Ascend-Studio-0.13.0-fly.5-Setup-x64.exe.sha256)
 
-In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** locates visible text and tracks colored dots. **Voice turns** listens for one request and proposes actions after a pause. Click to approve. The Windows installer includes a direct GGUF path for RTX 40 series and a separate NVFP4 runtime for supported RTX 50 cards. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
+In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** tracks text, colored dots and common objects locally. Check the highlight before approving a click. **Live voice** keeps listening across requests until you stop it. Speech cannot approve actions.
+
+The Windows installer includes direct GGUF and, on compatible hardware, NVFP4 with DFlash2. Studio sizes the context using free VRAM at load time. The Qwen4 pack shares GPU memory between INT8 KV and cached experts as the workload changes. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
 
 Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
 for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2

@@ -1,6 +1,7 @@
 import { freemem, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, stat, statfs } from 'node:fs/promises'
+import {packBudget,ggufContext} from './vram.mjs'
 import {graphRoom} from '../platform/graph.mjs'
 import { platform } from '../platform/index.mjs'
 import { inventory } from './download.mjs'
@@ -110,6 +111,19 @@ export function suitability(model, hw) {
     if (hw.available < model.ram*.60*GiB || room<GiB) return 'busy'
     return room>=weights?'recommended':'partial'
   }
+  if (!model.graph && hw.cuda && !model.draft) {
+    // Reserve space for a useful expert cache, not just the smallest
+    // context the runtime can allocate. A busy device can be retried.
+    const requested=model.packed?66661:8192
+    function fits(gpu) {
+      try {
+        const limit=model.packed?packBudget(gpu,requested).context:ggufContext(gpu,requested)
+        return limit===requested && gpu.free>=6*GiB
+      } catch {return false}
+    }
+    if(!fits({...hw.gpu,free:hw.gpu.total}))return 'memory'
+    return fits(hw.gpu) && hw.available>=model.ram*.60*GiB?'recommended':'busy'
+  }
   if (hw.gpu.total < model.vram * GiB) return 'memory'
   if (hw.available < model.ram * .60 * GiB || hw.gpu.free < Math.min(6,model.vram) * GiB) return 'busy'
   return 'recommended'
@@ -141,7 +155,7 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
     const extra = model.packed || model.graph || !hw.cuda || !(cudaGpu?.capability>=12 && cudaGpu.capability<13) ? 0 : model.draft ? 2 : 17
     const shared = target.dev === root.dev
     const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
-    return {id, name, quant, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
+    return {id, name, quant, graph:!!model.graph, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
       fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
       ...status, enough: status.required <= hw.disk}
   }))

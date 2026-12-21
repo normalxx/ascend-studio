@@ -1,5 +1,6 @@
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
+import {fitContext} from '../models/vram.mjs'
 import {capture} from '../core/process.mjs'
 
 export function graphPath(runtime, backend) {
@@ -38,6 +39,15 @@ export function graphRoom(free,context) {
 
 // Only plan GPU layers for the generic graph path. Expert streaming and CUDA
 // have their own planners. A partial placement still requires a real GPU.
+// Leave at least one block and compute scratch on a discrete GPU. A
+// constrained device can still serve a shorter context and host layers.
+export function graphContext(profile,adapter,requested,backend) {
+  if (!adapter?.total || adapter.integrated || backend!=='vulkan' || !profile.blocks || !profile.size)
+    return requested
+  const oneLayer=Math.ceil(profile.size/profile.blocks)
+  return fitContext(requested,adapter.free-oneLayer-256*2**20,96*1024)
+}
+
 export function planLayers(profile, adapter, context, backend) {
   if (!adapter?.name) throw Error('No GPU available')
   if (adapter.free===0 && adapter.total>0 && backend==='vulkan' && !adapter.integrated)

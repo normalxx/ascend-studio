@@ -25,13 +25,14 @@ for(const capability of [8.9,12])for(const totalMiB of [8151,16343]) {
   for (const row of catalog.filter(m=>m.draft||m.packed))
     assert.equal(suitability(row,hw),fp4?'recommended':'device')
   assert.equal(matchingGGUF(packed,'auto',gpu,[gguf]),fp4?packed:gguf)
-  const args=qwen4Args('test.ascend',66661,gpu)
-  assert.equal(args[args.indexOf('--expert-cache')+1],'auto')
-  assert.equal(args.includes('--adapt-swaps'),fp4 && totalMiB===8151)
-  assert.equal(args.includes('--vram-reserve-mib'),fp4 && totalMiB===8151)
+  if (fp4) {
+    const args=qwen4Args('test.ascend',66661,gpu)
+    assert.equal(args[args.indexOf('--expert-cache')+1],'auto')
+    assert(args.includes('--vram-reserve-mib'))
+  }
   if(totalMiB>16000) {
     const busy={...gpu,free:7000*2**20}
-    assert.deepEqual(qwen4Args('test.ascend',66661,busy),qwen4Args('test.ascend',66661))
+    assert.deepEqual(qwen4Args('test.ascend',66661,busy),qwen4Args('test.ascend',66661,{...busy,total:8151*2**20}))
     assert.equal(suitability(catalog[0],{...hw,gpu:{...gpu,free:5*2**30}}),'busy')
   }
 }
@@ -56,7 +57,7 @@ for(const capability of [8.9,12]) {
     assert.equal(candidate({...gpu,free:0}),undefined)
     assert.equal(candidate({...gpu,free:gpu.total+1}),undefined)
     assert.equal(candidate(gpu,{available:2*GiB}),undefined)
-    assert.equal(qwen4Args('x',8192,gpu).includes('--adapt-swaps'),capacity===8 && capability===12)
+    if(choice.packed) assert(qwen4Args('x',8192,gpu).includes('--vram-reserve-mib'))
   }
   const gpu={capability,total:16*GiB,free:5*GiB}
   assert.equal(candidate(gpu).name,'Qwen3.5-4B')

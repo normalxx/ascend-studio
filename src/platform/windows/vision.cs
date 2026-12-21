@@ -96,15 +96,22 @@ partial class Bridge {
         var image=new Frame(w);
         var next=image.Dots().Concat(image.Words()).Take(241).ToList();
         if(next.Count>240)throw new Exception("WINDOW_TOO_COMPLEX");
-        if(next.Count==0)throw new Exception("NO_TARGET");
         if(next.Any(n=>System.Text.RegularExpressions.Regex.IsMatch(n.name,
             @"password|passwd|口令|密码|密钥|验证码|one.?time.code|secret|access.?token|credit.?card|card.?number|security.?code",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase)))throw new Exception("PRIVATE_CONTROL");
+        // A plain coloured dot can resemble an object (e.g. a frisbee).
+        // Prefer the measured shape when both cover the same region.
+        var dots=next.Where(n=>n.kind=="Dot").ToList();
+        next.AddRange(Objects(image).Where(item=>!dots.Any(d=>
+            Math.Abs(item.x-d.x)<d.w/4 && Math.Abs(item.y-d.y)<d.h/4 &&
+            Math.Abs(item.w-d.w)<d.w/3 && Math.Abs(item.h-d.h)<d.h/3)));
+        if(next.Count>240)throw new Exception("WINDOW_TOO_COMPLEX");
+        if(next.Count==0)throw new Exception("NO_TARGET");
         targets=next;
         return next;
     }
     static Node Match(Frame f,Node anchor) {
-        var nodes=(anchor.kind=="Dot"?f.Dots():f.Words()).Where(item=>item.name==anchor.name).Take(2).ToList();
+        var nodes=(anchor.kind=="Object"?Objects(f,true):anchor.kind=="Dot"?f.Dots():f.Words()).Where(item=>item.name==anchor.name).Take(2).ToList();
         if(nodes.Count!=1) throw new Exception("TARGET_LOST");
         var n=nodes[0];
         if(Math.Abs(n.w-anchor.w)>Math.Max(2,anchor.w/5)||Math.Abs(n.h-anchor.h)>Math.Max(2,anchor.h/5))

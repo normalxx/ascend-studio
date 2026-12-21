@@ -7,6 +7,14 @@ import re
 import subprocess
 import tempfile
 
+def verify_desktop_helper(helper, root):
+    sources = list((root/'src/platform/windows').glob('*.cs'))
+    if not sources or helper.stat().st_mtime_ns < max(p.stat().st_mtime_ns for p in sources):
+        raise ValueError('Stale Windows helper. Run npm run build:desktop and restage the executable.')
+    built = root / 'runtime/ascend/ascend-desktop.exe'
+    if built.is_file() and hashlib.sha256(built.read_bytes()).digest() != hashlib.sha256(helper.read_bytes()).digest():
+        raise ValueError('Staged Windows helper differs from the local production build.')
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('stage', type=Path)
@@ -37,6 +45,14 @@ def main():
         helper = stage / 'resources/runtime/ascend/ascend-desktop.exe'
         if not helper.is_file():
             raise ValueError('Build the Windows accessibility helper with npm run build:desktop')
+        verify_desktop_helper(helper, Path(__file__).resolve().parents[1])
+        detector = stage / 'resources/runtime/semantic'
+        for item in [detector/'detect.mjs', stage/'licenses/Studio/yolox-LICENSE.txt']:
+            if not item.is_file() or not item.stat().st_size:
+                raise FileNotFoundError(item)
+        with (detector/'model/yolox.onnx').open('rb') as weights:
+            if hashlib.file_digest(weights, 'sha256').hexdigest() != 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063':
+                raise ValueError('Invalid YOLOX-S weights')
     graph = stage / 'resources/runtime/ascend/vulkan'
     if (graph / 'ascend-graph.exe').is_file():
         for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):
