@@ -6,7 +6,9 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.13.0-fly.6 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.13.0-fly.7 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.7/Ascend-Studio-0.13.0-fly.7-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.7/Ascend-Studio-0.13.0-fly.7-Setup-x64.exe.sha256)
+
+**Global voice** · Load a local model and press **Ctrl + Alt + Space** in another app. Speak a task across apps without a dictation window. Use the tray icon to mute, check actions on screen and press the shortcut again to stop. [Setup and limits](docs/windows-desktop.md)
 
 In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** tracks text, colored dots and common objects locally. Check the highlight before approving a click. **Live voice** keeps listening across requests until you stop it. Speech cannot approve actions.
 

@@ -1,6 +1,12 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.6 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+The 0.13.0-fly.7 Windows preview adds global voice control. [Instructions and limits](windows-desktop.md).
+
+- Run `node tests/hardware/voice-hotkey.mjs <path-to-Studio.exe>` on an isolated Windows desktop with Studio closed. The test sends the registered shortcut with its own test window focused. It checks the no-model path without using a microphone.
+- Set `ASCEND_TEST_NVFP4` and run `node tests/hardware/desktop-task.mjs` with Calculator and Notepad closed and a clean Notepad session. The test opens both apps, checks the model's proposed calculator actions and verifies the resulting text in a blank note. It leaves the unsaved test note open.
+- The unit suite checks ambiguous windows, one-time approval, permission changes, partial speech and transfer of the actual result. Windows speech tests use synthesized audio. They cannot measure recognition with a physical microphone.
+
+The next section covers the 0.13.0-fly.6 Windows preview. The original 0.13 graph tests follow below. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
 

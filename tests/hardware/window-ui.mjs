@@ -46,7 +46,7 @@ try {
   await w.waitForTimeout(1500)
   await $('#desktop-assist').click()
   const dialog=$('.desktop-panel')
-  const controls=dialog.locator('input[type="checkbox"]')
+  const controls=dialog.locator('input[type="checkbox"]:not(#voice-key)')
   assert.equal(await controls.count(),2)
   await controls.first().check()
   assert.match(await dialog.innerText(),/圆点/)

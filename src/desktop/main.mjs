@@ -53,6 +53,7 @@ import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '..
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
 import {matchingGGUF} from '../models/qwen4-device.mjs'
 import {packFamily} from '../models/qwen4-pack.mjs'
+import {installVoice} from './voice.mjs'
 import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
 import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp,runPanelTool } from '../tools/mcp.mjs'
@@ -592,7 +593,7 @@ function scheduleNext(session) {
   if (session.queue?.length && !session.queuePaused)
     setImmediate(()=>dispatchNext(session).catch(()=>{}))
 }
-let desktop
+let desktop,voice
 function closeDesktop() {
   const session=desktop
   if (!session) return
@@ -602,6 +603,9 @@ function closeDesktop() {
 }
 
 const actions = {
+  voiceContext({id,english}) {return voice?.sync(id,english)??false},
+  openVoice() {voice?.open()},
+  enableVoiceKey({enabled}) {return voice?.enable(enabled)},
   async desktop({id,op,...payload}) {
     if (!platform.windowsIntegrations) throw Error('UNAVAILABLE')
     if (op==='close') { closeDesktop(); return }
@@ -609,6 +613,7 @@ const actions = {
     if (!s) throw Error('NEED_SESSION')
     idle()
     if (op==='windows') {
+      voice?.close()
       closeDesktop()
       const exe=join(runtime,'ascend','ascend-desktop.exe')
       if (!existsSync(exe)) throw Error('UNAVAILABLE')
@@ -1785,6 +1790,22 @@ async function startDesktop() {
       nodeIntegration: false,
     },
   })
+  if (platform.windowsIntegrations) voice=installVoice({
+    studio:win,runtime,manual:()=>!!desktop,enabled:data.voiceHotkey!==false,
+    async saveEnabled(value){data.voiceHotkey=value;await save()},
+    showModels(){
+      if(win.isMinimized())win.restore()
+      win.show()
+      broadcast({type:'voice:models'})
+    },
+    context(id){
+      if(quit||activeRun||operation||desktop)throw Error('BUSY')
+      const session=id?sessionFor(id):null
+      if(id&&!session)throw Error('STOPPED')
+      return {active:session?localSlots(session).local:engine.active,
+        access:session?.offline?'read':session?.access||'default'}
+    }
+  })
   win.once('ready-to-show', () => win.show())
   setupPreview(win)
   win.on('closed', () => {
@@ -1803,6 +1824,7 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    voice?.dispose()
     closeDesktop()
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)

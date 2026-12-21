@@ -77,7 +77,11 @@ partial class Bridge {
     static IntPtr Hosted(IntPtr h) {
         return FindWindowEx(h,IntPtr.Zero,"Windows.UI.Core.CoreWindow",null);
     }
-    static object Windows() {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+    static WindowInfo[] Windows() {
+        var old = windows.Values.ToArray();
         windows.Clear();
         var me=Process.GetCurrentProcess();
         EnumWindows((hwnd,unused)=>{
@@ -85,6 +89,8 @@ partial class Bridge {
                 int pid; GetWindowThreadProcessId(hwnd,out pid);
                 var name=new StringBuilder(240); GetWindowText(hwnd,name,name.Capacity);
                 if (!IsWindowVisible(hwnd)||IsIconic(hwnd)||pid==me.Id||pid==0||name.Length==0) return true;
+                int cloaked;
+                if (DwmGetWindowAttribute(hwnd,14,out cloaked,4)==0 && cloaked!=0) return true;
                 using(var proc=Process.GetProcessById(pid)) {
                     if (proc.SessionId!=me.SessionId || proc.ProcessName.Equals("Ascend Studio",StringComparison.OrdinalIgnoreCase)
                         || System.Text.RegularExpressions.Regex.IsMatch(proc.ProcessName,"^(?:lsass|CredentialUIBroker|consent|LogonUI|KeePass.*|1Password|Bitwarden|cmd|powershell|pwsh|WindowsTerminal|conhost|OpenConsole|electron)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
@@ -99,6 +105,9 @@ partial class Bridge {
                             w.app=client.ProcessName;
                         }
                     }
+                    var prior=old.FirstOrDefault(v=>v.handle==w.handle && v.pid==w.pid && v.start==w.start &&
+                        v.title==w.title && v.content==w.content && v.contentPid==w.contentPid && v.contentStart==w.contentStart);
+                    if(prior!=null) w.id=prior.id;
                     windows.Add(w.id,w);
                 }
             } catch {}
@@ -257,12 +266,46 @@ partial class Bridge {
             finally {active.Dispose();}
         }
     }
+    // A new note is the only cross-app document write. Never replace an existing document.
+    static object Note(WindowInfo w,Input q) {
+        if(!String.Equals(w.app,"notepad",StringComparison.OrdinalIgnoreCase))throw new Exception("NO_TARGET");
+        var root=AutomationElement.FromHandle(w.handle);
+        var els=root.FindAll(TreeScope.Descendants,Condition.TrueCondition).Cast<AutomationElement>()
+            .Where(e=>e.Current.ProcessId==w.pid && !e.Current.IsOffscreen &&
+                (e.Current.ControlType==ControlType.Document || e.Current.ControlType==ControlType.Edit)
+                && !Password(e)).ToArray();
+        object pattern;
+        if(els.Length!=1 || !els[0].TryGetCurrentPattern(ValuePattern.Pattern,out pattern))throw new Exception("NO_TARGET");
+        var field=(ValuePattern)pattern;
+        string key=String.Join(".",els[0].GetRuntimeId());
+        if(field.Current.IsReadOnly || !String.IsNullOrEmpty(field.Current.Value))throw new Exception("NOTE_NOT_EMPTY");
+        if(q.op=="noteCheck")return key;
+        Window(w.id);
+        if(q.key!=key || String.IsNullOrEmpty(q.value) || q.value.Length>320 || q.value.Any(Char.IsControl))
+            throw new Exception("CONTROL_CHANGED");
+        field.SetValue(q.value);
+        if(field.Current.Value!=q.value)throw new Exception("UNVERIFIED");
+        return true;
+    }
     static object Run(Input q) {
+        if(q.op=="catalog") {
+            var active=GetForegroundWindow();
+            var visible=Windows().Where(x=>x.title!="Program Manager" && x.app!="ShellExperienceHost" &&
+                x.app!="SearchHost" && x.app!="StartMenuExperienceHost").ToArray();
+            var current=visible.FirstOrDefault(x=>x.handle==active && active==GetForegroundWindow());
+            return new {items=visible,foreground=current==null?null:current.id};
+        }
         if(q.op=="windows") return Windows();
         if(q.op=="say")return Say(q);
         if(q.op=="listen") return Listen(q.language);
         if(q.op=="silence") {Silence();return true;}
         var w=Window(q.window);
+        if(q.op=="focus") {
+            if(GetForegroundWindow()!=w.handle && !SetForegroundWindow(w.handle))throw new Exception("NO_FOCUS");
+            if(GetForegroundWindow()!=w.handle)throw new Exception("NO_FOCUS");
+            return true;
+        }
+        if(q.op=="note" || q.op=="noteCheck")return Note(w,q);
         var nodes=Read(w);
         if(q.op=="read") return nodes;
         if(q.op=="preview") return Image(w);

@@ -116,6 +116,25 @@ export function desktopPanel(root,current,english) {
       tip.hidden=!tip.textContent
     }
     const steps=make('ol')
+    if(root.macOS===false) {
+      const settings=make('label')
+      const hotkey=make('input','',settings)
+      hotkey.id='voice-key'
+      hotkey.type='checkbox'
+      hotkey.disabled=true
+      settings.append(t('全局语音 · Ctrl + Alt + Space','Global voice · Ctrl + Alt + Space'))
+      const feedback=make('span','',settings)
+      const apply=({registered,enabled})=>{
+        hotkey.disabled=false
+        hotkey.checked=enabled
+        feedback.textContent=enabled&&!registered?t('快捷键被占用','Shortcut unavailable'):''
+      }
+      root.invoke('voiceContext',{id:session.id,english}).then(apply)
+      hotkey.onchange=()=>{
+        hotkey.disabled=true
+        root.invoke('enableVoiceKey',{enabled:hotkey.checked}).then(apply)
+      }
+    }
     const footer=make('div')
     const readOnly=session.access==='read'||session.offline
     const guide=button(footer,t('只标注','Guide only'),()=>perform('guide'))
