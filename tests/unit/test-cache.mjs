@@ -71,7 +71,7 @@ try {
     return w.begin(name,true)
   }
   assert.equal((await foreign(store,{identity:'model-b'})).read,'miss')
-  for(const change of [{context:8192},{pool:50},{threads:9},{mtpDepth:2},{lookahead:3}])
+  for(const change of [{context:8192},{pool:50},{threads:9},{mtpDepth:2},{adaptive:true},{lookahead:3}])
     assert.equal((await foreign(store,config,{...device,...change})).read,'miss')
   assert.equal((await foreign(new GraphCache(dir,()=>randomBytes(32)))).read,'invalid')
   assert.equal((await foreign(new GraphCache(dir,()=>key,{free:Number.MAX_SAFE_INTEGER}))).save,undefined)

@@ -110,7 +110,7 @@ export class GraphCache {
           version??=await binaryVersion(file)
           const stamp=Buffer.from(JSON.stringify(['v1',version,profile.identity,scope,
             info.backend,info.gpu,info.architecture,info.context,info.layers,info.lookahead??0,info.experts,
-            info.mtpDepth??0,info.threads,info.pool,info.rowSpan]))
+            info.mtpDepth??0,!!info.adaptive,info.threads,info.pool,info.rowSpan]))
           const path=join(root,digest(owner.id)+'-'+digest(stamp)+'.kv')
           const disk=await statfs(root)
           const canWrite=disk.bavail*disk.bsize>this.free+snapshotLimit

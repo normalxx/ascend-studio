@@ -128,6 +128,52 @@ Use `ASCEND_COMPARE_ROTATION=1` to change the starting order. Small differences
 are within plausible run-to-run variation. Repetitive edits benefit mostly
 from verified continuation. Do not compare across rows with different output.
 
+### Multi-architecture CUDA build
+
+The subsequent multi-architecture build had SHA-256
+`80582e390843a76558cb0b4c80dfddf19f08692d2f829f215a41f9db119075f9`.
+The table uses the same inputs, conditions and stock executable as above.
+Each row covers two opposite-order trials. Output hashes matched for all
+modes within that row. Rates include prompt processing.
+
+| 35B model | Workload | Total output | Studio tok/s | Stock with drafts tok/s | Stock device sampling tok/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen4 | Ordinary, MTP 2 | 826 | 33.92 | 31.48 | |
+| Qwen4 | Ordinary, MTP 2, rotation 1 | 826 | 33.79 | 31.70 | |
+| Qwen4 | Edit, MTP 2 | 794 | 33.06 | 28.69 | 22.61 |
+| Qwen4 | Edit, no MTP | 794 | 33.26 | 25.42 | 23.08 |
+| Qwen3.6 | Edit, no MTP | 794 | 35.14 | 26.84 | 24.41 |
+
+For ordinary questions the input → output pairs were 33 → 110,
+31 → 206 and 34 → 97. For edits the pairs were 186 → 141 and
+303 → 256. Stock with drafts used its own two-step MTP where enabled,
+otherwise eight-token ngram-simple. The edit rows use two small,
+highly repetitive transformations. The MTP gain on ordinary questions
+over the corresponding stock MTP is about 6.6–7.8% on this configuration.
+No speed benefit from enabling MTP for these edits is apparent.
+
+### Adaptive head experiment
+
+In a subsequent development build, compare
+`--mtp --adaptive-pair` against fixed two-token offers with the same
+worker, model and resident cap. Only a run of five fully verified
+two-token predictions can widen the next offer. The width drops back
+when at most two of four survive. Short final offers do not change it.
+
+| Inputs | Output total | Fixed two tok/s | Adaptive tok/s |
+| --- | ---: | ---: | ---: |
+| Ordinary | 826 | 32.58 | 34.00 |
+| Ordinary, rotation 1 | 826 | 33.75 | 34.19 |
+| Two edits, rotation 1 | 794 | 32.86 | 33.23 |
+
+All text hashes, token counts and actual placements agreed. Of the
+ordinary inputs only the JavaScript request widened to four. It made
+14 four-token offers, with 73 accepted tokens across 76 suggestions
+in total. This is a small sample with order effects. A previous controller
+that also narrowed to one after three misses scored 33.67 vs 32.74
+and 33.93 vs 33.94. We removed that extra state. The option remains
+opt-in. It does not affect stochastic sampling or tool requests.
+
 ### Prompt limits and switching clients
 
 Run `node tests/hardware/context-window.mjs <file.gguf>` with
@@ -168,11 +214,81 @@ and handled a damaged checkpoint. No Mac, AMD or other accelerator
 hardware was used for this run. This is a comparison against one stock
 revision on selected workloads. It does not establish a general speed lead.
 
+## Offline Ollama comparison
+
+This run compares two local **services**. Both used the same Qwen3.5
+Q4_K_M GGUF bytes, one request at a time, 8,192 context, a 768-token
+output cap, greedy sampling and seed 123. The two services never held
+weights on the GPU at the same time. Both used the RTX 5060 Ti with
+8 GiB on Windows. Studio used the multi-architecture CUDA build with
+the shared row queue and an eight-token continuation limit. Ollama
+0.40.26 reported its llama.cpp runner with the whole model in VRAM.
+
+The driver hashes the GGUF and compares the digest with the local
+Modelfile. It renders a single prompt and sends it through the two
+services. Ollama receives the rendered bytes in raw mode, Studio
+renders the same message in its Chat Completions adapter. One warm-up
+per load is excluded. There are two trials per task and service, in
+opposite orders, with fresh loads at every change of service. The 4B
+started with Studio, the 9B with Ollama. No Studio prefix hit was
+allowed. The driver rejects different input counts, response hashes,
+output lengths differing by more than one token (EOS), limited answers
+or invalid structured output.
+
+Rounded rates include prompt processing, streaming and waiting for the first
+visible text. They use the same count of visible output tokens for both
+services divided by total request seconds. The first-text columns give
+median milliseconds. This does not measure the isolated decode kernel.
+
+| Model | Task | Input → output per pass | Studio tok/s | Ollama tok/s | Studio first | Ollama first |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 4B | One JavaScript function | 34 → 204 | 118 | 113 | 25 | 68 |
+| 4B | Edit two inputs | 405 → 368, 186 → 141 | 447 | 111 | 71 | 117 |
+| 4B | Two additional edits | 413 → 372, 303 → 256 | 506 | 113 | 81 | 125 |
+| 4B | Replace a field in 24 records | 639 → 588 | 620 | 113 | 125 | 179 |
+| 9B | One JavaScript function | 34 → 147 | 74 | 70 | 34 | 87 |
+| 9B | Edit two inputs | 405 → 368, 186 → 141 | 295 | 70 | 108 | 160 |
+| 9B | Two additional edits | 413 → 372, 303 → 256 | 328 | 70 | 125 | 174 |
+| 9B | Replace a field in 24 records | 639 → 588 | 396 | 71 | 206 | 262 |
+
+Two more ordinary questions per model failed the equality gate. The
+English B-tree answer had 124 vs 121 reported tokens for 4B and 158
+vs 169 for 9B. The Chinese testing answer had 112 vs 106 and 80 vs
+78 respectively. Neither pair of hashes matched. The driver exited
+with code 2 for both models. The whole ordinary group remains
+unranked. Its one matching code task is shown separately to account
+for every input. Text equality does not check the function's behavior.
+The edits and records have an additional independent content check.
+Large gains on repetitive inputs should not be extrapolated to new
+prose, stochastic generation, tool calling or unrelated hardware.
+
+### Reproduce
+
+Use a separate loopback Ollama instance with cloud disabled, a single
+parallel slot and no loaded models. Import the exact GGUF locally
+first. The comparison does not pull or download weights. The two
+SHA-256 digests used here were
+`00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4` and
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`.
+
+```powershell
+$env:ASCEND_OLLAMA_BENCH = 'http://127.0.0.1:11439'
+$env:ASCEND_OLLAMA_MODEL = 'ascend-check:4b'
+node tests/hardware/compare-ollama.mjs MODEL-4B.gguf
+$env:ASCEND_OLLAMA_MODEL = 'ascend-check:9b'
+node tests/hardware/compare-ollama.mjs MODEL-9B.gguf --reverse
+```
+
+The driver uses the [raw generation API](https://docs.ollama.com/api/generate).
+It unloads its model after each leg. Do not point it at a shared instance.
+
 ### 中文摘要
 
 前三张对照表统计 HTTP 请求到流式结束的总耗时，包含输入处理，排除首次加载。
 把一段已有内容改名、改字段时可以复用候选片段，仍由主模型验证每个 token。
 普通问答的差距小得多。显存不足时优先把共享计算和部分专家组放入独显，
 保留原有逐层卸载作为回退。第四张表只测解码，不能和前三张表直接比较。
-Qwen4 使用原始分片内的两步草稿头时，普通问答慢约 3.3%，编辑任务快约 13.4%。
+早期版本中，Qwen4 使用原始分片内的两步草稿头时，普通问答慢约 3.3%，编辑任务快约 13.4%。
+引入专家行调度后，多架构 CUDA 包在同样的普通问答中比对应的原版两步 MTP 快约 6.6% 至 7.8%。
+和 Ollama 的对照使用相同 GGUF。重复编辑任务的输出一致，两个普通问答的输出不一致，未对整体排名。
 保留默认关闭，按模型和任务单独测试。

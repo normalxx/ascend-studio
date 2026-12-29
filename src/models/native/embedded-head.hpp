@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama.h"
+#include "draft-depth.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -21,6 +22,8 @@ class EmbeddedHead {
     std::vector<float> state,checkpoint;
     int position=0,saved=-1;
     int width=0;
+    bool adaptive=false;
+    DraftDepth policy;
     bool active=false,device=false,gpuRows=false,firstReady=false;
     int rowSlot=0;
     bool fused=false;
@@ -57,9 +60,15 @@ class EmbeddedHead {
 public:
     bool onDevice() const {return gpuRows;}
     int offered=0,accepted=0,rounds=0,failures=0;
+    std::array<int,4> used{};
+    bool adapting() const {return adaptive;}
+    void observe(int n,int kept) {
+        accepted+=kept;
+        if(adaptive)policy.observe(n,kept);
+    }
     explicit EmbeddedHead(const std::atomic<bool> & cancel):stop(cancel){}
 
-    bool start(llama_model * model,llama_context_params params,int depth) {
+    bool start(llama_model * model,llama_context_params params,int depth,bool adapt) {
         if (depth<1 || depth>4 || llama_model_n_layer_nextn(model)!=1) return false;
         const int d=llama_model_n_embd_out(model);
         if (d<=0 || d>65536) return false;
@@ -83,6 +92,7 @@ public:
         if (!device) sampler.reset(llama_sampler_init_greedy());
         llama_set_embeddings_nextn(ctx.get(),true,true);
         width=depth;
+        adaptive=adapt && depth==4;
         fused=std::getenv("ASCEND_GRAPH_FUSE_OFF")==nullptr;
         return true;
     }
@@ -104,6 +114,8 @@ public:
 
     void begin(llama_context * target,int keep,bool enable) {
         offered=accepted=rounds=failures=fusedBatches=0;
+        policy={};
+        used={};
         if (!width) return;
         if (!enable || (keep && (!active || (keep!=position && keep!=saved)))) {
             clear();
@@ -202,7 +214,8 @@ public:
         llama_token id=first;
         const float * h=state.data();
         int count=0;
-        for (int i=0;i<std::min(width,room);++i) {
+        const int limit=adaptive?policy.limit(room):std::min(width,room);
+        for (int i=0;i<limit;++i) {
             if (verified) {
                 if (!consume(true,id)) {disable();return 0;}
             } else {
@@ -218,7 +231,7 @@ public:
             if (!h) {disable();return 0;}
         }
         offered+=count;
-        if (count) ++rounds;
+        if (count) {++rounds; ++used[count-1];}
         return count;
     }
 };

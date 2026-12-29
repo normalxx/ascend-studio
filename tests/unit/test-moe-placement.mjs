@@ -77,12 +77,20 @@ const main={architecture:'qwen4exp',family:'qwen4',blocks:41,nextn:1}
 const head=(data={},mode='resident',budgetMiB=4608,env='3',width=8,backend='cuda',context=8192)=>
   planEmbedded({...main,...data},{mode,budgetMiB},backend,context,width,env)
 assert.deepEqual(head(),{depth:3,overheadMiB:288})
+assert.deepEqual(head({},'resident',4608,'adaptive'),{depth:4,overheadMiB:288,adaptive:true})
+assert.deepEqual(head({},'resident',4608,'adaptive',3),{depth:2,overheadMiB:288})
 for(const args of [[{family:'auto'}],[{nextn:0}],[{draft:true}],[{blocks:40}],[{},'cache'],
   [{},'resident',3000],[{},'resident',4500,'0'],[{},'resident',4500,'5'],
   [{},'resident',4500,'2',0],[{},'resident',4500,'2',3,'vulkan'],[{},'resident',4500,'2',3,'cuda',65536]])
   assert.equal(head(...args),undefined)
 const telemetry={predicted_n:9,lookup_max:8,lookup_trials:1,lookup_offered:4,lookup_accepted:3,
   mtp_offered:6,mtp_accepted:3,mtp_device_rows:true,mtp_rounds:3,mtp_failures:0}
+const variable={lookahead:8,mtpDepth:4,adaptive:true}
+const measured={predicted_n:9,lookup_max:8,mtp_rounds:3,mtp_accepted:4,mtp_offered:7,mtp_widths:[1,1,0,1]}
+verifyDraftTimings(measured,variable,true)
+for(const mtp_widths of [undefined,'7',null,[1,2],[-1,0,0,2],[1.5,1,0,1],[1,1,0,0],[1,0,1,1]])
+  assert.throws(()=>verifyDraftTimings({...measured,mtp_widths},variable,true))
+assert.throws(()=>verifyDraftTimings(measured,{...variable,mtpDepth:2},true))
 const info={lookahead:8,mtpDepth:2}
 verifyDraftTimings(telemetry,info,true)
 verifyDraftTimings({predicted_n:1},{},false)

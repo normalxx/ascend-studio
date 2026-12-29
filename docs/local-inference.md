@@ -194,6 +194,15 @@ quantization or conversation template.
 ### Qwen4 built-in draft on the graph worker
 
 Set `ASCEND_GRAPH_MTP=2` to try two speculative tokens (range 1–4).
+With `ASCEND_GRAPH_MTP=adaptive` the Qwen4 embedded head starts at two,
+tries four after five fully accepted two-token offers and returns to
+two when a four-token offer keeps at most two. Each answer resets this
+state. A small rollback budget limits the head to a fixed two. The
+`mtp_widths` array counts actual offers of one to four draft tokens
+including short end-of-window batches. Lookups do not train this policy.
+Use `--mtp --adaptive-pair` with the hardware comparison to check fixed
+two versus adaptive on a given machine. The option is off by default.
+
 Use the CUDA graph worker, for example `--backend cuda --device CUDA0`.
 This is optional and separate from the **Import MTP** control. It reads
 the extra block already in a Qwen4 35B GGUF. There is no conversion, new

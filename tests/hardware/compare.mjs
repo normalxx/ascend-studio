@@ -20,7 +20,9 @@ import {chatPrompt} from '../../src/models/qwen4-chat.mjs'
 const file=resolve(process.argv[2] || process.env.ASCEND_GGUF)
 const rowsPair=process.argv.slice(3).includes('--rows-pair')
 const rowsValue=process.env.ASCEND_GRAPH_ROWS||'auto'
-const reference=rowsPair?undefined:resolve(process.env.ASCEND_STOCK_SERVER)
+const adaptivePair=process.argv.slice(3).includes('--adaptive-pair')
+const internal=adaptivePair||rowsPair
+const reference=internal?undefined:resolve(process.env.ASCEND_STOCK_SERVER)
 const profile=await readModelProfile(file)
 const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
 const ctx=8192, threads=Math.min(12,Math.max(1,Math.floor(cpus().length/2)))
@@ -28,7 +30,8 @@ const device=process.env.ASCEND_DEVICE || 'CUDA0'
 assert.match(device,/^CUDA[0-9]+$/)
 const flags=process.argv.slice(3)
 const revised=flags.includes('--revisions')
-const mtp=flags.includes('--mtp')?Number(process.env.ASCEND_GRAPH_MTP):0
+const mtp=flags.includes('--mtp')?(adaptivePair?4:Number(process.env.ASCEND_GRAPH_MTP)):0
+if(adaptivePair)assert.ok(mtp&&!rowsPair&&!flags.includes('--mtp-pair'),'Use --adaptive-pair with --mtp only')
 if(flags.includes('--mtp')){
   assert.ok([1,2,3,4].includes(mtp),'Set ASCEND_GRAPH_MTP to a depth from 1 to 4')
   assert.equal(profile.architecture,'qwen4exp')
@@ -109,6 +112,7 @@ async function stock(mode) {
   }catch(e){await close();throw e}
 }
 async function ascend(dispatch='ascend') {
+  if(adaptivePair)process.env.ASCEND_GRAPH_MTP=dispatch==='fixed'?'2':'adaptive'
   if(rowsPair)process.env.ASCEND_GRAPH_ROWS=dispatch==='standard-rows'?'off':rowsValue
   const core=new AscendCore(runtime,dir,()=>{})
   try {
@@ -116,7 +120,8 @@ async function ascend(dispatch='ascend') {
     assert.equal(engine.executionPath,'ascend-graph-cuda')
     if(experts){
       const plan=engine.tuning.experts
-      if(mtp)assert.equal(engine.tuning.mtpDepth,mtp,'Embedded head unavailable')
+      if(mtp)assert.equal(engine.tuning.mtpDepth,dispatch==='fixed'?2:mtp,'Embedded head unavailable')
+      if(adaptivePair)assert.equal(engine.tuning.adaptive,dispatch!=='fixed')
       assert.ok(plan && ['cache','resident'].includes(plan.mode),'Expected partial expert placement')
       if(placement)assert.deepEqual(plan,placement,'Free memory changed the placement')
       else placement=plan
@@ -127,7 +132,7 @@ async function ascend(dispatch='ascend') {
   }catch(e){await core.close();throw e}
 }
 async function sample({endpoint,layers},mode,content,index) {
-  const own=mode==='ascend'||mode==='standard-rows'
+  const own=mode==='ascend'||internal
   const messages=[{role:'user',content}]
   const prompt=chatPrompt({messages}).text
   const body={temperature:0,seed:123,stream:true,...(own ?
@@ -171,7 +176,7 @@ async function sample({endpoint,layers},mode,content,index) {
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
     first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,placement,
     expertRowOps:t.expert_row_ops,offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
-    ...(mtp && own ? {mtp,mtpOffered:t.mtp_offered,mtpAccepted:t.mtp_accepted,deviceRows:t.mtp_device_rows}:{}),
+    ...(mtp && own ? {mtp:mode==='fixed'?2:mtp,widths:t.mtp_widths,mtpOffered:t.mtp_offered,mtpAccepted:t.mtp_accepted,deviceRows:t.mtp_device_rows}:{}),
     depth:own?t.lookup_max:mode==='draft-mtp'?mtp:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
   return row
@@ -189,13 +194,13 @@ try{
   // only equally configured MTP runs, never a plain-decode baseline.
   const pair=flags.includes('--mtp-pair')
   if(pair)assert.ok(mtp,'Use --mtp-pair together with --mtp')
-  const modes=rowsPair?['standard-rows','ascend']:pair?['draft-mtp','ascend']:
+  const modes=adaptivePair?['fixed','ascend']:rowsPair?['standard-rows','ascend']:pair?['draft-mtp','ascend']:
     [mtp?'draft-mtp':records?'ngram':'reference','ascend','reference-device']
   assert.ok(Number.isInteger(offset) && offset>=0 && offset<modes.length)
   const forward=[...modes.slice(offset),...modes.slice(0,offset)]
   const sequence=[...forward,...forward.slice().reverse()]
   for(const name of sequence){
-    const server=rowsPair||name==='ascend'?await ascend(name):await stock(name)
+    const server=internal||name==='ascend'?await ascend(name):await stock(name)
     try {
       await sample(server,name,'What is 31 + 48? Give the number only.',-1)
       for(const [index,content] of prompts.entries())results.push(await sample(server,name,content,index))

@@ -19,7 +19,10 @@ try{
   const engine=await core.start({...profile,device},backend,8192)
   const depth=engine.tuning.lookahead
   assert.ok(depth>=2 && depth<=8,'Choose a supported model and leave room for verification')
-  const mtp=Number(process.env.ASCEND_GRAPH_MTP||0)
+  const adapt=process.env.ASCEND_GRAPH_MTP==='adaptive'
+  const mtp=adapt?4:Number(process.env.ASCEND_GRAPH_MTP||0)
+  assert.ok(Number.isInteger(mtp)&&mtp>=0&&mtp<=4)
+  if(adapt)assert.equal(engine.tuning.adaptive,true)
   if(mtp){
     assert.equal(engine.tuning.mtpDepth,mtp)
     assert.equal(engine.mtp,true)
@@ -27,6 +30,10 @@ try{
   const checkMtp=(t,enabled=true)=>{
     if(!mtp)return
     assert.equal(t.mtp_failures,0)
+    if(adapt){
+      assert.equal(t.mtp_widths.length,4)
+      assert.equal(t.mtp_widths.reduce((n,width,i)=>n+width*(i+1),0),t.mtp_offered)
+    }
     if(!enabled){
       assert.equal(t.mtp_offered,0)
       assert.equal(t.mtp_device_rows,false)

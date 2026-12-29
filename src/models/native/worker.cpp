@@ -198,6 +198,7 @@ struct Graph {
         auto path = init.at("path").get<std::string>();
         std::string layout = "layers";
         int offered_head=0;
+        bool adaptive=false;
         if (!cpu_only && mp.n_gpu_layers>0 && init.contains("expert")) {
             const auto & request=init.at("expert");
             const auto budget=request.at("budgetMiB").get<int64_t>();
@@ -216,6 +217,7 @@ struct Graph {
                         if (partition) {
                             mp.load_mtp=true;
                             offered_head=depth;
+                            adaptive=offer.value("adaptive",false);
                         }
                     }
                 }
@@ -284,7 +286,7 @@ struct Graph {
         if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
         if (partition.cache && !cache_mib.load()) throw std::runtime_error("offload");
         if (offered_head && (std::strcmp(arch,"qwen4exp")!=0 || lookahead<offered_head ||
-            !head.start(model.get(),cp,offered_head))) throw std::runtime_error("allocate");
+            !head.start(model.get(),cp,offered_head,adaptive))) throw std::runtime_error("allocate");
         const int poll=init.value("pool",-1);
         const bool attached=poll>=0 && team.start(ctx.get(),cp.n_threads,poll);
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
@@ -296,7 +298,7 @@ struct Graph {
                   {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
                   {"cacheMiB",cache_mib.load()},{"weightsMiB",partition.weights/ExpertLayout::mib}}},
               {"rowSpan",row_span},{"threads",cp.n_threads}, {"pool",attached?poll:-1},
-              {"mtpDepth",head.depth()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
+              {"mtpDepth",head.depth()}, {"adaptive",head.adapting()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
     // Tokenize template delimiters as control tokens. User content, including
@@ -596,7 +598,7 @@ struct Graph {
                 ++kept;
             }
             if (matches) draft.observe(n,kept,int(tokens.size()));
-            else head.accepted+=kept;
+            else head.observe(n,kept);
             head.commit(ctx.get(),feed.data(),kept+1,!matches);
             if (kept < n && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,int(tokens.size()),-1)) {
                 // Never continue using state containing a rejected token.
@@ -620,7 +622,7 @@ struct Graph {
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
                            {"expert_row_ops",ascend_completed_rows()-row_start},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
-                           {"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
+                           {"mtp_widths",head.used},{"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
                            {"lookup_max",width},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
                            {"lookup_offered",draft.proposed},{"lookup_accepted",draft.accepted},
                            {"prompt_ms",pre},{"predicted_ms",gen},

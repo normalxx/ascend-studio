@@ -75,6 +75,12 @@ export function verifyDraftTimings(t,info,eligible) {
   const max=eligible?info.lookahead??0:0
   const width=t.lookup_max??0
   if(!int(width)||width>max)throw Error('Invalid lookup budget')
+  const widths=t.mtp_widths
+  if((info.adaptive || widths!==undefined) && (!Array.isArray(widths)||widths.length!==4||
+    !widths.every((n,i)=>int(n)&&(!n||i<(info.mtpDepth??0)))||
+    widths.reduce((sum,n)=>sum+n,0)!==t.mtp_rounds||
+    widths.reduce((sum,n,i)=>sum+n*(i+1),0)!==t.mtp_offered))
+    throw Error('Invalid draft histogram')
   let accepted=0
   for(const [prefix,depth,steps] of [['lookup',width,'trials'],['mtp',Math.min(width,info.mtpDepth??0),'rounds']]){
     const offered=t[prefix+'_offered'],used=t[prefix+'_accepted'],rounds=t[prefix+'_'+steps]
@@ -169,7 +175,10 @@ export class GraphWorker {
         if(!head || actual?.mode!=='resident' || ready.mtpDepth!==head.depth ||
             !(this.info.lookahead>=head.depth) || this.info.architecture!=='qwen4exp')
           throw Error('Invalid embedded head response')
+        if((ready.adaptive??false)!==!!head.adaptive)
+          throw Error('Invalid draft policy')
         this.info.mtpDepth=ready.mtpDepth
+        this.info.adaptive=!!head.adaptive
       }
       if (ready.snapshot_v1===true && this.info.prefix && this.snapshots) {
         this.disk=this.snapshots.worker(this.file,profile,this.info)
