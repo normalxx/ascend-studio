@@ -72,6 +72,12 @@ Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 W
 
 协作模型、工具权限和指令统一在「… → 会话设置」中管理。同一菜单也可打开项目记忆、创建分支和导出 Markdown。
 
+### 本地创建 React 项目
+
+选择本机模型和空工作区，描述要创建的 React TypeScript 项目，以及点击按钮后
+应该出现的文字。Studio 会先检查类型，在隔离浏览器里操作，出错时自动尝试修复。
+确认写入后，点击 **App.tsx** 可以直接使用。[查看示例、适用范围和真模型实测](docs/react-projects.md)。
+
 ## 项目目录
 
 `src/core`、`src/agents`、`src/models` 和 `src/tools` 存放共享逻辑。`src/desktop` 管理桌面进程，

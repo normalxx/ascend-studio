@@ -1,3 +1,4 @@
+import {reactRequest,buildReact} from './react-project.mjs'
 import { buildPage, standalone, wantsPreview } from './web-build.mjs'
 import { lookup, learn } from '../core/memory.mjs'
 import { develop, projectIntent } from './collaboration/integration.mjs'
@@ -60,7 +61,7 @@ export function toolsFor(q, history = []) {
   if (forbidsWrites(q)) return 'plan'
   if (/(?:帮我|请)?(?:跑|执行|运行)\s*(?:npm|pnpm|yarn|pytest|cargo|go test|node|python)\b/i.test(q)) return 'build'
   // A standalone page requested as a deliverable is a local write.
-  if (standalone(q)) return 'build'
+  if (standalone(q)||reactRequest(q)) return 'build'
   if (
     /(?:生成|制作|做一?[份个款张]|写一?[份个款张]|设计|generate|make|build).{0,80}(?:\.html?\b|HTML|网页小游戏|单页网页|网页游戏|交互网页|贪吃蛇|小游戏)/iu.test(
       q,
@@ -720,7 +721,21 @@ export function openUnified(o) {
       flow.warnings.push(primary.local?'本轮由本机独立回答 · 上下文或预算不足。':'本轮由主模型独立回答 · 上下文或预算不足。')
     publish()
     try {
-      const page = !offline && !restricted && effective === 'build' && o.testPreview && standalone(q)
+      // Previews are run in an isolated, network-denied renderer. Offline
+      // mode never opens an external browser, server or command tool.
+      const preview=!restricted && effective==='build' && o.testPreview && wantsPreview(q)
+      const react=preview && reactRequest(q)
+      if(react && primary.local && !primary.account){
+        flow.kind='react'
+        flow.plan='preview'
+        const result=await buildReact({...o,pool:authorsPool,reviewArtifact,question:q,
+          goal:input+reference,flow,publish,signal,remaining:()=>budget-spent,
+          generate:(m,system,input,task,max)=>invoke(m,'page',input,{system,task,max,mode:'chat',limit:1}),
+        },react)
+        flow.phase=result.status
+        return result
+      }
+      const page = preview && (!offline || /预览|验证|测试|\b(?:preview|test|verify)\b/iu.test(q)) && standalone(q)
       if (page) {
         flow.kind = 'html'
         flow.plan = 'preview'

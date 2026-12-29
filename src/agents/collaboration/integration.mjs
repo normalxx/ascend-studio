@@ -391,8 +391,9 @@ async function diffFor(runtime, path, before, after) {
   if (!patch || patch.length > 48000) throw Error('变更过大，无法完整预览。')
   return patch
 }
-async function publishChanges(opts, original, merged) {
+export async function publishChanges(opts, original, merged, refresh=snapshot) {
   const { workspace, runtime, directory, ask, notify, signal } = opts
+  if(opts.access==='read'||opts.restricted)throw Error('当前工作区为只读。')
   const changes = [...merged].filter(([p, code]) => original.get(p) !== code)
   if (!changes.length) throw Error('验证后未发现需要写入的变更。')
   const patches = await Promise.all(
@@ -409,7 +410,7 @@ async function publishChanges(opts, original, merged) {
   )
     throw Error('已拒绝合并，工作区未写入。')
   signal.throwIfAborted()
-  const current = await snapshot(workspace, signal)
+  const current = await refresh(workspace, signal)
   if (
     current.size !== original.size ||
     [...original].some(([p, v]) => current.get(p) !== v)

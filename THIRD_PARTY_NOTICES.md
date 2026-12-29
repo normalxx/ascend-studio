@@ -2,6 +2,16 @@
 
 The project license covers original Ascend Studio work. Software from other authors remains under its respective license.
 
+## Isolated React preview
+
+[React and React DOM](https://github.com/facebook/react) and their scheduler
+use the MIT license. [TypeScript](https://github.com/microsoft/TypeScript) uses
+Apache-2.0. React declarations and csstype have their own notices. The versions
+and integrity hashes are pinned in [the web tool lockfile](runtime/web-tools/package-lock.json).
+Preserve the generated `runtime/web-tools/bundle/notices.txt` and the linked
+legal comment files with the preview. The Vite dependencies in generated
+projects are installed separately by their users.
+
 | Distributed source | Origin and license |
 | --- | --- |
 | Icon geometry in `src/ui/vendor/icons.mjs` | [Lucide](https://github.com/lucide-icons/lucide) and Feather-derived artwork, [license and attribution](licenses/lucide.txt) |

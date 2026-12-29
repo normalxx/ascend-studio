@@ -307,13 +307,14 @@ export function createDock(ui) {
         label('+'+added,'good'),label('−'+removed,'minus')))
       const actions=row(action('FileText',t('查看','View'),()=>inspect(c.path,item)),
         action('GitBranch',t('差异','Diff'),()=>inspect(c.path,item,'diff')))
-      if(isPage(c.path))actions.prepend(play(item))
+      if(isPage(c.path,item))actions.prepend(play(item))
       card.append(actions)
       nodes.push(card)
     }
     content.replaceChildren(...nodes)
   }
-  const isPage=path=>/\.(?:html?|xhtml)$/i.test(path)
+  const isPage=(path,item)=>item?.m?.flow?.kind==='react'
+    ? path==='src/App.tsx' : /\.(?:html?|xhtml)$/i.test(path)
   function play(item) {
     return action('Play',t('预览','Preview'),()=>openPage(item.c.path,{
       id:owner,messageId:item.m.id,changeId:item.c.id
@@ -389,7 +390,7 @@ export function createDock(ui) {
       invoke('inspectWorkspace',{id:owner,mode:'locate',path})))
     const tabs=row(action('FileText',t('当前文件','Current file'),()=>inspect(path,item)),
       item&&action('GitBranch',t('变更记录','Changes'),()=>inspect(path,item,'diff')),
-      item&&isPage(path)&&play(item))
+      item&&isPage(path,item)&&play(item))
     tabs.children[kind==='diff'?1:0].classList.add('active')
     content.replaceChildren(bar,tabs)
     content.scrollTop=0
