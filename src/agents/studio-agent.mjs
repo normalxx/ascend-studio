@@ -130,7 +130,7 @@ export async function openStudio(options) {
   const navigation = new ProjectIndex(workspace,runtime)
   const target = mode==='build' && options.restricted && options.access!=='read' &&
     typeof options.scopedReview==='string' && options.scopedReview
-  let inspected,reviewed=false,focus
+  let inspected,reviewed=false,focus,readBack
   const extensions = new Map(),
     pool = []
   const tools = [
@@ -379,7 +379,7 @@ export async function openStudio(options) {
         const change = await applyChange({ ...options, signal, expected,
           ...(target ? {access:'default',restricted:false} : {}) }, a.path, value)
         if (change.id) notify({ type: 'agent:change', change })
-        if(focus)return focus.verify(change,value,()=>readProject(workspace,a.path))
+        if(focus && change.id)readBack=()=>focus.verify(change,value,()=>readProject(workspace,a.path))
         return change.unchanged ? 'Unchanged' : 'Saved ' + a.path
       }
       default: {
@@ -911,6 +911,14 @@ export async function openStudio(options) {
           status: isError ? 'failed' : 'completed',
           message: output,
         })
+        // Report the applied patch before starting the independent read.
+        // Keep verification in the same tool result sent to the model.
+        if(readBack){
+          const check=readBack
+          readBack=undefined
+          try{output=await check()}
+          catch(error){output=clip(error.message);isError=failedCall=true}
+        }
         if(['read_file','list_files','search_text','update_plan'].includes(t.name)) {
           const key=t.name+'\n'+info.args+'\n'+output
           if(observations.has(key))unchanged++
