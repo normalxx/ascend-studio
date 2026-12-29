@@ -490,7 +490,10 @@
         <label id="backend-field" hidden>推理设备<select id="backend-choice"></select></label>
         <div id="limits-presets" role="group" aria-label="输出上限预设"></div>
         <p id="limits-help">单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。</p>
-        <label id="effort-field" hidden>推理强度<select id="think-effort"></select></label>
+        <label id="effort-field" hidden>推理强度<select id="think-effort">
+          <option value="off">关闭思考</option><option value="low">低</option>
+          <option value="high">高</option><option value="max">最高</option>
+        </select></label>
         <div>
           <label class="tick"><input id="auto-continue" type="checkbox" />达到上限后自动续写</label>
           <p>有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。</p>
