@@ -83,3 +83,21 @@ execute the program or test the behavior.
 Requests involving multiple files, separate tests, search, planning or
 external tools use the regular tool loop. Text-only, read-only and scoped
 function-review requests retain their existing restrictions.
+
+### End-to-end verification with the CLI
+
+On a Windows x64 host, an 8 GiB RTX 5060 Ti and the 8,192-token Qwen3.5
+Q4_K_M Vulkan worker, the same reviewed invoice correction required seven
+model requests before and three with this route. Both exercise the same
+single-function edit, five held-out cases and rollback in a fresh process.
+
+| Model | Prompt tokens summed across turns | Verified reuse on new route | First tool, new route | Task elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 6,803 → 1,449 | 954 | 1.64 s | 6.70 → 3.59 s |
+| 9B | 6,831 → 1,449 | 954 | 1.76 s | 8.95 → 4.93 s |
+
+One run per configuration, after weight loading and with immediate fixture
+approval. A separate CUDA run of the new route completed in 2.36 s (4B) and
+3.75 s (9B). Real elapsed time also depends on review speed, startup, system
+load and output length. With the local agent CLI installed, run
+`node tests/hardware/runner.mjs --gguf FILE --backend vulkan --device ID`.
