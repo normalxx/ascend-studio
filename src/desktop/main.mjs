@@ -1842,9 +1842,9 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
-    comparison?.controller.abort()
     closeDesktop()
     encoder.close()
+    comparison?.controller.abort()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
