@@ -778,7 +778,7 @@ const actions = {
   },
   async testApi(raw) {
     const row = connection(raw)
-    return check(row, credential(row, safeStorage))
+    return check(row, credential(row, safeStorage), raw.testTools === true)
   },
   async saveApi(raw) {
     idle()

@@ -49,6 +49,29 @@ For a source preview, check out its branch before running `npm ci`. Install .NET
 
 The repository includes Studio and its native graph worker source. The build uses a pinned llama.cpp revision. The specialized CUDA, streamed Vulkan and DFlash2 runtimes, model weights and credentials are separate. You can connect a local API without a native build. See [runtime notes](docs/runtime.md).
 
+### Local APIs and tool checks
+
+In **Models & API → Add model connection**, select a preset, check the
+request path, then fetch models or type an ID. The two tests are optional.
+Each makes one short inference request that may be billed. **Test tools**
+checks for a specific structured call and argument, without executing any
+operation. A successful plain reply alone does not establish tool support.
+
+| Preset | Default base URL | Interface |
+| --- | --- | --- |
+| Ascend Studio | `http://127.0.0.1:11440/v1` | Chat Completions |
+| Ollama | `http://127.0.0.1:11434` | Native tags, show and streaming chat |
+| Ollama · OpenAI | `http://127.0.0.1:11434/v1` | Chat Completions |
+| LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions |
+
+Use the port your server actually prints. Start the server separately.
+Native Ollama carries text, tool definitions and tool results. It applies the
+configured context and output ceilings. Studio checks local model metadata
+before forwarding a native request and rejects a remote model reported under
+a local alias. A loopback URL by itself cannot guarantee offline operation.
+Use locally stored weights and disable outbound access on the serving side
+when required. No test runs automatically on save.
+
 ### CLI accounts
 
 Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. Some desktop apps do not include a CLI.

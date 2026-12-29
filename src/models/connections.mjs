@@ -1,40 +1,18 @@
+import {chatFrames,validatedChat} from './chat-stream.mjs'
+import {ProtocolError,uniqueJson} from './strict-json.mjs'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { sortTools } from './responses.mjs'
 import {providerCache} from '../core/cache.mjs'
 
-export const apiRoutes = {
-  chat: '/chat/completions',
-  responses: '/responses',
-  anthropic: '/messages',
-  gemini: '/models',
-}
+import {apiAddress,apiRoutes,cloudAlias} from './api-address.mjs'
+import {toOllama,ollamaChat} from './ollama.mjs'
+import {probeRequest,inspectProbe} from './api-diagnostics.mjs'
+export {apiRoutes}
 export function normalize(raw, previous, storage, discover = false) {
-  const base = String(raw.base ?? '')
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\/(?:chat\/completions|responses|messages|models)$/i, '')
-  let url
-  try {
-    url = new URL(base)
-  } catch {
-    throw Error('请输入完整的 API 地址，包含 http:// 或 https://。')
-  }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if (
-    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    /[?#]/.test(base)
-  )
-    throw Error(
-      '仅本机支持 HTTP，远端请用 HTTPS。地址中不能含密钥、查询参数或片段。',
-    )
+  const {base,loopback} = apiAddress(raw)
   const protocol = raw.protocol
-  if (!Object.hasOwn(apiRoutes, protocol)) throw Error('请选择接口协议。')
   const model = String(raw.model ?? '').trim()
   if (
     (!model && !discover) ||
@@ -46,12 +24,12 @@ export function normalize(raw, previous, storage, discover = false) {
     throw Error('填写服务端的模型 ID。Gemini 请去掉 models/ 前缀。')
   const row = {
     id: previous?.id ?? randomUUID(),
-    label: String(raw.label || model || url.hostname)
+    label: String(raw.label || model || new URL(base).hostname)
       .trim()
       .slice(0, 72),
     protocol,
-    base: local && url.pathname === '/' && ['chat','responses'].includes(protocol) ? url.origin + '/v1' : url.href.replace(/\/+$/, ''),
-    local,
+    base,
+    local: loopback && !cloudAlias(model),
     model,
     context: Number(raw.context ?? previous?.context ?? 32768),
     max: Number(raw.max ?? previous?.max ?? 4096),
@@ -163,7 +141,7 @@ async function fetchUpstream(row, key, route, body, signal) {
         404: '路径或模型不存在',
         429: '频率或配额受限',
       }[result.status] ?? '服务返回错误'
-    const info = await result.json().catch(() => null)
+    const info = await readJson(result,65536).catch(() => null)
     throw Error(
       'HTTP ' +
         result.status +
@@ -183,74 +161,74 @@ async function fetchUpstream(row, key, route, body, signal) {
   }
   return result
 }
+async function readJson(reply, limit = 4 * 1024 * 1024) {
+  if (/text\/html/i.test(reply.headers.get('content-type') || '')) {
+    await reply.body?.cancel()
+    throw Error('服务返回了网页。请检查 API 根地址是否包含 /v1。')
+  }
+  const chunks = []
+  let size = 0
+  if (!reply.body) throw Error('接口返回空响应。')
+  for await (const chunk of reply.body) {
+    if ((size += chunk.length) > limit) throw Error('接口响应过大。')
+    chunks.push(chunk)
+  }
+  try { return uniqueJson(Buffer.concat(chunks).toString('utf8')) }
+  catch { throw Error('服务未返回有效的 JSON，请检查地址和接口协议。') }
+}
 export async function listModels(row, key) {
-  const reply = await fetchUpstream(
-    row,
-    key,
-    '/models',
-    null,
-    AbortSignal.timeout(18000),
-  )
-  const body = await reply.json()
-  const ids = (body.data ?? body.models ?? [])
-    .map((v) => v.id ?? v.name?.replace(/^models\//, ''))
-    .filter(Boolean)
+  const route = row.protocol === 'ollama' ? '/api/tags' : '/models'
+  const reply = await fetchUpstream(row, key, route, null, AbortSignal.timeout(18000))
+  const body = await readJson(reply)
+  const models = body?.data ?? body?.models
+  const ids = (Array.isArray(models) ? models : [])
+    .map(v => row.protocol === 'ollama' ? v?.name ?? v?.model : v?.id ?? v?.name)
+    .filter(id => typeof id === 'string')
+    .map(id => row.protocol === 'gemini' ? id.replace(/^models\//, '') : id)
+    .filter(id => id && id.length <= 200 && !/[\s?#\\\x00-\x1f]/.test(id) && !id.includes('..') &&
+      (row.protocol !== 'gemini' || /^[\w.-]+$/.test(id)))
   if (!ids.length) throw Error('服务没有列出模型，可以手动输入模型 ID。')
   return [...new Set(ids)].sort().slice(0, 2000)
 }
-export async function check(row, key) {
-  const start = Date.now(),
-    text = 'Reply with OK.',
-    model = row.model
-  const msg = { role: 'user', content: text }
-  const [route, body] = {
-    chat: [
-      '/chat/completions',
-      { model, messages: [msg], max_tokens: 64, stream: false },
-    ],
-    responses: [
-      '/responses',
-      {
-        model,
-        input: text,
-        max_output_tokens: 64,
-        store: false,
-        stream: false,
-      },
-    ],
-    anthropic: ['/messages', { model, messages: [msg], max_tokens: 64 }],
-    gemini: [
-      '/models/' + model + ':generateContent',
-      {
-        contents: [{ role: 'user', parts: [{ text }] }],
-        generationConfig: { maxOutputTokens: 64 },
-      },
-    ],
-  }[row.protocol]
-  if (
-    row.protocol === 'chat' &&
-    new URL(row.base).hostname === 'api.deepseek.com'
-  )
-    body.thinking = { type: 'disabled' }
-  const r = await fetchUpstream(
-    row,
-    key,
-    route,
-    body,
-    AbortSignal.timeout(60000),
-  )
-  const v = await r.json()
-  if (
-    v.error ||
-    !(
-      v.choices?.[0]?.message ||
-      v.output?.length ||
-      v.content?.length ||
-      v.candidates?.length
-    )
-  )
-    throw Error('未收到有效推理响应。请检查模型 ID 和接口协议。')
-  return { ms: Date.now() - start, model }
+function chatLimits(row, body) {
+  const n = body.max_tokens ?? body.max_completion_tokens
+  const limit = Number.isSafeInteger(n) && n > 0 ? Math.min(n,row.max) : row.max
+  delete body.max_tokens
+  delete body.max_completion_tokens
+  const host = new URL(row.base).hostname
+  if (host === 'api.openai.com') body.max_completion_tokens = limit
+  else body.max_tokens = limit
+  if (host === 'api.deepseek.com') {
+    const think = ['low','high','max'].includes(row.effort)
+    body.thinking = {type:think ? 'enabled' : 'disabled'}
+    if (think) body.reasoning_effort = row.effort
+  }
+}
+async function confirmLocal(row, key, signal) {
+  if (row.protocol !== 'ollama' || !row.local) return
+  const r = await fetchUpstream(row,key,'/api/show',{model:row.model},signal)
+  const info = await readJson(r,16 * 1024 * 1024)
+  if (info?.remote_model || info?.remote_host || info?.remote || cloudAlias(row.model))
+    throw Error('此 Ollama 模型在云端运行，请使用云端连接或选择本地权重。')
+  if (!info || info.error || !(info.details || info.model_info))
+    throw Error('无法确认 Ollama 模型信息，请检查本地服务。')
+}
+export async function check(row, key, tools = false) {
+  const start = Date.now()
+  const body = probeRequest(row, tools)
+  const route = row.protocol === 'gemini'
+    ? '/models/' + row.model + ':generateContent' : apiRoutes[row.protocol]
+  const signal = AbortSignal.timeout(90000)
+  if (row.protocol === 'chat') chatLimits({...row,effort:'off'},body)
+  await confirmLocal(row,key,signal)
+  const outgoing = row.protocol === 'ollama' ? toOllama({...body,think:false},row) : body
+  const r = await fetchUpstream(row,key,route,outgoing,signal)
+  let value
+  if (row.protocol === 'ollama') {
+    for await (const reply of ollamaChat(r,outgoing)) value = reply
+  } else value = await readJson(r)
+  const served = inspectProbe(row,value,tools)
+  return {ms:Date.now()-start,model:row.model,served:served && (!key || !served.includes(key)) ? served : undefined,tools}
 }
 // A different loopback capability is generated for every turn. No upstream keys in agent config.
 export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000,beforeSend,dispatchCheck,outside}={}) {
@@ -261,7 +239,7 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
     const route =
       row.protocol === 'gemini'
         ? '/models/' + row.model + ':streamGenerateContent?alt=sse'
-        : apiRoutes[row.protocol]
+        : row.protocol === 'ollama' ? apiRoutes.chat : apiRoutes[row.protocol]
     if (
       req.method !== 'POST' ||
       req.headers.origin ||
@@ -301,15 +279,9 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
         delete body.include
         if (body.reasoning?.effort === 'none') delete body.reasoning
       }
-      if (row.protocol === 'chat') {
-        if (new URL(row.base).hostname === 'api.deepseek.com') {
-          const think = ['low','high','max'].includes(row.effort)
-          body.thinking = { type: think ? 'enabled' : 'disabled' }
-          if (think) body.reasoning_effort = row.effort
-        }
+      if (row.protocol === 'chat' || row.protocol === 'ollama') {
         delete body.store
-        body.max_tokens = capped(body.max_tokens ?? body.max_completion_tokens)
-        delete body.max_completion_tokens
+        chatLimits(row,body)
         if (Array.isArray(body.tools)) sortTools(body.tools)
       }
       if (row.protocol === 'anthropic')
@@ -346,17 +318,23 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
         meter?.()
         report({ type: 'agent:request', count })
         dispatchCheck?.(signal)
-        const up = await fetchUpstream(row, key, route, body, signal)
+        await confirmLocal(row,key,signal)
+        const outgoing = row.protocol === 'ollama' ? toOllama(body,row) : body
+        const target = row.protocol === 'ollama' ? apiRoutes.ollama : route
+        // Permission can change while a local daemon reports the selected model.
+        signal.throwIfAborted()
+        if (row.protocol === 'ollama') dispatchCheck?.(signal)
+        const up = await fetchUpstream(row, key, target, outgoing, signal)
         const requestId = up.headers.get('x-request-id') ?? up.headers.get('x-kong-request-id')
         const transport = { type:'agent:transport',host:new URL(row.base).host, model:row.model,
-          protocol:row.protocol,status:up.status,requestId:requestId && /^[\w-]{1,100}$/.test(requestId) ? requestId : undefined }
+          protocol:row.protocol,status:up.status,requestId:requestId && (!key || !requestId.includes(key)) && /^[\w-]{1,100}$/.test(requestId) ? requestId : undefined }
         report(transport)
         const cache=providerCache(row.protocol,report)
         let announced=false
         function observeResponse(value) {
           cache.observe(value)
           const name=value?.model ?? value?.response?.model ?? value?.message?.model ?? value?.modelVersion
-          if (!announced && typeof name==='string' && /^[\w./:-]{1,100}$/.test(name)) {
+          if (!announced && typeof name==='string' && (!key || !name.includes(key)) && /^[\w./:-]{1,100}$/.test(name)) {
             announced=true
             report({...transport,servedModel:name})
           }
@@ -366,20 +344,44 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           await up.body?.cancel()
           throw Error('服务返回了网页。请检查 API 根地址是否包含 /v1。')
         }
-        if (body.stream && row.protocol === 'chat' && /application\/json/i.test(type)) {
-          // Some OpenAI-compatible endpoints ignore stream=true.
-          const v = await up.json()
-          const c = v.choices?.[0]
-          if (!c?.message || v.error) throw Error('接口未返回有效的聊天消息。')
+        if (row.protocol === 'ollama' ||
+            (row.protocol === 'chat' && body.stream && /text\/event-stream/i.test(type))) {
+          const contentType = body.stream ? 'text/event-stream' : 'application/json'
+          const source = row.protocol === 'ollama'
+            ? ollamaChat(up,outgoing,progress) : chatFrames(up,body,progress)
+          for await (const frame of source) {
+            observeResponse(frame)
+            if (!res.headersSent) res.writeHead(200,{'content-type':contentType,'cache-control':'no-store'})
+            const data = JSON.stringify(frame)
+            if (!res.write(body.stream ? 'data: '+data+'\n\n' : data))
+              await once(res,'drain',{signal})
+          }
+          cache.finish()
+          res.end(body.stream ? 'data: [DONE]\n\n' : '')
+          return
+        }
+        if (row.protocol === 'chat' && !/text\/event-stream/i.test(type)) {
+          // Some compatible endpoints ignore stream=true. Check the original
+          // argument bytes before the client SDK has a chance to repair them.
+          const v = validatedChat(await readJson(up,32*1024*1024),body)
+          const c = v.choices[0]
           observeResponse(v)
           cache.finish()
-          const delta = { ...c.message }
-          if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((t,index) => ({...t,index}))
-          const data = {id:v.id,model:v.model,object:'chat.completion.chunk',created:v.created,
-            choices:[{index:0,delta,finish_reason:c.finish_reason || 'stop'}],usage:v.usage}
           progress()
+          if (!body.stream) {
+            res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'})
+            res.end(JSON.stringify(v))
+            return
+          }
+          const delta = { ...c.message }
+          const tool_calls = delta.tool_calls ?? []
+          delete delta.tool_calls
+          const base = {id:v.id,model:v.model,object:'chat.completion.chunk',created:v.created}
+          const frame = (delta,reason=null,usage) => 'data: '+JSON.stringify({...base,
+            choices:[{index:0,delta,finish_reason:reason}],usage})+'\n\n'
+          const frames = tool_calls.map((call,index)=>frame({tool_calls:[{...call,index}]}))
           res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store'})
-          res.end('data: '+JSON.stringify(data)+'\n\ndata: [DONE]\n\n')
+          res.end(frame(delta)+frames.join('')+frame({},c.finish_reason || 'stop',v.usage)+'data: [DONE]\n\n')
           return
         }
         const sse = /text\/event-stream/i.test(type)
@@ -427,6 +429,11 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
     } catch (e) {
       if (res.destroyed) return
       if (res.headersSent) {
+        if (e instanceof ProtocolError) {
+          report({type:'agent:requestError',message:e.message})
+          res.end('data: '+JSON.stringify({error:{message:e.message,type:'invalid_response'}})+'\n\n')
+          return
+        }
         res.destroy()
         return
       }

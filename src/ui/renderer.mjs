@@ -1,3 +1,4 @@
+import {requestPath} from '../models/api-address.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
@@ -276,6 +277,7 @@ const policies = {
   build: tr('编写'),
 }
 const protocols = {
+  ollama: 'Ollama',
   chat: 'Chat Completions',
   responses: 'Responses',
   anthropic: 'Messages',
@@ -291,8 +293,10 @@ const describe = {
 }
 const presets = {
   自定义服务: ['', 'chat', 'none'],
+  'Ascend Studio': ['http://127.0.0.1:11440/v1', 'chat', 'none'],
   'LM Studio': ['http://127.0.0.1:1234/v1', 'chat', 'none'],
-  Ollama: ['http://127.0.0.1:11434/v1', 'chat', 'none'],
+  Ollama: ['http://127.0.0.1:11434', 'ollama', 'none'],
+  'Ollama · OpenAI': ['http://127.0.0.1:11434/v1', 'chat', 'none'],
   'llama.cpp': ['http://127.0.0.1:8080/v1', 'chat', 'none'],
   vLLM: ['http://127.0.0.1:8000/v1', 'chat', 'none'],
   OpenAI: ['https://api.openai.com/v1', 'responses', 'key'],
@@ -1507,14 +1511,7 @@ function apiFields() {
   $('key-wrap').hidden = auth !== 'key'
   $('env-wrap').hidden = auth !== 'env'
   if (auth !== 'key') $('secret').value = ''
-  const route = {
-    chat: '/chat/completions',
-    responses: '/responses',
-    anthropic: '/messages',
-    gemini:
-      '/models/' + ($('api-model').value || '…') + ':streamGenerateContent',
-  }
-  $('request-path').textContent = route[$('protocol').value]
+  $('request-path').textContent = requestPath(apiData())
 }
 function apiEdit(row, sessionId) {
   apiSession = sessionId
@@ -1523,7 +1520,7 @@ function apiEdit(row, sessionId) {
   apiForm.reset()
   $('api-title').textContent = row ? tr('编辑模型连接') : tr('添加模型连接')
   $('model-options').replaceChildren()
-  $('test-result').textContent = tr('试推理会发送短请求，可能计费。')
+  resetApiProbe()
   for (const k of ['label', 'base', 'model', 'protocol', 'auth', 'env'])
     if (row?.[k] != null) apiForm.elements[k].value = row[k]
   $('secret').placeholder = row?.hasKey
@@ -2581,49 +2578,75 @@ for (const node of document.querySelectorAll('[data-close]'))
   node.onclick = () => node.closest('dialog').close()
 opts($('quick-policy'), policies)
 opts($('preset'), Object.fromEntries(Object.keys(presets).map((x) => [x, x])))
+let apiRevision = 0
+const probeButtons = ['discover','try-api','try-tools']
+const feeHint = () => tr('两项测试各发送一次短请求，可能计费。测试工具不会实际执行。')
+function resetApiProbe() {
+  apiRevision++
+  for (const id of probeButtons) $(id).disabled = false
+  $('test-result').textContent = feeHint()
+}
 $('api-dialog').onclose = () => {
+  resetApiProbe()
   $('secret').value = ''
+}
+function clearApiCredentials() {
+  $('model-options').replaceChildren()
+  $('secret').value = ''
+  $('secret').placeholder = tr('仅供当前系统账户使用')
+  apiForm.elements.env.value = ''
 }
 $('preset').onchange = () => {
   const [base, protocol, auth] = presets[$('preset').value]
   $('base').value = base
   $('protocol').value = protocol
   $('auth').value = auth
-  $('api-model').value =
-    base === 'https://text.pollinations.ai/openai' ? 'openai' : ''
-  $('secret').value = ''
-  $('model-options').replaceChildren()
+  $('api-model').value = base === 'https://text.pollinations.ai/openai' ? 'openai' : ''
+  clearApiCredentials()
+  resetApiProbe()
   apiFields()
 }
 apiForm.oninput = (e) => {
   if (e.target.id === 'base' || e.target.id === 'protocol') {
+    clearApiCredentials()
+    $('api-model').value = ''
+    $('preset').selectedIndex = 0
+  } else if (['auth','secret','env'].includes(e.target.name)) {
     $('model-options').replaceChildren()
-    $('secret').value = ''
   }
+  resetApiProbe()
   apiFields()
-  $('test-result').textContent = ''
 }
-$('discover').onclick = async (e) => {
-  $('test-result').textContent = tr('正在读取模型…')
-  const ids = await invoke('probeApi', apiData(), e.currentTarget)
-  if (!ids) {
-    $('test-result').textContent = tr('可手动输入服务端的模型 ID。')
-    return
+async function probeApi(kind) {
+  const list = kind === 'discover'
+  const testTools = kind === 'try-tools'
+  if (list ? !$('base').reportValidity() : !apiForm.reportValidity()) return
+  const revision = ++apiRevision
+  for (const id of probeButtons) $(id).disabled = true
+  const result = $('test-result')
+  result.textContent = list ? tr('正在读取模型…') : testTools ? tr('正在测试工具调用…') : tr('正在试推理…')
+  try {
+    const reply = await root.invoke(list ? 'probeApi' : 'testApi',{...apiData(),testTools})
+    if (revision !== apiRevision || !$('api-dialog').open) return
+    if (list) {
+      $('model-options').replaceChildren(...reply.map(x => new Option(x,x)))
+      if (reply.length === 1) $('api-model').value = reply[0]
+      apiFields()
+      result.textContent = tr('已读取 ') + reply.length + tr(' 个模型。可输入关键词筛选。')
+      $('api-model').focus()
+    } else {
+      const served = reply.served && reply.served !== reply.model ? ' → ' + diagnostic(reply.served) : ''
+      result.textContent = (testTools ? tr('工具调用格式正确，未执行') : tr('试推理成功')) +
+        ' · ' + diagnostic(reply.model) + served + ' · ' + reply.ms + ' ms'
+    }
+  } catch (e) {
+    if (revision !== apiRevision || !$('api-dialog').open) return
+    result.textContent = statusText(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,''))
+  } finally {
+    if (revision === apiRevision) for (const id of probeButtons) $(id).disabled = false
   }
-  $('model-options').replaceChildren(...ids.map((x) => new Option(x, x)))
-  if (ids.length === 1) $('api-model').value = ids[0]
-  $('test-result').textContent =
-    tr('已读取 ') + ids.length + tr(' 个模型。可输入关键词筛选。')
-  $('api-model').focus()
 }
-$('try-api').onclick = async (e) => {
-  if (!apiForm.reportValidity()) return
-  $('test-result').textContent = tr('正在试推理…')
-  const r = await invoke('testApi', apiData(), e.currentTarget)
-  $('test-result').textContent = r
-    ? tr('已收到 ') + diagnostic(r.model) + tr(' 的响应 · ') + r.ms + ' ms'
-    : tr('试推理失败，请检查地址、协议和密钥。')
-}
+for (const id of probeButtons) $(id).onclick = () => probeApi(id)
 apiForm.onsubmit = async (e) => {
   e.preventDefault()
   const id = await invoke('saveApi', apiData(), e.submitter)

@@ -25,7 +25,7 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     explicitMax: !!(profile ?? limits)?.explicitMax,
     autoContinue: (profile ?? limits)?.autoContinue !== false,
     local: profile?.local ?? true,
-    protocol: profile?.protocol ?? 'chat',
+    protocol: profile?.protocol === 'ollama' ? 'chat' : profile?.protocol ?? 'chat',
     builtin: !!active,
     tokenizer: !profile ? active.endpoint : null,
     modelId: profile?.model ?? 'ascend-local',

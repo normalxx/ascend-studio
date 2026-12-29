@@ -47,6 +47,19 @@ npm start
 
 仓库包含桌面程序和原生推理模块源码，构建时引入固定版本的 llama.cpp。专用 CUDA、专家流式加载版 Vulkan、DFlash2 运行时及权重需另行准备。使用本机 API 可以跳过原生构建。详见[运行时说明](docs/runtime.md)。
 
+### 接入本机服务和测试工具
+
+在「模型与 API → 添加模型连接」选择预设，核对请求路径，再读取模型或手填 ID。「试推理」和「测试工具」各发送一次短推理请求，可能计费。后者只核对返回的函数和参数，不执行操作。能回复正文的模型不一定支持工具。保存时不会自动测试。
+
+| 预设 | 默认根地址 | 接口 |
+| --- | --- | --- |
+| Ascend Studio | `http://127.0.0.1:11440/v1` | Chat Completions |
+| Ollama | `http://127.0.0.1:11434` | 原生模型列表、元数据和流式对话 |
+| Ollama · OpenAI | `http://127.0.0.1:11434/v1` | Chat Completions |
+| LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions |
+
+先启动服务，以实际端口为准。Ollama 原生连接支持文本、工具及其结果，会传递上下文与输出上限。转发前会检查本机模型信息，服务端报告为远程的本地别名会被拒绝。回环地址本身无法保证离线。严格离线时请用本机权重，同时在服务端限制外连。
+
 ### 客户端账户
 
 请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。部分桌面应用没有附带命令行程序。
