@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {mkdtemp,writeFile,readFile,rm,link,readdir,mkdir} from 'node:fs/promises'
+import {mkdtemp,writeFile,readFile,rm,link,readdir,mkdir,symlink,realpath} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openEnvelope} from '../../src/agents/runner-seal.mjs'
@@ -42,6 +42,12 @@ assert.ok(enc.graph.every(x=>x===0))
 try{
   await mkdir(scope.directory)
   await mkdir(scope.workspace)
+  if(process.platform==='win32'){
+    // A CI TEMP path can contain an 8.3 alias. Force another spelling
+    // even on volumes where short file names are disabled.
+    scope.directory=join(project,'STATE')
+    assert.notEqual(scope.directory,await realpath(scope.directory))
+  }
   const id=randomUUID()
   const value='Charge all amounts in integer cents.'
   const vector=Buffer.alloc(1536).toString('base64')
@@ -100,5 +106,11 @@ try{
   await link(unrelated,file)
   await assert.rejects(open(slot=>slot.remove()),/Invalid local session/)
   assert.deepEqual(await readFile(unrelated),raw)
+  const other=join(project,'outside')
+  await mkdir(other)
+  const escaped=join(project,'linked-state')
+  await symlink(other,escaped,process.platform==='win32'?'junction':'dir')
+  await assert.rejects(withSession({...scope,directory:escaped},'other',()=>{}),/Invalid local/)
+  assert.deepEqual(await readdir(other),[])
   console.log('PASS bounded, exclusively held local sessions, invalid records, private facts and workspace isolation')
 }finally{await rm(project,{recursive:true,force:true,maxRetries:4})}

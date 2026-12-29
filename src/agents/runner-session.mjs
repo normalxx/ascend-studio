@@ -90,7 +90,10 @@ export async function withSession(project,name,action){
   if(name==null)return action()
   if(typeof name!=='string'||!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name))throw Error('Invalid session name.')
   const {directory,workspace}=project
-  const dir=join(directory,'local-'+digest(name))
+  // Resolve the existing parent first. Windows TEMP may contain short
+  // names or different casing. Do not let an alias redirect the session.
+  if(!(await lstat(directory)).isDirectory())throw corrupted()
+  const dir=join(await realpath(directory),'local-'+digest(name))
   await mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e})
   if(!(await lstat(dir)).isDirectory()||await realpath(dir)!==dir)throw corrupted()
   const file=join(dir,'session.bin')
