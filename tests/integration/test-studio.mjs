@@ -45,9 +45,9 @@ const server = createServer(async (req, res) => {
       res.end(
         JSON.stringify({
           choices: [{ message: { content: 'OK' } }],
-          candidates: [{}],
-          content: [{}],
-          output: [{}],
+          candidates: [{content:{parts:[{text:'OK'}]}}],
+          content: [{type:'text',text:'OK'}],
+          output: [{type:'message',content:[{type:'output_text',text:'OK'}]}],
         }),
       )
       return

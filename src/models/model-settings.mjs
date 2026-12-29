@@ -13,7 +13,7 @@ export function modelLimits({context, max, autoContinue, effort}, local, limit) 
     throw Error('上下文窗口超出可用范围。')
   if (max != null && (!Number.isSafeInteger(max) || max < 32 || max >= context))
     throw Error('单次输出上限须为至少 32 且小于上下文窗口的整数。')
-  if (effort != null && !['off','low','high','max'].includes(effort))
+  if (effort != null && !['off','low','high','max','provider'].includes(effort))
     throw Error('不支持的推理强度。')
   return {context, max: max ?? defaultTokens(local, context),
     explicitMax: max != null, autoContinue: autoContinue !== false,
