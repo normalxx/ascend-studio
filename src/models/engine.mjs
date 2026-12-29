@@ -74,7 +74,24 @@ export class AscendCore {
     return platform.devices(this.runtime)
   }
 
-  async switchModel(model, backend, context, priorModel) {
+  // Reserve before the first filesystem read or GPU probe. A switch owns
+  // the same lease through shutdown, installation and any rollback.
+  async #loading(operation) {
+    if(this.starting || this.closing)throw Error('模型正在加载或卸载，请稍后重试。')
+    const done=Promise.withResolvers()
+    this.starting=done.promise
+    try { return await operation() }
+    finally {
+      this.starting=null
+      done.resolve()
+    }
+  }
+
+  switchModel(model,backend,context,priorModel) {
+    return this.#loading(()=>this.#switch(model,backend,context,priorModel))
+  }
+
+  async #switch(model, backend, context, priorModel) {
     const epoch = this.generation
     const profile = await readModelProfile(model.path)
     if (epoch !== this.generation) throw Error("Startup cancelled")
@@ -83,11 +100,11 @@ export class AscendCore {
     await this.stopWorkers()
     if (epoch !== this.generation) throw Error("Startup cancelled")
     try {
-      return await this.start(model, backend, context, profile)
+      return await this.#start(model, backend, context, profile)
     } catch (error) {
       if (previous && priorModel && epoch === this.generation) {
         try {
-          await this.start({...priorModel,device:previous.device,mtp:previousDraft}, previous.backend, previous.context)
+          await this.#start({...priorModel,device:previous.device,mtp:previousDraft}, previous.backend, previous.context)
         } catch (restore) {
           throw Error(error.message + '\n恢复原模型失败，' + restore.message)
         }
@@ -97,11 +114,18 @@ export class AscendCore {
     }
   }
 
-  async start(model, selected = 'auto', customContext = null, profile = null) {
+  start(model,selected='auto',customContext=null,profile=null) {
+    return this.#loading(()=>this.#start(model,selected,customContext,profile))
+  }
+
+  async #start(model, selected, customContext, profile=null) {
     const epoch = this.generation
     if (this.port!==undefined && (!Number.isInteger(this.port) || this.port<0 || this.port>65535))
       throw Error('Invalid port')
     if (this.process || this.packed || this.conversion) throw Error('请先停止当前模型。')
+    // Do not mistake the health response of a pre-existing listener for
+    // ours, or convert a draft for a port which is already occupied.
+    if(this.port)await loopbackPort(this.port)
     profile ??= await readModelProfile(model.path)
     if (epoch !== this.generation) throw Error("Startup cancelled")
     if (profile.draft) throw Error('请选择主模型。')
@@ -253,7 +277,7 @@ export class AscendCore {
         signal.throwIfAborted()
       } finally { this.conversion = null }
     }
-    const port = this.port || await loopbackPort()
+    const port = await loopbackPort(this.port)
     if (epoch !== this.generation) throw Error('Startup cancelled')
     const logFile = join(logDir, `ascend-${backend}-${Date.now()}.log`)
     const log = createWriteStream(logFile)
@@ -320,18 +344,18 @@ export class AscendCore {
     this.report({ type: 'engine:loading', backend, model: model.label })
     const endpoint = `http://127.0.0.1:${port}`
     const attempts = profile.family === 'qwen4' ? 1200 : 360
-    for (let i = 0; !stopped && i < attempts; i++) {
+    for (let i = 0; !stopped && epoch === this.generation && i < attempts; i++) {
       try {
         const health = await fetch(`${endpoint}/health`, {
           signal: AbortSignal.timeout(700),
         })
-        if (health.ok && !stopped) {
+        if (health.ok && !stopped && epoch === this.generation) {
           const properties = await fetch(`${endpoint}/props`, {
             signal: AbortSignal.timeout(1000),
           })
             .then((r) => r.json())
             .catch(() => ({}))
-          if (stopped || this.process !== job) break
+          if (stopped || this.process !== job || epoch !== this.generation) break
           verifyCore(properties, backend, profile.family)
           if (draft && properties.mtp?.enabled !== true)
             throw Error('Ascend Core MTP initialization failed')
@@ -368,17 +392,29 @@ export class AscendCore {
       await new Promise((resolve) => setTimeout(resolve, 500))
     }
     await job.close()
+    if (epoch !== this.generation) throw Error('Startup cancelled')
     throw new Error(
       stopped?.error?.message ?? (stopped ? 'Ascend Core 加载失败，请检查模型格式和可用内存。' : '加载超时。'),
     )
   }
 
-  async close() {
+  close() {
+    if(this.closing) return this.closing
     this.generation++
-    await this.stopWorkers()
+    const startup=this.starting
+    this.closing=Promise.resolve().then(async()=>{
+      try { await this.stopWorkers() }
+      finally { await startup }
+    }).finally(()=>{this.closing=null})
+    return this.closing
   }
 
-  async stopWorkers() {
+  stopWorkers() {
+    if(!this.stopping) this.stopping=this.#stop().finally(()=>{this.stopping=null})
+    return this.stopping
+  }
+
+  async #stop() {
     const conversion = this.conversion
     if (conversion) {
       conversion.controller.abort()

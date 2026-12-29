@@ -246,6 +246,7 @@ const labels = {
   "导入 GGUF": "Import GGUF",
   "本地运行": "Local runtime",
   "正在检测本机 GPU…": "Detecting GPUs…",
+  "模型正在加载或卸载，请稍后重试。": "A model is loading or unloading. Try again shortly.",
   "停止模型": "Unload model",
   "探索 MCP": "Discover MCP",
   "查看工具": "Inspect tools",

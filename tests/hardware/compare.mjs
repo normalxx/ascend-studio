@@ -14,6 +14,7 @@ import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
 import {AscendCore} from '../../src/models/engine.mjs'
 import {readModelProfile} from '../../src/models/gguf.mjs'
+import {prompts as repeated,expected,holdout,revisions} from './lookup-fixture.mjs'
 import {chatPrompt} from '../../src/models/qwen4-chat.mjs'
 
 const file=resolve(process.argv[2] || process.env.ASCEND_GGUF)
@@ -23,7 +24,12 @@ const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
 const ctx=8192, threads=Math.min(12,Math.max(1,Math.floor(cpus().length/2)))
 const device=process.env.ASCEND_DEVICE || 'CUDA0'
 assert.match(device,/^CUDA[0-9]+$/)
-const prompts=[
+const flags=process.argv.slice(3)
+const revised=flags.includes('--revisions')
+const transfer=revised||flags.includes('--holdout')
+const tasks=revised?revisions:holdout
+const records=transfer || process.argv.slice(3).includes('--records')
+const prompts=transfer ? tasks.map(t=>t.prompt) : records ? [repeated[2]] : [
   'Explain how a database uses a B-tree. Give one example in about 100 words.',
   '用中文解释如何用单元测试验证订单的退款逻辑。列出四种情况，每种写一句话。',
   'Write a JavaScript function that returns the first duplicate number in an array, and two assertions. Only show code.'
@@ -40,12 +46,14 @@ async function port() {
   return value
 }
 
-async function stock(accelerated) {
+async function stock(mode) {
   const p=await port(), endpoint='http://127.0.0.1:'+p
   const args=['--host','127.0.0.1','--port',String(p),'-m',file,'-c',String(ctx),'-np','1',
     '--fit','off','--device',device,'-ngl','all','-b','512','-ub','256','-t',String(threads),'-tb',String(threads),
     '--log-colors','off','--log-verbosity','4','--no-webui','--no-cache-prompt','--cache-ram','0','--ctx-checkpoints','0','--no-kv-unified','--no-context-shift','--no-warmup',
-    ...(accelerated ? ['--backend-sampling']:[])]
+    ...(mode!=='reference' ? ['--backend-sampling']:[]),
+    ...(mode==='ngram' ? ['--spec-type','ngram-simple','--spec-ngram-simple-size-n','4',
+      '--spec-ngram-simple-size-m',process.env.ASCEND_COMPARE_DEPTH||'8','--spec-ngram-simple-min-hits','1']:[])]
   const child=spawn(reference,args,{stdio:['ignore','pipe','pipe'],windowsHide:true})
   let log='', fail, offload
   for(const pipe of [child.stdout,child.stderr])pipe.setEncoding('utf8').on('data',s=>{
@@ -107,20 +115,27 @@ async function sample({endpoint,layers},mode,content,index) {
   const wall=performance.now()-start
   assert.ok(stopped && first>0 && text.trim() && t?.predicted_n>0,'Empty or limited generation')
   assert.equal(t.cache_n??0,0)
-  if(own)assert.equal(t.backend_sampled_n,t.predicted_n)
+  if(own){
+    assert.equal(t.backend_sampled_n,t.predicted_n)
+    if(records && index>=0)assert.ok((revised || t.lookup_accepted>0) && !t.lookup_resets)
+  }
+  if(transfer && index>=0)assert.ok(tasks[index].validate(text),'Incorrect transformation')
+  else if(records && index>=0)assert.deepEqual(JSON.parse(text),expected)
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
-    first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second}
+    first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,
+    offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
+    depth:own?t.lookup_max:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
   return row
 }
 try{
   const offset=Number(process.env.ASCEND_COMPARE_ROTATION || 0)
   assert.ok([0,1,2].includes(offset))
-  const modes=['reference','ascend','reference-device']
+  const modes=[records?'ngram':'reference','ascend','reference-device']
   const forward=[...modes.slice(offset),...modes.slice(0,offset)]
   const sequence=[...forward,...forward.slice().reverse()]
   for(const name of sequence){
-    const server=name==='ascend'?await ascend():await stock(name==='reference-device')
+    const server=name==='ascend'?await ascend():await stock(name)
     try {
       await sample(server,name,'What is 31 + 48? Give the number only.',-1)
       for(const [index,content] of prompts.entries())results.push(await sample(server,name,content,index))
@@ -144,6 +159,6 @@ try{
     const seconds=group.reduce((n,r)=>n+r.wall_ms,0)/1000
     const first=group.map(r=>r.first_ms).sort((a,b)=>a-b)
     console.log('PASS matched responses',JSON.stringify({mode,tokens,seconds,
-      median_first_ms:(first[2]+first[3])/2,visible_tokens_per_second:tokens/seconds}))
+      median_first_ms:(first[first.length/2-1]+first[first.length/2])/2,visible_tokens_per_second:tokens/seconds}))
   }
 }finally{await rm(dir,{recursive:true,force:true,maxRetries:3})}

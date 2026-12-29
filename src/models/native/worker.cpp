@@ -1,5 +1,10 @@
 // Ascend Studio's local GGUF worker. The parent owns all network and tool access.
 #include "llama.h"
+#include "continuation.hpp"
+#ifdef ASCEND_GRAPH_OPENCL
+#include "opencl-memory.hpp"
+#endif
+#include <utility>
 #include "ggml-backend.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
@@ -69,9 +74,13 @@ static std::vector<ggml_backend_dev_t> adapters() {
 static json describe(ggml_backend_dev_t dev) {
     size_t available = 0, total = 0;
     ggml_backend_dev_memory(dev, &available, &total);
+    bool shared = ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+#ifdef ASCEND_GRAPH_OPENCL
+    shared = shared || opencl_unified_memory(ggml_backend_dev_description(dev));
+#endif
     return {{"name", ggml_backend_dev_name(dev)}, {"description", ggml_backend_dev_description(dev)},
             {"total", total}, {"free", available},
-            {"integrated", ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU}};
+            {"integrated", shared}};
 }
 
 static std::string hex(const std::string & str) {
@@ -105,6 +114,7 @@ struct Graph {
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
     const llama_vocab * vocab = nullptr;
     int context = 0;
+    int lookahead = 0;
     bool qwen = false, reusable = false, hybrid = false;
     std::vector<uint8_t> snapshot;
     int checkpoint = 0;
@@ -167,14 +177,30 @@ struct Graph {
         cp.n_ubatch = 256;
         cp.n_threads = cp.n_threads_batch = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 12);
         cp.abort_callback = [](void *) -> bool { return stopped.load(); };
+        const int depth = init.value("lookahead",0);
+        if (depth >= 2 && depth <= ContinuationIndex::maximum &&
+            std::strcmp(arch,"qwen35")==0 && llama_model_is_hybrid(model.get())) {
+            lookahead = depth;
+            cp.n_rs_seq = depth;
+            cp.n_outputs_max_per_seq = depth+1;
+            cp.n_outputs_max = depth+1;
+        }
         ctx.reset(llama_init_from_model(model.get(), cp));
+        if (lookahead && (!ctx || int(llama_n_rs_seq(ctx.get())) < lookahead)) {
+            ctx.reset();
+            lookahead = 0;
+            cp.n_rs_seq = 0;
+            cp.n_outputs_max_per_seq = 1;
+            cp.n_outputs_max = 0;
+            ctx.reset(llama_init_from_model(model.get(), cp));
+        }
         if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
         reusable = llama_get_memory(ctx.get()) && (hybrid ||
             (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
         emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
               {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
-              {"prefix",reusable}, {"snapshot_v1",reusable}, {"protocol",1}});
+              {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
     // Tokenize template delimiters as control tokens. User content, including
@@ -359,17 +385,58 @@ struct Graph {
         llama_synchronize(ctx.get());
         const auto filled = clock_type::now();
         int generated = 0, device_samples = 0;
-        while (generated < limit && !stopped) {
-            auto token = greedy ? llama_get_sampled_token_ith(ctx.get(), -1) : LLAMA_TOKEN_NULL;
-            const bool sampled = token != LLAMA_TOKEN_NULL;
-            if (!sampled) token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
-            if (llama_vocab_is_eog(vocab,token)) break;
-            if (sampled) ++device_samples;
-            // A UTF-8 code point can span tokens. The parent decodes the bytes incrementally.
-            emit({{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,token))}});
-            if (++generated == limit) break;
-            decode(&token,1);
-            tokens.push_back(token);
+        const int width = temp <= 0 && req.value("allow_lookup",false) ? lookahead : 0;
+        ContinuationIndex draft;
+        auto pick = [&](int i) {
+            auto token = greedy ? llama_get_sampled_token_ith(ctx.get(), i) : LLAMA_TOKEN_NULL;
+            const bool on_device = token != LLAMA_TOKEN_NULL;
+            if (!on_device) token = llama_sampler_sample(sampler.get(), ctx.get(), i);
+            return std::make_pair(token,on_device);
+        };
+        auto publish = [&](const std::pair<llama_token,bool> & prediction) {
+            if (stopped) throw std::runtime_error("cancel");
+            device_samples += prediction.second;
+            ++generated;
+            emit({{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,prediction.first))}});
+        };
+        auto prediction = pick(-1);
+        while (generated < limit && !stopped && !llama_vocab_is_eog(vocab,prediction.first)) {
+            publish(prediction);
+            if (generated == limit) break;
+            tokens.push_back(prediction.first);
+
+            // Decode the selected token and any candidate continuation together.
+            // Reserve one final token so every accepted guess has a successor.
+            std::array<llama_token,ContinuationIndex::maximum+1> feed{};
+            feed[0] = prediction.first;
+            const int n = width ? draft.propose(tokens,std::min(width,limit-generated-1),feed.data()+1) : 0;
+            if (!n) {
+                decode(feed.data(),1);
+                prediction = pick(-1);
+                continue;
+            }
+            auto batch = llama_batch_get_one(feed.data(),n+1);
+            std::array<int8_t,ContinuationIndex::maximum+1> output{};
+            output.fill(1);
+            batch.logits = output.data();
+            if (llama_decode(ctx.get(),batch) != 0) throw std::runtime_error(stopped ? "cancel" : "decode");
+            int kept = 0;
+            for (;;) {
+                prediction = pick(kept);
+                if (kept == n || prediction.first != feed[kept+1] || llama_vocab_is_eog(vocab,prediction.first)) break;
+                publish(prediction);
+                tokens.push_back(prediction.first);
+                ++kept;
+            }
+            draft.observe(n,kept,int(tokens.size()));
+            if (kept < n && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,int(tokens.size()),-1)) {
+                // Never continue using state containing a rejected token.
+                ++draft.resets;
+                clear();
+                for (int pos = 0; pos < int(tokens.size()); pos += 512)
+                    decode(tokens.data()+pos,std::min(512,int(tokens.size())-pos));
+                prediction = pick(-1);
+            }
         }
         if (stopped) throw std::runtime_error("cancel");
         if (reusable && !next.empty()) {
@@ -380,6 +447,8 @@ struct Graph {
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"predicted_n",generated},{"backend_sampled_n",device_samples},
+                           {"lookup_max",width},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
+                           {"lookup_offered",draft.proposed},{"lookup_accepted",draft.accepted},
                            {"prompt_ms",pre},{"predicted_ms",gen},
                            {"prompt_per_second",pre > 0 ? 1000*(count-keep)/pre : 0.0},
                            {"predicted_per_second",gen > 0 ? 1000*generated/gen : 0.0}}}});
@@ -434,6 +503,18 @@ int main(int argc, char ** argv) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     std::cin.tie(nullptr);
+#ifdef ASCEND_OPENCL_INTEL
+    // The pinned desktop kernels support Intel. The default ICD can be a
+    // different vendor, which would leave a hybrid PC with no usable device.
+    // Never overwrite an explicit platform or device selection.
+    if (!std::getenv("GGML_OPENCL_PLATFORM") && !std::getenv("GGML_OPENCL_DEVICE")) {
+#ifdef _WIN32
+        _putenv_s("GGML_OPENCL_PLATFORM", "Intel");
+#else
+        setenv("GGML_OPENCL_PLATFORM", "Intel", 0);
+#endif
+    }
+#endif
     llama_log_set(log_line,nullptr);
     llama_backend_init();
     int code = 1;

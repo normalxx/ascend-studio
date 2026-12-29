@@ -2,7 +2,7 @@ import {snapshotLimit} from './graph-cache.mjs'
 import {createWriteStream} from 'node:fs'
 import {StringDecoder} from 'node:string_decoder'
 import {ownedProcess} from '../core/process.mjs'
-import {planLayers} from '../platform/graph.mjs'
+import {planLayers,planLookahead} from '../platform/graph.mjs'
 import {chatPrompt} from './qwen4-chat.mjs'
 
 const errors = {
@@ -90,6 +90,7 @@ export class GraphWorker {
 
   async start(profile, context, backend, adapter) {
     const layers = planLayers(profile,adapter,context,backend)
+    const lookahead = planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD)
     this.context = context
     this.executionPath = 'ascend-graph-'+backend
     if (this.closing) throw Error('Startup cancelled')
@@ -102,10 +103,14 @@ export class GraphWorker {
     this.lines = graphFrames(job.child.stdout)
     const timer = setTimeout(()=>job.child.kill(),600000)
     try {
-      this.send({path:profile.path,context,backend,device:adapter.name,layers})
+      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead})
       const ready = await this.next()
       if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
       this.info = validateGraph(ready,backend,adapter,context)
+      if (ready.lookahead != null) {
+        if (![0,lookahead].includes(ready.lookahead)) throw Error('Invalid worker rollback budget')
+        this.info.lookahead=ready.lookahead
+      }
       if (ready.snapshot_v1===true && this.info.prefix && this.snapshots) {
         this.disk=this.snapshots.worker(this.file,profile,this.info)
         this.info.snapshots=true
@@ -133,6 +138,7 @@ export class GraphWorker {
         (seed != null && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)))
       throw Error('Invalid generation parameters')
     return this.request({type:'generate',max,temperature,top_p,top_k,seed:seed ?? undefined,
+      allow_lookup:!prompt.tools?.length,
       scope:/^agent-[a-f0-9]{28}$/.test(scope) ? scope : ''},prompt,options)
   }
 

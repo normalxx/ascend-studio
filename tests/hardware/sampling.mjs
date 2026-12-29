@@ -8,6 +8,8 @@ import {createHash} from 'node:crypto'
 import {AscendCore} from '../../src/models/engine.mjs'
 import {readModelProfile} from '../../src/models/gguf.mjs'
 
+// Isolate sampler placement from verified continuation.
+process.env.ASCEND_GRAPH_LOOKAHEAD='0'
 const backend=process.env.ASCEND_BACKEND||'cuda'
 const profile=await readModelProfile(resolve(process.argv[2]||process.env.ASCEND_GGUF))
 const state=await mkdtemp(join(tmpdir(),'ascend-greedy-'))

@@ -24,6 +24,7 @@ if (archive && source) throw Error('Specify only one graph source')
 cmake('-S',join(root,'src/models/native'),'-B',build,
   '-DCMAKE_BUILD_TYPE=Release','-DASCEND_BACKEND='+backend,'-DASCEND_GRAPH_SOURCE='+source,
   '-DASCEND_GRAPH_ARCHIVE='+archive,
+  ...(backend==='opencl'?['-DASCEND_OPENCL_ADRENO='+(process.env.ASCEND_OPENCL_ADRENO==='1'?'ON':'OFF')]:[]),
   ...(backend==='metal'?['-DCMAKE_OSX_ARCHITECTURES=arm64']:[]))
 cmake('--build',build,'--config','Release','--target','ascend-graph','--parallel',process.env.CMAKE_BUILD_PARALLEL_LEVEL || '4')
 const staging = join(build,'runtime/ascend',backend)

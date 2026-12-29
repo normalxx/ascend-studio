@@ -37,6 +37,15 @@ export async function graphDevices(runtime,ids) {
   }))
 }
 
+// Some iGPU drivers report shared address space instead of the OS budget.
+// Leave room for the app, staging and unrelated foreground programs.
+export function sharedBudget(adapter,available=freemem()) {
+  if(!adapter.integrated || !Number.isSafeInteger(available) || available<0)return adapter
+  const budget=Math.max(0,available-Math.max(512*2**20,Math.floor(available/10)))
+  const limit=Math.min(adapter.total || budget,adapter.free ?? budget,budget)
+  return {...adapter,free:limit,hostLimited:true}
+}
+
 export async function probeGraph(runtime, backend) {
   const file = resolve(graphPath(runtime,backend))
   if (!existsSync(file)) return {installed:false, adapters:[]}
@@ -45,7 +54,9 @@ export async function probeGraph(runtime, backend) {
     const adapters = graphAdapters(JSON.parse(output),backend)
     if(new Set(adapters.map(d=>d.name)).size!==adapters.length)throw Error('Ambiguous adapter ID')
     if(backend==='cpu')for(const cpu of adapters)Object.assign(cpu,{integrated:true,total:totalmem(),free:freemem()})
-    return {installed:true, adapters}
+    const bounded=backend==='vulkan'||backend==='opencl'
+      ? adapters.map(adapter=>sharedBudget(adapter)) : adapters
+    return {installed:true, adapters:bounded}
   } catch {
     return {installed:true, adapters:[], probeFailed:true}
   }
@@ -63,6 +74,8 @@ export function graphRoom(free,context,kvBytes=96*1024) {
 // Leave at least one block and compute scratch on a discrete GPU. A
 // constrained device can still serve a shorter context and host layers.
 export function graphContext(profile,adapter,requested,backend) {
+  if(adapter?.hostLimited && profile.size)
+    return fitContext(requested,adapter.free-profile.size-384*2**20,profile.kvBytes||96*1024)
   if(backend==='cpu' && adapter?.free && profile.size)
     return fitContext(requested,adapter.free-profile.size-512*2**20,profile.kvBytes||96*1024)
   if (!adapter?.total || adapter.integrated || backend==='metal' || !profile.blocks || !profile.size)
@@ -79,6 +92,9 @@ export function planLayers(profile, adapter, context, backend) {
   }
   if (adapter.free===0 && adapter.total>0 && backend!=='metal' && !adapter.integrated)
     throw Error('显存不足，无法将模型层放入 GPU。')
+  if (adapter.hostLimited && (adapter.free<=0 ||
+      (profile.size && adapter.free<profile.size+context*(profile.kvBytes||96*1024)+384*2**20)))
+    throw Error('GGUF 超出可用统一内存，请选择较小的量化模型。')
   if (!adapter.free || !profile.size) return -1
   const room = graphRoom(adapter.free,context,profile.kvBytes)
   if (room >= profile.size) return -1
@@ -91,4 +107,19 @@ export function planLayers(profile, adapter, context, backend) {
   const layers = Math.floor((profile.blocks ?? 0)*room/profile.size)
   if (layers < 1) throw Error('显存不足，无法将模型层放入 GPU。')
   return layers
+}
+
+// Keep the requested context and layer placement ahead of speculation.
+// Reserve for allocator/scratch growth before adding recurrent rollback rows.
+export function planLookahead(profile,adapter,context,backend,layers,setting) {
+  const auto = setting == null || setting === 'auto'
+  if (backend!=='cpu' && (layers!==-1 || adapter?.integrated)) return 0
+  if (profile.architecture!=='qwen35' || !Number.isSafeInteger(profile.rollbackBytes) ||
+      profile.rollbackBytes<=0 || ![profile.kvBytes,profile.size,adapter?.free].every(n=>Number.isSafeInteger(n) && n>0)) return 0
+  const target=auto ? (['cuda','vulkan'].includes(backend)?8:backend==='cpu'?3:0) :
+    (/^[2-8]$/.test(setting) ? Number(setting) : 0)
+  if (!target) return 0
+  const slack=graphRoom(adapter.free,context,profile.kvBytes)-profile.size-192*2**20
+  const room=Math.floor(slack/(profile.rollbackBytes+4*2**20))
+  return room>=target ? target : room>=7 ? 7 : room>=5 ? 5 : room>=3 ? 3 : 0
 }

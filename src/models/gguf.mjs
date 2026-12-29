@@ -18,6 +18,21 @@ export function kvFootprint(get,arch) {
   if(bytes>=1024 && bytes<=4*2**20)return bytes
 }
 
+// Qwen3.5 hybrid recurrence stores convolution history and a state matrix
+// per recurrent block. Use FP32 storage as a conservative per-step bound.
+export function rollbackFootprint(get,arch) {
+  if(arch!=='qwen35')return
+  const val=key=>get(arch+'.'+key)
+  const [blocks,interval,conv,inner,groups,state]=['block_count','full_attention_interval',
+    'ssm.conv_kernel','ssm.inner_size','ssm.group_count','ssm.state_size'].map(val)
+  if(![blocks,interval,conv,inner,groups,state].every(n=>Number.isSafeInteger(n) && n>0) ||
+     blocks>1024 || interval<2 || interval>blocks || blocks%interval || conv>64 ||
+     inner>65536 || groups>512 || state>4096)return
+  const perLayer=(conv-1)*(inner+2*groups*state)+inner*state
+  const bytes=(blocks-blocks/interval)*perLayer*4
+  if(bytes>0 && bytes<=512*2**20)return bytes
+}
+
 // The adapter owns exact geometry checks and memory planning. Only read a
 // bounded scalar prefix here. Never interpret a model field as a CLI switch.
 function readHeader(bytes) {
@@ -65,7 +80,8 @@ function readHeader(bytes) {
   const draft = ['qwen4exp','qwen4exp-mtp'].includes(arch) && tensors > 0 && tensors < 128 &&
     values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
     values.get('qwen4exp.expert_count') === 256
-  return { family, draft, architecture:arch, kvBytes:kvFootprint(k=>values.get(k),arch), blocks:values.get(arch+'.block_count'),
+  return { family, draft, architecture:arch, kvBytes:kvFootprint(k=>values.get(k),arch),
+    rollbackBytes:rollbackFootprint(k=>values.get(k),arch), blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
 }
 
@@ -167,7 +183,7 @@ export async function readModelProfile(modelPath) {
   return {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
-    architecture:info.architecture, kvBytes:info.kvBytes, blocks:info.blocks, experts:info.experts,
+    architecture:info.architecture, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, blocks:info.blocks, experts:info.experts,
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,
     context: Math.min(info.limit || 8192, 8192),

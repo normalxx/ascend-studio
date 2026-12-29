@@ -26,7 +26,7 @@ run these scripts directly from a source checkout without installing Electron.
 | `metal` | Apple Silicon, Xcode and Metal compiler | Protocol tests only |
 | `hip`, `sycl` | ROCm or Intel oneAPI on a supported Windows or Linux host | Experimental build targets |
 | `musa`, `cann` | Linux with a matching vendor SDK | Experimental build targets |
-| `opencl` | Windows or Linux with OpenCL headers, loader and Python | Experimental build target |
+| `opencl` | Windows or Linux with OpenCL headers, loader and Python | Windows Intel integrated graphics |
 
 An experimental target still needs a successful vendor build, driver probe and
 real generation test. Linux support here covers the engine and CLI. Desktop
@@ -61,6 +61,44 @@ Run `node tests/hardware/serve.mjs` for the service lifecycle,
 and `node tests/hardware/throughput.mjs` for three streaming requests on a
 local Qwen chat model at an 8192-token context. Compare response correctness
 and actual token counts alongside latency and throughput.
+
+### Verified prompt reuse within a reply
+
+The graph worker builds a private index of token suffixes for one request.
+It proposes a short continuation from the prompt or already accepted text.
+The loaded model checks all candidates in a batch. At the first mismatch the
+worker discards the rest and rewinds both attention and recurrent state. If
+rewinding fails, it clears the sequence, replays accepted tokens and switches
+to single-token decoding. Only confirmed tokens enter the stream. The build
+specializes the pinned graph's one-token recurrent path in the build tree.
+The upstream checkout stays untouched. The multi-token path keeps its rollback
+rows. As with any change in floating-point batch shape, check output parity
+for new models and drivers.
+
+This path is automatic only for dense Qwen3.5 with known state geometry, greedy
+generation and no tools. The maximum width is three on CPU or eight on a fully
+offloaded discrete CUDA or Vulkan device. The planner accounts for current free
+memory, prompt capacity, model size, allocator reserve and bytes per recurrent
+state. It reduces the width or selects ordinary decoding if memory is tight.
+Failed context allocation retries without rollback rows. This needs no extra
+draft weights and is independent of MTP, DFlash2 and saved prompt checkpoints.
+
+Use `ASCEND_GRAPH_LOOKAHEAD=0` at worker startup for the baseline. An integer
+from 2 to 8 sets a requested upper bound subject to the same capacity checks.
+The timing fields `lookup_max`, `lookup_trials`, `lookup_offered`,
+`lookup_accepted` and `lookup_resets` describe the current reply. A maximum
+of eight does not imply that any token was proposed or accepted.
+
+### Integrated Intel graphics
+
+The desktop OpenCL build embeds kernels. Install the vendor's OpenCL driver
+and the matching headers and loader for compilation. By default the worker
+selects an Intel platform. It honors explicit `GGML_OPENCL_PLATFORM` or
+`GGML_OPENCL_DEVICE` values. Set `ASCEND_OPENCL_ADRENO=1` **when building**
+to select the separate, unverified Adreno configuration. On shared memory
+devices Studio limits placement by available host RAM and a reserve. First
+use can take substantially longer while the driver compiles kernels. Compare
+Vulkan and OpenCL locally before selecting a default for a new PC.
 
 ## Build and run
 
@@ -154,6 +192,8 @@ replies, cancel behavior and checkpoint hits after a process restart. Report
 a skipped hardware check separately.
 
 ## 中文使用说明
+
+Qwen3.5 稠密模型在 CPU、独显全量加载的 CUDA 和 Vulkan 上自动评估多 token 验证预算。它仅在确定性生成且没有工具定义时尝试复用重复片段，每个 token 经主模型验证才会发出。自动模式按实时余量缩小窗口，分配失败回退。设定环境变量 `ASCEND_GRAPH_LOOKAHEAD=0` 后重启模型即可做对照。桌面 OpenCL 已验证 Intel 共享显存核显，首次运行可能需要等待驱动编译。
 
 1. 按[源码说明](../README.zh-CN.md)安装依赖。需要 CMake 3.22 或更新版。Windows 使用 MSVC x64、Windows SDK、含 `glslc` 的 Vulkan SDK 和可用驱动。Apple 芯片 Mac 需要原生 arm64 工具链、Xcode 与 Metal 编译环境。
 2. 按表中命令构建，在生成的程序后加 `--probe` 确认设备。构建会校验固定版本的 llama.cpp 压缩包。离线可用 `ASCEND_GRAPH_ARCHIVE` 指定相同压缩包。Windows 路径过长可通过 `ASCEND_GRAPH_BUILD_DIR` 选择较短路径。

@@ -1,6 +1,6 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.6 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+These worker checks precede the earlier Windows preview and graph results. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
 
@@ -49,7 +49,8 @@ It is not a passing correctness result.
 An unmodified llama.cpp server was built separately from the same pinned
 source archive using MSVC, CUDA, SM 120 and release flags on this host. Run
 `tests/hardware/compare.mjs` with the GGUF path and the absolute path of a
-trusted binary in `ASCEND_STOCK_SERVER`. Run with `ASCEND_COMPARE_ROTATION`
+trusted binary in `ASCEND_STOCK_SERVER`. Set `ASCEND_GRAPH_LOOKAHEAD=0` to
+reproduce this baseline. Run with `ASCEND_COMPARE_ROTATION`
 set to 0, 1 and 2 to rotate the order of the three modes. No model or binary
 is included. The server must support the listed switches.
 
@@ -73,6 +74,63 @@ stream completion and excluding model load. The server uses its completion
 route with preformatted input. Studio uses Chat Completions including prompt
 formatting. Differences from the device-sampling server on 4B and 9B are
 small. These measurements cover short, warm, single-user requests only.
+
+### Verified continuation comparison
+
+The following run uses the same host, stock source revision, 8,192-token
+context, GPU placement, greedy sampling, HTTP timing and cache controls as
+above. Run `tests/hardware/compare.mjs` without extra arguments for short
+writing and coding prompts. Add `--records` for 24 billing records or
+`--holdout` for two more transformations, JavaScript edits and Chinese stock
+data. These last two suites compare with the stock server using device
+sampling, both alone and with `ngram-simple` at N=4, M=8 and minimum hits 1.
+Each suite ran in forward and reverse order with a warm-up per load. This
+table uses **visible tokens per wall second** including prompt processing,
+excluding model load. Each row compares the same text with the same token
+denominator, ignoring the server's extra stop token.
+
+| Qwen3.5 Q4_K_M | Task | Input → output per request | Stock device | Stock ngram | Studio CUDA |
+| --- | --- | --- | ---: | ---: | ---: |
+| 4B | Short prompts | 33→134, 31→107, 34→204 | 111.09 | — | 112.52 |
+| 9B | Short prompts | 33→155, 31→76, 34→147 | 69.45 | — | 70.43 |
+| 4B | Code + stock | 413→372, 303→256 | 109.29 | 141.59 | 381.67 |
+| 9B | Code + stock | 413→372, 303→256 | 68.73 | 110.19 | 239.50 |
+| 4B | Records | 639→588 | 109.78 | 132.76 | 514.03 |
+| 9B | Records | 639→588 | 68.89 | 103.24 | 320.98 |
+
+All 72 measured responses matched their corresponding prompt and model by
+SHA-256 and finished naturally. The transformation cases also checked every
+field or the requested source edit. The two ordinary prose tasks made **zero**
+proposals. A speed gain on repeated structure does not predict the rate for
+new prose or agent tool calls. First-token latency can increase. On the 4B
+records input the median was 171.4 ms in Studio and 167.6 ms with stock ngram.
+
+`tests/hardware/lookup.mjs <model.gguf> 0 auto auto 0` isolates the feature
+within Studio. The table shows two-run mean **native decode** tokens/s for
+the same records case with no prefix hit. Device numbers are local to the
+test machine. The graph planner chose different widths on the two GPU APIs
+for 9B because their reported memory budgets differed.
+
+| Device | Model | Off | On | Actual width |
+| --- | --- | ---: | ---: | ---: |
+| CUDA | 4B | 114.6 | 600.4 | 8 |
+| CUDA | 9B | 71.2 | 371.4 | 7 |
+| Vulkan, discrete | 4B | 105.2 | 269.6 | 8 |
+| Vulkan, discrete | 9B | 66.6 | 180.2 | 8 |
+| CPU | 4B | 11.6 | 33.8 | 3 |
+
+`tests/hardware/lookup-safety.mjs` exercised Chat Completions and Responses
+limits, cancellation during a stream, subsequent generation, session
+isolation and the tool and sampling opt-outs on CPU, CUDA and discrete Vulkan.
+A separate Windows OpenCL run loaded Qwen3 0.6B and Qwen3.5 4B on integrated
+Intel graphics with 29 and 33 layers offloaded, context 4,096. Both passed
+stream cancellation and recovery. An exact repeat reused 25 of 26 prompt
+tokens. A different session reused zero. No other OpenCL device was tested.
+
+The integrated device also ran `tests/hardware/throughput.mjs` three times
+per model and API, context 8,192 and a 33-token prompt. With 4B both produced
+the same 124 tokens (median 7.52 tok/s Vulkan, 2.60 OpenCL). On 0.6B the
+outputs differed (92 vs 99 tokens), so we exclude it from this comparison.
 
 ### Specialized Qwen4 35B reference
 
@@ -262,6 +320,8 @@ the 35B setup uses host memory and can have a long first-token delay.
   version checks do not establish quota or model availability.
 
 ## 中文摘要
+
+本轮同题测试中，Qwen3.5 4B、9B 在普通三题上的 CUDA 端到端吞吐分别为 112.52 和 70.43 tok/s，代码与库存转换为 381.67 和 239.50，批量账单替换为 514.03 和 320.98。三组数据都包含预填充和 HTTP 收发，不含模型加载。对照使用相同版本的原生服务，逐条核对输入和输出。批量替换具有高度重复结构，不能据此估计普通问答、随机采样、工具调用或其他机器的性能。
 
 本轮在 Windows x64 上验证源码候选版。表中列出物理 GPU、实际卸载到显卡的层数和会话隔离结果。
 Qwen4 以分片 GGUF 直接运行，7 层放入独显，其他部分仍使用主机内存。4B、9B 和 35B 均验证了

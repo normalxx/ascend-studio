@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {graphPath,graphAdapters,planLayers} from '../../src/platform/graph.mjs'
+import {graphPath,graphAdapters,planLayers,graphContext,sharedBudget} from '../../src/platform/graph.mjs'
 import {validateGraph} from '../../src/models/graph-worker.mjs'
 import {chatPrompt} from '../../src/models/qwen4-chat.mjs'
 
@@ -10,6 +10,13 @@ const mac = {...igpu,name:'MTL0',description:'Apple',total:24*GiB,free:16*GiB}
 const probe = {type:'devices',protocol:1,backend:'vulkan',
   devices:[igpu,mac,{...gpu,name:'CPU'},gpu,{...gpu,free:-1}]}
 assert.deepEqual(graphAdapters(probe,'vulkan'),[gpu,igpu])
+assert.equal(sharedBudget(gpu,GiB),gpu)
+const bounded=sharedBudget(igpu,4*GiB)
+assert.equal(bounded.free,3.5*GiB)
+assert.equal(graphContext({size:2.5*GiB,kvBytes:64*1024},bounded,32768,'opencl'),10240)
+assert.throws(()=>graphContext({size:4*GiB},bounded,4096,'opencl'),/显存/)
+assert.throws(()=>planLayers({size:3*GiB},bounded,8192,'vulkan'),/统一内存/)
+assert.equal(planLayers({size:2*GiB},bounded,4096,'opencl'),-1)
 assert.deepEqual(graphAdapters(probe,'metal'),[])
 assert.deepEqual(graphAdapters({...probe,backend:'metal'},'metal'),[mac])
 assert.deepEqual(graphAdapters({...probe,protocol:0},'vulkan'),[])
