@@ -487,9 +487,14 @@
           <label>上下文窗口<input id="window-size" type="number" min="2048" required step="1" /></label>
           <label>单次输出上限<input id="output-limit" type="number" min="32" step="1" aria-describedby="limits-help" /></label>
         </div>
-        <label id="backend-field" hidden>推理设备<select id="backend-choice"></select></label>
         <div id="limits-presets" role="group" aria-label="输出上限预设"></div>
         <p id="limits-help">单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。</p>
+        <label id="backend-field" hidden>推理设备<select id="backend-choice"></select></label>
+        <div id="measure-field" hidden>
+          <button type="button" id="measure-device">本机测速</button>
+          <small class="muted">依次加载到各设备，用相同测试题比较。可随时停止。</small>
+          <div id="measure-result" role="status"></div>
+        </div>
         <label id="effort-field" hidden>推理强度<select id="think-effort">
           <option value="off">关闭思考</option><option value="low">低</option>
           <option value="high">高</option><option value="max">最高</option>

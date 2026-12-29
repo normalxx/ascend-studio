@@ -48,6 +48,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { modelLimits } from '../models/model-settings.mjs'
 import {GraphCache,snapshotKey} from '../models/graph-cache.mjs'
 import {recordCache} from '../core/cache.mjs'
+import {compareDevices} from '../models/device-comparison.mjs'
 import { AscendCore } from '../models/engine.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
@@ -93,6 +94,7 @@ let data,
   snapshots,
   activeRun,
   oauthClient,
+  comparison, recommendation,
   operation = null,
   quit = false,
   persistQueue = Promise.resolve()
@@ -1161,7 +1163,39 @@ const actions = {
     const entries = await readdir(folder,{withFileTypes:true})
     return registerModels(entries.filter(e=>e.isFile() && e.name.toLowerCase()!=='experts.ascend').map(e=>join(folder,e.name)))
   },
-  async saveLimits({id, local, context, max, autoContinue, effort, placement}) {
+  async compareDevices({id,context}) {
+    idle()
+    const model=modelFor(id)
+    if(quit||!model||engine.active||helperEngine.active)throw Error('请先卸载本地模型再测速。')
+    operation='compare'
+    recommendation=null
+    const controller=new AbortController()
+    const {signal}=controller
+    const task=(async()=>{
+      await draftChange
+      signal.throwIfAborted()
+      const profile=await readModelProfile(model.path)
+      const result=await compareDevices({runtime,state:statePath,profile,context,
+        devices:await engine.devices(),signal,
+        report:step=>broadcast({type:'engine:compare',id,...step})})
+      signal.throwIfAborted()
+      if(!result.choice)return {rows:result.rows}
+      const receipt=randomUUID()
+      recommendation={id,identity:profile.identity,receipt,choice:result.choice}
+      return {rows:result.rows,receipt,preferred:result.choice.backend+'/'+result.choice.device}
+    })()
+    comparison={controller,task}
+    broadcast({type:'studio:state',data:snapshot()})
+    try{return await task}
+    catch(error){if(!signal.aborted)throw error;return {cancelled:true}}
+    finally{
+      comparison=null
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
+    }
+  },
+  cancelComparison(){comparison?.controller.abort()},
+  async saveLimits({id, local, context, max, autoContinue, effort, placement, calibration}) {
     await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
@@ -1177,6 +1211,9 @@ const actions = {
         if (typeof choice !== 'string' || choice.length>64) throw Error('所选推理设备不可用。')
         const [backend,device] = choice.split('/')
         const changed = choice !== (row.placement ?? 'auto')
+        if(calibration!=null && (!recommendation || recommendation.receipt!==calibration ||
+          id!==recommendation.id || choice!=='auto'||recommendation.choice.context!==context ||
+          recommendation.identity!==profile.identity))throw Error('测速结果已失效，请重新测速。')
         if (changed && choice !== 'auto') {
           const devices = await engine.devices()
           if (!devices.some(d=>d.names.length && (choice === d.backend ||
@@ -1189,6 +1226,8 @@ const actions = {
           const launch = launchProfile({...row,device},backend)
           await runner.switchModel(launch,backend,context,row)
         }
+        if(calibration!=null)row.calibration=recommendation.choice
+        else if(calibration===null||row.calibration?.context!==context)delete row.calibration
         row.placement=choice
         row.limits=settings
       } else {
@@ -1803,11 +1842,13 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    comparison?.controller.abort()
     closeDesktop()
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
+      comparison?.task,
       downloads.pause(),
       browsers.close(),
       draftChange,

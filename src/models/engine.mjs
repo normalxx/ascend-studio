@@ -7,6 +7,7 @@ import { prepareMtp } from './mtp.mjs'
 import {packBudget,ggufContext} from './vram.mjs'
 import {qwen4Device} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
+import {preferMeasured} from './device-comparison.mjs'
 import {GraphWorker} from './graph-worker.mjs'
 import {graphPath,graphContext,graphOptions} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
@@ -143,7 +144,7 @@ export class AscendCore {
     if (qwen && mode && mode!=='nvfp4') {
       model={...model,mtp:undefined,directGGUF:true}
     }
-    const candidates = (await this.devices()).filter(d =>
+    let candidates = (await this.devices()).filter(d =>
       !(d.backend==='cuda' && mode==='portable' && !d.adapters?.length) &&
       d.names.length && (!model.mtp || d.backend === 'cuda') &&
       (selected === 'auto' || d.backend === selected))
@@ -155,6 +156,8 @@ export class AscendCore {
         profile.family === 'auto') candidates.sort((a,b) =>
           Number(a.backend==='cpu')-Number(b.backend==='cpu') ||
           Number(!!b.adapters?.length)-Number(!!a.adapters?.length))
+    if(selected==='auto' && !model.mtp && !model.device && model.calibration)
+      candidates=await preferMeasured(candidates,model.calibration,this.runtime,profile,context)
     const failed = []
     for (const device of candidates) {
       const {backend,adapters} = device
@@ -167,16 +170,22 @@ export class AscendCore {
       if (epoch !== this.generation) throw Error('Startup cancelled')
       const routes = executionRoutes(device,adapter,profile,model,mode)
       if(!routes.length)failed.push(backend.toUpperCase()+' · 缺少兼容的推理运行时。')
-      for (const route of routes) {
+      // Try all probed adapters before falling back to a different runtime.
+      // A specialized service owns its device selection and runs only once.
+      const attempts=routes.flatMap(route=>route==='graph'&&!model.device
+        ? adapters.map(target=>({route,target})) : [{route,target:adapter}])
+      for (const {route,target} of attempts) {
+        if (epoch !== this.generation) throw Error('Startup cancelled')
         try {
-          if (route==='graph') return await this.startGraph(backend,adapter,profile,context)
+          if (route==='graph') return await this.startGraph(backend,target,profile,context)
           const effective=qwen && backend==='cuda'?ggufContext(gpu,context):context
           return await this.startCoreBackend(backend,model,profile,effective,backend==='vulkan'?adapter:undefined)
         } catch (error) {
           await this.stopWorkers()
           if(error.code==='EADDRINUSE')throw error
           if (epoch !== this.generation) throw error
-          failed.push(backend.toUpperCase() + ' (' + route + ') ' + error.message)
+          const tag=route==='graph'?route+'/'+target.name:route
+          failed.push(backend.toUpperCase() + ' (' + tag + ') ' + error.message)
           this.report({type:'diagnostic',message:failed.at(-1)})
         }
       }

@@ -1,4 +1,10 @@
 const labels = {
+  "本机测速": "Compare devices",
+  "依次加载到各设备，用相同测试题比较。可随时停止。": "Loads each device in turn and compares matching answers. Stop at any time.",
+  "请先卸载本地模型再测速。": "Unload local models before comparing devices.",
+  "仅支持未加载的稠密 GGUF 主模型。": "Choose an unloaded dense GGUF model.",
+  "至少需要两个可用的本地推理设备。": "At least two available devices are needed.",
+  "测速结果已失效，请重新测速。": "This result is no longer valid. Run the comparison again.",
   "协作分析": "Team analysis",
   "生成回答": "Generate reply",
   "验证项目": "Verify project",

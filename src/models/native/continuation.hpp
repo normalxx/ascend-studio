@@ -1,5 +1,4 @@
 #pragma once
-#include "llama.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -27,13 +26,54 @@ struct ContinuationIndex {
     int skip = 0;
     int resets = 0;
 
-    static unsigned key(const std::vector<llama_token> & ids, int end) {
+    // A replacement may use a different number of tokens. Remember only
+    // verified offsets, never persist the tokens or copy a previous answer.
+    struct Edit { int source=0, output=0, remove=0, insert=0; };
+    std::array<Edit,8> edits{};
+    std::array<int,maximum+1> next{};
+    int seen=0, source=0, output=0;
+    bool following=false;
+
+    const Edit * match_edit(const std::vector<int32_t> & ids,int pos) const {
+        for (int m=1; m<=std::min(seen,int(edits.size())); ++m) {
+            const auto & e=edits[(seen-m)%edits.size()];
+            // Verify the entire source span and both adjacent token IDs.
+            if (pos>0 && pos+e.remove<prompt &&
+                std::equal(ids.begin()+pos-1,ids.begin()+pos+e.remove+1,ids.begin()+e.source-1))
+                return &e;
+        }
+        return nullptr;
+    }
+
+    int track(const std::vector<int32_t> & ids, int end) {
+        if (!source || source>=prompt) return 0;
+        const int gap=end-output;
+        if (gap==1 && ids[output]==ids[source]) return source+1;
+        const auto * patch=match_edit(ids,source);
+        if (patch && gap<=patch->insert &&
+            std::equal(ids.begin()+output,ids.end(),ids.begin()+patch->output))
+            return gap<patch->insert?-1:source+patch->remove;
+        // Resynchronize after a bounded insertion, removal or substitution.
+        if (gap>=3 && gap<=maximum+3) {
+            for (int n=0; n<=maximum && source+n+3<=prompt; ++n) {
+                if (!std::equal(ids.end()-3,ids.end(),ids.begin()+source+n)) continue;
+                if (n && gap>3 && source>0 && ids[output-1]==ids[source-1])
+                    edits[seen++ % edits.size()] = {source,output,n,gap-3};
+                return source+n+3;
+            }
+        }
+        if (gap<maximum+3) return -1;
+        source=0;
+        return 0;
+    }
+
+    static unsigned key(const std::vector<int32_t> & ids, int end) {
         uint32_t h = 2166136261u;
         for (int i = end-window; i < end; ++i) h = (h ^ uint32_t(ids[i])) * 16777619u;
         return (h ^ (h >> 16)) & 0xffffu;
     }
 
-    int propose(const std::vector<llama_token> & ids, int room, llama_token * dst) {
+    int propose(const std::vector<int32_t> & ids, int room, int32_t * dst) {
         const int end = int(ids.size());
         if (end <= window || room < 2 || end < skip || resets) return 0;
         if (last.empty()) { prompt = end-1; last.resize(65536); }
@@ -64,7 +104,10 @@ struct ContinuationIndex {
             for (int i=1; i<=span; ++i) good += ids[end-i] == ids[pos-i];
             return good*3 - span*2;
         };
-        if (alignment && end<=horizon && alignment>=2 && score(end-alignment)>=6)
+        at=track(ids,end);
+        if (at<0) return 0;
+        following=at>0;
+        if (!at && alignment && end<=horizon && alignment>=2 && score(end-alignment)>=6)
             at = end-alignment;
         if (!at) for (int pos = last[key(ids,end)]; pos && probes < 32; pos = older[pos], ++probes) {
             if (end-pos < 2 || !std::equal(ids.begin()+end-window,ids.end(),ids.begin()+pos-window)) continue;
@@ -73,23 +116,25 @@ struct ContinuationIndex {
         }
         if (!at) return 0;
         candidate=end-at;
-        const int count = std::min(room,candidate);
-        if (count < 2) return 0;
-        std::copy_n(ids.data()+at,count,dst);
-        // Reuse a substitution only after seeing the same source token
-        // between matching neighbours in a previously verified span.
-        if (at+count<prompt && end-prompt>=8) {
-            const int start=std::max({prompt+1,candidate+1,end-128});
-            for (int k=0; k<count; ++k) {
-                const int p=at+k;
-                for (int j=end-2; j>=start; --j) {
-                    const int q=j-candidate;
-                    if (ids[p]!=ids[q] || ids[p-1]!=ids[q-1] || ids[p+1]!=ids[q+1]) continue;
-                    dst[k]=ids[j];
-                    break;
-                }
+        // Each offered token maps to the next source position. A zero
+        // denotes a partial edit, which must be realigned before reuse.
+        const int limit=std::min({room,candidate,maximum});
+        int count=0, pos=at;
+        next[0]=at;
+        while (count<limit && pos<end) {
+            const auto * edit=match_edit(ids,pos);
+            if (!edit) {
+                dst[count]=ids[pos++];
+                next[++count]=pos;
+                continue;
             }
+            for(int j=0; j<edit->insert && count<limit; ++j) {
+                dst[count]=ids[edit->output+j];
+                next[++count]=j+1==edit->insert ? pos+edit->remove : 0;
+            }
+            pos+=edit->remove;
         }
+        if (count<2) return 0;
         proposed += count;
         ++trials;
         return count;
@@ -97,13 +142,22 @@ struct ContinuationIndex {
 
     void observe(int n, int kept, int end) {
         accepted += kept;
+        source=0;
+        if (following || kept>=2) {
+            int boundary=kept;
+            while (boundary && !next[boundary]) --boundary;
+            if (next[boundary]<prompt) {
+                source=next[boundary];
+                output=end-(kept-boundary);
+            }
+        }
         if (kept >= 2) {
             alignment=candidate;
             horizon=end+20;
         } else if (candidate == alignment && !kept) {
             horizon=0;
         }
-        if (kept*2 >= n) { misses = 0; return; }
+        if (source || kept*2 >= n) { misses = 0; return; }
         if (++misses >= 2) {
             skip = end + 32;
             misses = 0;

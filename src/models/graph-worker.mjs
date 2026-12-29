@@ -130,7 +130,7 @@ export class GraphWorker {
     return this.request({type:'count'},this.prompt(body),{signal})
   }
 
-  generate({prompt,max,temperature=0,top_p=0.95,top_k=20,seed,scope}, options) {
+  generate({prompt,max,temperature=0,top_p=0.95,top_k=20,seed,scope,allowLookup=true}, options) {
     if (!Number.isSafeInteger(max) || max < 1 || max >= this.context ||
         !Number.isFinite(temperature) || temperature < 0 || temperature > 2 ||
         !Number.isFinite(top_p) || top_p < 0 || top_p > 1 ||
@@ -138,7 +138,7 @@ export class GraphWorker {
         (seed != null && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)))
       throw Error('Invalid generation parameters')
     return this.request({type:'generate',max,temperature,top_p,top_k,seed:seed ?? undefined,
-      allow_lookup:!prompt.tools?.length,
+      allow_lookup:allowLookup&&!prompt.tools?.length,
       scope:/^agent-[a-f0-9]{28}$/.test(scope) ? scope : ''},prompt,options)
   }
 

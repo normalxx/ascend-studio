@@ -52,3 +52,23 @@ assert.equal(closes,1)
 release.resolve()
 await Promise.all([first,second])
 console.log('PASS single model launch, unload barrier, stale epoch, port collision and retry')
+
+const order=[]
+const multiple=new AscendCore('.', '.', ()=>{})
+multiple.devices=async()=>[{backend:'vulkan',names:['A','B'],adapters:[{name:'A'},{name:'B'}],specialized:true}]
+multiple.startGraph=async(_,adapter)=>{
+  order.push(adapter.name)
+  if(adapter.name==='A')throw Error('out of memory')
+  return adapter.name
+}
+multiple.startCoreBackend=async()=>{order.push('native');return 'native'}
+assert.equal(await multiple.start(model,'auto',4096,metadata),'B')
+assert.deepEqual(order.splice(0),['A','B'])
+await assert.rejects(multiple.start({...model,device:'A'},'vulkan',4096,metadata),/out of memory/)
+assert.deepEqual(order.splice(0),['A'])
+await assert.rejects(multiple.start({...model,device:'C'},'vulkan',4096,metadata),/GPU/)
+assert.deepEqual(order,[])
+multiple.startGraph=async(_,adapter)=>{order.push(adapter.name);throw Error('memory')}
+assert.equal(await multiple.start(model,'vulkan',4096,metadata),'native')
+assert.deepEqual(order,['A','B','native'])
+console.log('PASS automatic adapter retry and strict manual pinning')

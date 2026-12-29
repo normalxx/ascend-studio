@@ -1,3 +1,4 @@
+import {deviceTest} from './device-comparison.mjs'
 import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
@@ -1037,7 +1038,9 @@ async function switchChoice(id, provider, localId) {
   }
 }
 let editingLimits
+const deviceComparison=deviceTest(invoke)
 function refreshLimits() {
+  deviceComparison.refresh()
   const {local,active}=editingLimits
   const size=$('window-size').valueAsNumber
   const output=$('output-limit')
@@ -1103,6 +1106,8 @@ async function editLimits(id, local) {
   }))
   const modal=$('limits-dialog')
   modal.querySelector('.modal-status')?.remove()
+  deviceComparison.open(id,local && !state.engine && !state.helper && profile.family==='auto' &&
+    !profile.experts && Object.keys(choices).filter(k=>k.includes('/')).length>=2,row.calibration)
   refreshLimits()
   modal.showModal()
   output.focus()
@@ -1111,6 +1116,7 @@ async function editLimits(id, local) {
 const limitsButton=(id,local)=>ico('Settings2',tr('模型参数'),()=>editLimits(id,local))
 $('limits-form').oninput=refreshLimits
 $('limits-reset').onclick=()=>{
+  deviceComparison.reset()
   $('backend-choice').value='auto'
   $('window-size').value=editingLimits.initial
   $('output-limit').value=''
@@ -1120,9 +1126,10 @@ $('limits-reset').onclick=()=>{
 }
 $('limits-form').onsubmit=async e=>{
   e.preventDefault()
+  if(deviceComparison.running)return
   const {id,local}=editingLimits
   const field=$('output-limit')
-  const ok=await invoke('saveLimits',{id,local,placement:local ? $('backend-choice').value : undefined,
+  const ok=await invoke('saveLimits',{id,local,calibration:deviceComparison.selection(),placement:local ? $('backend-choice').value : undefined,
     context:$('window-size').valueAsNumber,
     max:field.value==='' ? null : field.valueAsNumber,
     autoContinue:$('auto-continue').checked,
@@ -3049,6 +3056,7 @@ const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,colore
 setupCatalog({$, root, el, button, toast, invoke})
 const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
+  if(event.type==='engine:compare')return deviceComparison.step(event)
   if (event.type === 'studio:state') {
     state = event.data
     render()

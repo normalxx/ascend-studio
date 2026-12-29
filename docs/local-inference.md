@@ -62,10 +62,37 @@ and `node tests/hardware/throughput.mjs` for three streaming requests on a
 local Qwen chat model at an 8192-token context. Compare response correctness
 and actual token counts alongside latency and throughput.
 
+### Compare local devices
+
+For an unloaded dense GGUF, open its model settings, select **Auto** and
+choose **Compare devices**. Two or more probed graph devices are required.
+The test uses synthetic order amounts and two warm greedy replies per device.
+It counts prompt processing, excludes loading and disables continuation
+proposals. It never samples a conversation or starts an API service.
+Only correct, complete outputs with matching text and token counts are
+comparable. If the largest group is tied or has fewer than two devices the
+test leaves the choice unchanged. When devices differ by at most 3% Studio
+respects the existing preference order. Loading time and other workloads
+may favor a different device.
+
+Stop at any time. **Save** applies the recommendation for this model and
+context. A manual selection takes priority. A changed file, worker, adapter
+or memory placement invalidates the preference. Automatic selection can try
+another adapter after a failed load. An explicitly selected adapter stays
+pinned. Use **Reset** and **Save** to clear the recommendation.
+
+Run `node tests/hardware/device-comparison.mjs <model.gguf>` from a Windows
+desktop build with its graph workers installed. The test exercises stopping,
+rejecting a concurrent load, saving, tampered receipts, starting the selected
+worker and unloading. See [device measurements](verification.md).
+
 ### Verified prompt reuse within a reply
 
 The graph worker builds a private index of token suffixes for one request.
 It proposes a short continuation from the prompt or already accepted text.
+It also tracks bounded changes in alignment after insertions and deletions.
+A verified replacement can be proposed again only if its source span and
+adjacent token IDs agree. Every proposed token still needs verification.
 The loaded model checks all candidates in a batch. At the first mismatch the
 worker discards the rest and rewinds both attention and recurrent state. If
 rewinding fails, it clears the sequence, replays accepted tokens and switches
@@ -192,6 +219,9 @@ replies, cancel behavior and checkpoint hits after a process restart. Report
 a skipped hardware check separately.
 
 ## 中文使用说明
+
+稠密 GGUF 卸载后，在模型参数里选「自动」，有两个及以上可用设备时可以点「本机测速」。逐个加载，使用固定测试题，核对两次结果和 token 数。显示含输入处理的热运行速度，加载时间单独排除。测速不读取会话，随时可停。点保存后推荐才生效，恢复默认并保存可清除。设备、模型、运行时或可用内存导致的分配方案变化时会重新检查。手动指定设备优先。
+
 
 Qwen3.5 稠密模型在 CPU、独显全量加载的 CUDA 和 Vulkan 上自动评估多 token 验证预算。它仅在确定性生成且没有工具定义时尝试复用重复片段，每个 token 经主模型验证才会发出。自动模式按实时余量缩小窗口，分配失败回退。设定环境变量 `ASCEND_GRAPH_LOOKAHEAD=0` 后重启模型即可做对照。桌面 OpenCL 已验证 Intel 共享显存核显，首次运行可能需要等待驱动编译。
 

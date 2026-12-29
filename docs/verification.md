@@ -75,6 +75,26 @@ route with preformatted input. Studio uses Chat Completions including prompt
 formatting. Differences from the device-sampling server on 4B and 9B are
 small. These measurements cover short, warm, single-user requests only.
 
+### Automatic placement in the desktop
+
+Windows Electron, the same machine and Qwen3.5-4B Q4_K_M, context 8,192.
+After a cancelled run, all five devices passed a 192-token prompt and two
+identical 49-token answers. The numbers include prompt processing and the
+worker round trip, exclude load time and do not use prefix hits or speculative
+decoding. They measure one small extraction task.
+
+| Device | Output tokens per second |
+| --- | ---: |
+| CUDA, discrete | 100.4 |
+| Vulkan, discrete | 89.9 |
+| CPU | 8.1 |
+| Vulkan, integrated | 5.6 |
+| OpenCL, integrated | 2.0 |
+
+Saving chose the CUDA worker on the next launch. The test confirmed the
+actual device ID and unloaded the model. It also checked that cancellation
+did not persist a choice and that the backend rejected a forged receipt.
+
 ### Verified continuation comparison
 
 The following run uses the same host, stock source revision, 8,192-token
@@ -82,7 +102,8 @@ context, GPU placement, greedy sampling, HTTP timing and cache controls as
 above. Run `tests/hardware/compare.mjs` without extra arguments for short
 writing and coding prompts. Add `--records` for 24 billing records or
 `--holdout` for two more transformations, JavaScript edits and Chinese stock
-data. These last two suites compare with the stock server using device
+data. Add `--revisions` to exercise variable-length edits and renames.
+These last three suites compare with the stock server using device
 sampling, both alone and with `ngram-simple` at N=4, M=8 and minimum hits 1.
 Each suite ran in forward and reverse order with a warm-up per load. This
 table uses **visible tokens per wall second** including prompt processing,
@@ -91,19 +112,28 @@ denominator, ignoring the server's extra stop token.
 
 | Qwen3.5 Q4_K_M | Task | Input → output per request | Stock device | Stock ngram | Studio CUDA |
 | --- | --- | --- | ---: | ---: | ---: |
-| 4B | Short prompts | 33→134, 31→107, 34→204 | 111.09 | — | 112.52 |
-| 9B | Short prompts | 33→155, 31→76, 34→147 | 69.45 | — | 70.43 |
-| 4B | Code + stock | 413→372, 303→256 | 109.29 | 141.59 | 381.67 |
-| 9B | Code + stock | 413→372, 303→256 | 68.73 | 110.19 | 239.50 |
-| 4B | Records | 639→588 | 109.78 | 132.76 | 514.03 |
-| 9B | Records | 639→588 | 68.89 | 103.24 | 320.98 |
+| 4B | Short prompts | 33→134, 31→107, 34→204 | 111.13 | — | 112.53 |
+| 9B | Short prompts | 33→155, 31→76, 34→147 | 69.46 | — | 70.48 |
+| 4B | Code + stock | 413→372, 303→256 | 109.49 | 141.59 | 404.58 |
+| 9B | Code + stock | 413→372, 303→256 | 68.68 | 109.99 | 263.75 |
+| 4B | Records | 639→588 | 109.71 | 132.52 | 491.11 |
+| 9B | Records | 639→588 | 68.98 | 103.10 | 307.16 |
+| 4B | Variable edits | 405→368, 186→141 | 108.89 | 141.67 | 360.84 |
+| 9B | Variable edits | 405→368, 186→141 | 68.53 | 109.37 | 241.39 |
 
-All 72 measured responses matched their corresponding prompt and model by
+All 96 measured responses matched their corresponding prompt and model by
 SHA-256 and finished naturally. The transformation cases also checked every
 field or the requested source edit. The two ordinary prose tasks made **zero**
 proposals. A speed gain on repeated structure does not predict the rate for
 new prose or agent tool calls. First-token latency can increase. On the 4B
-records input the median was 171.4 ms in Studio and 167.6 ms with stock ngram.
+records input the median was 172.0 ms in Studio and 167.7 ms with stock ngram.
+
+These cases are development regressions. The earlier implementation was
+slower than stock ngram on variable edits (131.30 and 82.11 tok/s). Tracking
+verified edit boundaries improved those cases but reduced the records result
+from 514.03 and 320.98 tok/s. Proposed tokens always pass through target
+verification. Batching can still change floating-point rounding, so test
+additional models and workloads before drawing broader conclusions.
 
 `tests/hardware/lookup.mjs <model.gguf> 0 auto auto 0` isolates the feature
 within Studio. The table shows two-run mean **native decode** tokens/s for
@@ -113,11 +143,17 @@ for 9B because their reported memory budgets differed.
 
 | Device | Model | Off | On | Actual width |
 | --- | --- | ---: | ---: | ---: |
-| CUDA | 4B | 114.6 | 600.4 | 8 |
-| CUDA | 9B | 71.2 | 371.4 | 7 |
-| Vulkan, discrete | 4B | 105.2 | 269.6 | 8 |
-| Vulkan, discrete | 9B | 66.6 | 180.2 | 8 |
-| CPU | 4B | 11.6 | 33.8 | 3 |
+| CUDA | 4B | 114.6 | 574.8 | 8 |
+| CUDA | 9B | 71.3 | 353.3 | 7 |
+| Vulkan, discrete | 4B | 105.0 | 261.5 | 8 |
+| Vulkan, discrete | 9B | 66.2 | 177.5 | 8 |
+| CPU | 4B | 11.6 | 33.3 | 3 |
+
+The standalone C++17 test `tests/native/continuation.cpp` replays fixed
+and generated edits, rejections, tiny budgets and disabled proposals. On
+Windows it passed under MSVC with checked iterators. In a developer shell
+use `cl /EHsc /MTd /std:c++17 tests/native/continuation.cpp`, then run
+`continuation.exe`. The test uses no GPU, external headers or weights.
 
 `tests/hardware/lookup-safety.mjs` exercised Chat Completions and Responses
 limits, cancellation during a stream, subsequent generation, session
@@ -321,7 +357,7 @@ the 35B setup uses host memory and can have a long first-token delay.
 
 ## 中文摘要
 
-本轮同题测试中，Qwen3.5 4B、9B 在普通三题上的 CUDA 端到端吞吐分别为 112.52 和 70.43 tok/s，代码与库存转换为 381.67 和 239.50，批量账单替换为 514.03 和 320.98。三组数据都包含预填充和 HTTP 收发，不含模型加载。对照使用相同版本的原生服务，逐条核对输入和输出。批量替换具有高度重复结构，不能据此估计普通问答、随机采样、工具调用或其他机器的性能。
+本轮同题测试中，Qwen3.5 4B、9B 在普通三题上的 CUDA 端到端吞吐分别为 112.53 和 70.48 tok/s，代码与库存转换为 404.58 和 263.75，批量账单替换为 491.11 和 307.16，变长改写为 360.84 和 241.39。四组数据都包含预填充和 HTTP 收发，不含模型加载。对照使用相同版本的原生服务，逐条核对输入和输出。批量替换具有高度重复结构，不能据此估计普通问答、随机采样、工具调用或其他机器的性能。
 
 本轮在 Windows x64 上验证源码候选版。表中列出物理 GPU、实际卸载到显卡的层数和会话隔离结果。
 Qwen4 以分片 GGUF 直接运行，7 层放入独显，其他部分仍使用主机内存。4B、9B 和 35B 均验证了
