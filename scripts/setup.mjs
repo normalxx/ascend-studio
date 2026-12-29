@@ -38,14 +38,12 @@ if (process.env.ASCEND_PYTHON || !existsSync(platform.pythonPath(rt)))
 if (mac) run(platform.pythonPath(rt), ['-IBc',
   'import sys, sqlite3, tomllib; sys.version_info[:2] == (3, 12) or sys.exit("Set ASCEND_PYTHON to Python 3.12.")'])
 if (!existsSync(platform.pythonPath(rt))) throw Error('Python environment unavailable')
-for (const folder of ['dsh','browser','studio-tools','semantic']) {
+for (const folder of ['dsh','browser','studio-tools','web-tools','semantic']) {
   run(node,[npm,'ci','--ignore-scripts','--no-audit','--no-fund'],join(rt,folder))
+  if(folder==='web-tools')run(node,['build.mjs'],join(rt,folder))
 }
 run(node, ['node_modules/esbuild/bin/esbuild','exports.mjs','--bundle','--platform=node',
   '--target=node24','--format=cjs','--minify','--legal-comments=linked','--outfile=tools.cjs'],
   join(rt,'studio-tools'))
-const web=join(rt,'web-tools')
-run(node,[npm,'ci','--ignore-scripts','--no-audit','--no-fund'],web)
-run(node,['build.mjs'],web)
 if (process.platform==='win32') run(node,['scripts/setup-vision.mjs'])
 console.log('Ready. Run npm test, then npm start.')
