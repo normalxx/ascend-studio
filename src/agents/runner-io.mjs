@@ -114,7 +114,7 @@ export async function serveAgent({agent,input,emit,signal,timeout}) {
       emit({type:'result',turn,...result})
     })()
   }
-  function dispatch(message) {
+  async function dispatch(message) {
     if(!message||typeof message.type!=='string')return bad('Expected a message type.')
     if(message.type==='answer'){
       const answer=pending.get(message.id)
@@ -127,7 +127,10 @@ export async function serveAgent({agent,input,emit,signal,timeout}) {
       return
     }
     if(live)return bad('Agent busy.')
-    if(message.type==='reset'){agent.reset();emit({type:'reset'});return}
+    if(message.type==='reset'){
+      try{await agent.reset();emit({type:'reset'})}catch{bad('Could not reset the session.')}
+      return
+    }
     if(message.type==='run')return begin(message)
     return bad('Unsupported command.')
   }
@@ -141,7 +144,7 @@ export async function serveAgent({agent,input,emit,signal,timeout}) {
       let message
       try{message=JSON.parse(line)}catch{bad('Invalid JSON.');continue}
       if(message?.type==='close')break
-      dispatch(message)
+      await dispatch(message)
     }
   } finally {
     signal.removeEventListener('abort',quit)

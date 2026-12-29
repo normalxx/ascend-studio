@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import {help,optionsFor} from '../src/agents/runner-options.mjs'
+import {withSession} from '../src/agents/runner-session.mjs'
 import {projectRoot,openRunner,undo} from '../src/agents/runner.mjs'
 import {confirm,serveAgent,promptText,terminal} from '../src/agents/runner-io.mjs'
 import {maskSecrets} from '../src/core/privacy.mjs'
 
+// Do not pass the local storage key to models or tool subprocesses.
+const storageKey=process.env.ASCEND_AGENT_SESSION_KEY
+delete process.env.ASCEND_AGENT_SESSION_KEY
 const args=process.argv.slice(2)
 const machine=args.includes('--stdio')||args.includes('--json')
 const control=new AbortController()
@@ -17,6 +21,7 @@ function emit(event) {
   else if(event.type==='result'){
     if(event.text)console.log(terminal(event.text))
     if(event.error)console.error(terminal(event.error))
+    if(event.forgotten!=null)console.error(event.forgotten?'Local session removed.':'No local session found.')
     if(event.undone)console.error('Restored checkpoint '+event.undone)
     if(event.status!=='completed')console.error('Task '+event.status)
   }else if(event.type==='change')console.error('Checkpoint '+event.id+' · '+terminal(event.path))
@@ -41,11 +46,20 @@ async function main() {
     emit({type:'result',status:'completed',undone:o.undo})
     return
   }
+  if(o.forget){
+    const forgotten=await withSession(project,o.forget,slot=>slot.remove())
+    emit({type:'result',status:'completed',forgotten})
+    return
+  }
   const prompt=o.stdio?null:await promptText(o.prompt,signal)
   if(!o.stdio&&(!prompt.trim()||Buffer.byteLength(prompt)>256*1024))throw Error('Pass a prompt up to 256 KiB.')
   signal.throwIfAborted()
   if(!machine&&process.stderr.isTTY&&o.gguf)console.error('Loading local weights…')
-  const agent=await openRunner(o,project,signal)
+  return withSession(project,o.session,slot=>execute(o,project,prompt,slot))
+}
+
+async function execute(o,project,prompt,slot) {
+  const agent=await openRunner(o,project,signal,slot,storageKey)
   try{
     emit({type:'ready',version:1,access:o.access,...agent.describe})
     if(o.stdio){

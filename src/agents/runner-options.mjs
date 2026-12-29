@@ -13,12 +13,15 @@ export const help = [
   'Limits    --context 8192 --max-output N --steps 12 --timeout 600 (seconds per task)',
   'API       --key-env NAME reads an environment variable. No literal key option.',
   'Network   --allow-remote enables HTTPS model requests only after approval.',
+  'Sessions  --session NAME keeps local turns and memories beyond this process (opt-in).',
+  '          --disk-cache adds encrypted GGUF prefix snapshots to a named session.',
+  '          --forget-session NAME erases that session for this workspace.',
   'State     Checkpoints live under ASCEND_AGENT_STATE or ~/.ascend-studio/agent.',
 ].join('\n')
 
 const names=['workspace','gguf','backend','device','api','model','protocol','key-env',
-  'context','max-output','steps','timeout','mode','access','prompt','undo']
-const flags=['help','allow-remote','json','stdio']
+  'context','max-output','steps','timeout','mode','access','prompt','undo','session','forget-session']
+const flags=['help','allow-remote','json','stdio','disk-cache']
 function integer(value,min,max,name) {
   if(!/^[1-9]\d*$/.test(value) || Number(value)<min || Number(value)>max)
     throw Error('Invalid --'+name)
@@ -36,6 +39,19 @@ export function optionsFor(args) {
   if(parsed.tokens.length!==Object.keys(v).length)throw Error('Duplicate arguments.')
   if(v.help)return {help:true}
   if(!v.workspace?.trim())throw Error('--workspace is required.')
+  if(v['key-env']?.toUpperCase()==='ASCEND_AGENT_SESSION_KEY')throw Error('Reserved storage key.')
+  if(v['disk-cache']&&(!v.gguf||!v.session))throw Error('--disk-cache requires --gguf and --session.')
+  if(v.session!=null || v['forget-session']!=null){
+    const name=v.session??v['forget-session']
+    if(!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name))
+      throw Error('Use 1 to 48 lowercase letters, digits, underscores or hyphens for the session.')
+    if(v['forget-session']!=null){
+      if(Object.keys(v).some(k=>!['workspace','forget-session','json'].includes(k)))
+        throw Error('Use --forget-session only with --workspace and optionally --json.')
+      return {workspace:v.workspace,forget:name,json:!!v.json}
+    }
+    if(v['allow-remote'])throw Error('--session is for local inference only.')
+  }
   if(v.undo!=null){
     if(Object.keys(v).some(k=>!['workspace','undo','json'].includes(k)) || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v.undo))
       throw Error('Use --undo only with --workspace and optionally --json.')

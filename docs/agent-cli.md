@@ -65,9 +65,66 @@ restoration. Undo multiple dependent changes in reverse order. Recovery
 files include original text, paths and diffs. Treat them like project data.
 They live under `~/.ascend-studio/agent` by default. Direct
 `ASCEND_AGENT_STATE` to a private directory outside the project to change
-this. Checkpoints and worker logs can persist. The CLI retains up to 16
-completed turns within 512 KiB of text in memory and does not load desktop
-memories. Reset or close the process to end that conversation.
+this. Checkpoints and worker logs can persist. By default the CLI keeps a
+maximum of 16 completed turn pairs and 512 KiB in memory. It never reads
+desktop memories. Close the process to discard an unnamed conversation.
+
+### Resume a local task
+
+Reuse a name on a later invocation to restore the conversation and its
+private project facts. Choose 1–48 lowercase letters, digits, underscores or
+hyphens, beginning with a digit or letter. The name is scoped to the project.
+A different local model, API endpoint or permission level needs a different
+session. An active session cannot be opened by another process.
+
+```sh
+node scripts/agent.mjs --workspace ../orders --session orders --gguf ./models/chat.gguf --backend vulkan --prompt "All amounts in this project are integer cents."
+node scripts/agent.mjs --workspace ../orders --session orders --gguf ./models/chat.gguf --backend vulkan --prompt "Check whether the rounding in invoice.mjs matches our convention."
+node scripts/agent.mjs --workspace ../orders --forget-session orders
+```
+
+The last command removes the session, its saved facts and its graph
+snapshots. It leaves the project and the independent undo history intact.
+An editor can send `reset` for the same effect without unloading the worker.
+Only completed pairs are eligible for replay. A denied or interrupted turn,
+a detected secret or an explicit request to avoid recording skips the save.
+Filtering cannot recognize every kind of private information. Use unnamed
+sessions and a protected state directory for sensitive work.
+
+With a named session the local model can select durable facts from user
+statements and revise them. A learning request counts against `--steps`.
+The separate local encoder ranks relevant facts. Run
+`node scripts/verify-memory.mjs` to check its assets. Up to 96 private
+records can survive beyond the conversation window. No permission, tool
+definition or executable configuration is restored. The `result.session`
+fields report persistence, turn and record counts, selected records,
+semantic hits, changes and the learning method. A model acknowledgement
+alone does not confirm storage.
+
+A Windows build with the current helper uses the signed-in operating
+system user's protected storage. For source builds run
+`node scripts/build-desktop.mjs`. On other systems, supply
+`ASCEND_AGENT_SESSION_KEY` from a secret manager as 32 random bytes
+encoded in standard Base64. Setting it before creating a session selects
+that key on Windows as well. It is separate from provider credentials.
+Keep the key available between invocations. Losing the key or profile
+can make the session unrecoverable. The CLI stops if protected storage is
+unavailable, the file is damaged, or the key does not match.
+
+For a supported local GGUF graph worker, adding `--disk-cache` opts in to
+encrypted prompt checkpoints. The first request of a completed turn can
+commit a snapshot when the prompt exceeds 256 tokens and the disk has
+space. Tool follow-ups cannot replace it. A cache hit requires a matching
+model revision, worker build, tuning and reusable token prefix. Check
+`result.disk.read`, `matched`, `input` and `write` separately. A small prompt
+or slow storage can make restoration slower than recomputing the prefix.
+A damaged snapshot is ignored and rebuilt. This does not repair a damaged
+conversation file. A local API server manages its own caches.
+
+命名会话只用于本地推理。再次传入同一个 `--session` 名称可接续任务，模型会在
+剩余请求额度内整理长期记忆。可选的 `--disk-cache` 另存本地 GGUF 的加密提示词
+快照。会话记忆命中和 KV 命中分别计数。`--forget-session` 仅删除该会话、记忆和
+快照，保留项目及独立的更改撤销记录。
 
 ## Editor protocol
 
@@ -159,3 +216,21 @@ Both read the project file, applied a reviewed patch, read it back and passed
 all five external checks. A separate process restored the original file.
 These are functional checks. Repeated cold loads and filesystem cache state
 can substantially change elapsed time.
+
+## Restart checks
+
+The same Windows computer and GPU ran the following tests using Vulkan,
+8,192 context tokens, original Q4_K_M GGUF files and the local multilingual
+encoder. No cloud account was involved.
+
+- `node tests/hardware/runner-memory.mjs MODEL.gguf vulkan Vulkan1` launched
+  four independent command processes per model with a 384-token output
+  cap. Both 4B and 9B learned an English policy, revised one record from
+  31 to 47 days, displaced the source text with 16 unrelated turns and
+  answered a Chinese question with 47 using semantic recall.
+- `node tests/hardware/runner-cache.mjs MODEL.gguf vulkan Vulkan1` used a
+  single model request per turn and a 64-token cap. Both models recovered
+  755 of 792 prompt tokens after the worker PID changed. Each answered a
+  different question, skipped a private turn, rebuilt a damaged cache,
+  and removed its snapshot when the session was forgotten. This is a
+  functional restart check. It does not measure a cold-start speedup.

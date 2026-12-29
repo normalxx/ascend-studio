@@ -5,6 +5,8 @@ import {isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {openUnified,member} from './unified.mjs'
 import {rollback} from '../core/project.mjs'
 import {terminal} from './runner-io.mjs'
+import {trimTurns,privateTurn} from './runner-session.mjs'
+import {createEncoder} from '../core/vectors.mjs'
 import {runnerProgress} from './runner-progress.mjs'
 import {maskSecrets} from '../core/privacy.mjs'
 import {AscendCore} from '../models/engine.mjs'
@@ -59,17 +61,20 @@ function apiSource(options,context,max) {
   return {profile,key:credential(profile)}
 }
 
-export async function openRunner(options,project,signal) {
+export async function openRunner(options,project,signal,slot,storageKey) {
   const {directory,workspace}=project
   const {access,mode,budget}=options
   const context=options.context??8192
   const limits=modelLimits({context,max:options.max},!!options.gguf)
   if(!!options.gguf===!!options.api)throw Error('Choose --gguf or --api.')
+  if(!!options.session!==!!slot||slot&&options.remote)throw Error('Local session unavailable.')
+  const cache=slot&&options['disk-cache'] ? slot.cache : undefined
+  let store,memories=[],encoder
   let core,source,sessionId=randomUUID(),history=[],current,closing
   if(options.gguf){
     const profile=await readModelProfile(resolve(options.gguf))
     signal.throwIfAborted()
-    core=new AscendCore(runtime,directory,()=>{})
+    core=new AscendCore(runtime,directory,()=>{},cache)
     const abort=()=>{void core.close().catch(()=>{})}
     signal.addEventListener('abort',abort,{once:true})
     try {
@@ -77,6 +82,8 @@ export async function openRunner(options,project,signal) {
       signal.throwIfAborted()
       if(options.device && active.device!==options.device)throw Error('The selected device is unavailable.')
       const effective=modelLimits({context:active.context,max:options.max},true,profile.limit)
+      // Only the authenticated graph cache supports CLI persistence.
+      if(slot&&active.kvCapability)active.kvCapability=false
       source={active,limits:effective}
     } catch(e) {
       await core.close()
@@ -90,24 +97,63 @@ export async function openRunner(options,project,signal) {
     }
   }
   const clean=value=>maskSecrets(source.key ? String(value??'').replaceAll(source.key,'***') : value)
+  if(slot){
+    try{
+      if(source.profile&&!source.profile.local)throw Error('Local session unavailable.')
+      const target=source.active?['gguf',source.active.identity]:
+        ['api',source.profile.protocol,source.profile.base,source.profile.model,options.keyEnv]
+      store=await slot.bind([workspace,access,target],clean,{runtime,secret:storageKey})
+      signal.throwIfAborted()
+      sessionId=store.value.id
+      history=store.value.turns
+      memories=store.value.memories
+      encoder=createEncoder(runtime)
+    }catch(e){await core?.close();throw e}
+  }
+  const counts=()=>({turns:history.length/2,memories:memories.length})
   const describe=source.active?{
     source:'gguf',backend:source.active.backend,device:source.active.device,
+    ...(cache?{workerPid:source.active.pid}:{}),
     route:source.active.executionPath,context:source.active.context,
     max:source.limits.max,
   }:{source:'api',protocol:source.profile.protocol,local:source.profile.local,
     context:source.profile.context,max:source.profile.max}
 
+  if(store)describe.session={restored:store.restored,...counts()}
+
   async function run(text,emit,approve,stop) {
     if(current||closing)throw Error('Agent busy or closed')
     if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>256*1024)
       throw Error('Pass a prompt up to 256 KiB.')
-    const lane=member({id:'primary',...source,sessionId})
+    const persist=!!store&&!privateTurn(text,clean)
+    const working=store?structuredClone(memories):undefined
+    const owner=persist&&source.active?.enableSnapshots?cache?.id:undefined
+    const lane=member({id:'primary',...source,sessionId,snapshotOwner:owner})
+    const disk=cache?{enabled:!!owner}:undefined
     const start=performance.now(),changes=[]
+    let recall=0,learned=0,semantic=0,learning
     let answer='',calls=0,denied=false,first,firstTool
     const progress=runnerProgress(emit,source.active?'worker':'provider')
     function notify(event) {
       const atMs=Math.round(performance.now()-start)
       const details=progress.observe(event,atMs)
+      if(owner&&event.type==='kv:read'&&['hit','miss','mismatch','invalid','unavailable'].includes(event.status)){
+        const used=event.matched_tokens,input=event.prompt_tokens
+        if(Number.isSafeInteger(used)&&Number.isSafeInteger(input)&&used>=0&&used<input){
+          disk.read=event.status
+          disk.matched=used
+          disk.input=input
+        }
+      }
+      if(owner&&event.type==='kv:write'&&['size_limit','skipped','free_space_reserve','unavailable'].includes(event.status))
+        disk.write=event.status
+      if(store&&event.type==='agent:flow'){
+        if(Array.isArray(event.flow?.memoryIds))recall=event.flow.memoryIds.length
+        const kind=event.flow?.learning?.mode
+        if(['model','fallback','skipped'].includes(kind))learning=kind
+        const hits=event.flow?.retrieval?.hits
+        if(Array.isArray(hits))semantic=hits.filter(h=>['semantic','hybrid'].includes(h.via)).length
+      }
       if(event.type==='agent:delta'){
         first??=atMs
         answer+=event.delta
@@ -128,7 +174,7 @@ export async function openRunner(options,project,signal) {
       if(event.type==='agent:catalog')emit({type:'catalog',selected:event.selected,
         total:event.total,estimate:event.tokens,measured:event.measured})
     }
-    const report=()=>({text:clean(answer),calls,changes,elapsedMs:Math.round(performance.now()-start),
+    const report=()=>({...(disk?{disk}:{}),text:clean(answer),calls,changes,elapsedMs:Math.round(performance.now()-start),
       firstTextMs:first,firstToolMs:firstTool,...progress.summary()})
     const aborted=AbortSignal.any([stop,signal])
     aborted.throwIfAborted()
@@ -136,7 +182,8 @@ export async function openRunner(options,project,signal) {
       runtime,directory,workspace,question:text,history,policy:mode,
       pool:[lane],budget,width:1,access:access==='workspace'?'full':access,
       localOnly:lane.local,offline:!!options.gguf,
-      useMemory:false,autoMemory:false,parallelEdits:false,servers:[],extensions:[],notify,
+      useMemory:!!store,autoMemory:persist,memories:working,encoder,
+      parallelEdits:false,servers:[],extensions:[],notify,
       async ask(req) {
         // A CLI workspace grant never approves network, scripts or MCP programs.
         if(denied||aborted.aborted)return false
@@ -164,29 +211,47 @@ export async function openRunner(options,project,signal) {
       const result=await client.run(text)
       aborted.throwIfAborted()
       const status=denied?'partial':result.status
-      if(status==='completed'&&answer){
-        history.push({role:'user',text:clean(text)},{role:'assistant',text:clean(answer),state:'completed'})
-        let size=history.reduce((n,r)=>n+Buffer.byteLength(r.text),0)
-        while(history.length>32||size>512*1024)
-          for(const row of history.splice(0,2))size-=Buffer.byteLength(row.text)
+      let saved=false
+      if(status==='completed'&&answer.trim()&&(!store||persist&&!privateTurn(answer,clean))){
+        const turns=trimTurns([...history,{role:'user',text:clean(text)},
+          {role:'assistant',text:clean(answer),state:'completed'}])
+        if(store&&turns.length){
+          try{
+            const next=await store.save({id:sessionId,turns,memories:working},aborted)
+            history=next.turns
+            memories=next.memories
+            learned=result.learning?.length??0
+            saved=true
+          }catch{
+            aborted.throwIfAborted()
+            return {status:'partial',error:'Task completed but the local session could not be saved.',...report()}
+          }
+          if(owner)disk.write=await cache.finish(true,aborted).catch(()=>'failed')??disk.write
+        }else if(!store)history=turns
       }
-      return {status,...report()}
+      return {status,...report(),...(store?{session:{saved,recall,semantic,learned,learning,...counts()}}:{})}
     } catch(e) {
       return {status:aborted.aborted?'interrupted':'failed',error:aborted.aborted?'Cancelled':clean(e.message),
         ...report()}
     } finally {
       aborted.removeEventListener('abort',cancel)
-      try{await client.close()}finally{current=null;finished.resolve()}
+      try{await client.close()}finally{
+        await cache?.finish(false)
+        current=null
+        finished.resolve()
+      }
     }
   }
   return {describe,run,
-    reset(){
+    async reset(){
       if(current||closing)throw Error('Agent busy or closed')
+      if(store)await store.remove()
       history=[]
+      memories=[]
       sessionId=randomUUID()
     },
     close(){
-      return closing??=(async()=>{await current;await core?.close()})()
+      return closing??=(async()=>{await current;encoder?.close();await core?.close()})()
     },
   }
 }

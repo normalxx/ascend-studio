@@ -291,7 +291,8 @@ partial class Bridge {
         return true;
     }
     [MTAThread]
-    public static void Main() {
+    public static void Main(string[] args) {
+        if (args.Length==1 && args[0]=="--session-key") { SessionKey.Run();return; }
         Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);
         try {SetProcessDpiAwarenessContext(new IntPtr(-4));} catch(EntryPointNotFoundException) {}
         string line;
