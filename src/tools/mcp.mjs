@@ -17,11 +17,32 @@ export function canUseMcp(session,method,payload={}) {
   return method==='mcpInspect' ? payload.builtinOnly===true :
     method!=='mcpLogin' && payload.name==='studio_local'
 }
-export async function runPanelTool(client,settings,name,args,discovered) {
+// A prompt and its approval refer to the same live list. Retire that
+// generation on a change, even if the server later restores the old schema.
+export function toolRevisions(client) {
+  let current=new AbortController(), closed=false
+  const advance=()=>{
+    if(closed)return
+    const previous=current
+    current=new AbortController()
+    previous.abort()
+  }
+  if(client.getServerCapabilities()?.tools?.listChanged)
+    client.setNotificationHandler('notifications/tools/list_changed',advance)
+  const onclose=client.onclose
+  client.onclose=()=>{
+    closed=true
+    current.abort()
+    onclose?.call(client)
+  }
+  return {get signal(){return current.signal}, get closed(){return closed}, advance}
+}
+
+export async function runPanelTool(client,settings,name,args,discovered,version) {
   const {tools}=await pages(client,'listTools','tools',settings)
   const rows=tools.filter(t=>t.name===name)
-  if (rows.length!==1 || (discovered && !isDeepStrictEqual(discovered,rows[0])) || !validArguments({name,parameters:rows[0].inputSchema},args))
-    throw Error('工具或参数已变化，请重新获取工具列表并核对输入。')
+  if (version?.aborted || rows.length!==1 || (discovered && !isDeepStrictEqual(discovered,rows[0])) || !validArguments({name,parameters:rows[0].inputSchema},args))
+    throw Object.assign(Error('工具或参数已变化，请重新获取工具列表并核对输入。'),{code:'MCP_STALE'})
   settings?.signal?.throwIfAborted()
   return client.callTool({name,arguments:args},settings)
 }
@@ -73,7 +94,7 @@ export async function connectMcp(runtime, entry, cwd) {
   }
   try {
     await client.connect(transport, { timeout: 18000 })
-    return { client, options: { timeout: (entry.timeout ?? 60) * 1000 } }
+    return { client, revisions:toolRevisions(client), options: { timeout: (entry.timeout ?? 60) * 1000 } }
   } catch (e) {
     await client.close()
     throw e
@@ -93,6 +114,7 @@ export async function pages(client, method, key, options) {
     seen = new Set()
   let cursor
   do {
+    options?.signal?.throwIfAborted()
     const page = await client[method](cursor ? { cursor } : undefined, options)
     results.push(...(page[key] ?? []))
     cursor = page.nextCursor

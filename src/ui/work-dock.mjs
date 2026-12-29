@@ -542,8 +542,11 @@ export function createDock(ui) {
       summary.append(tag)
       const stats=[m.model,m.duration && time(m.duration),m.requests && m.requests+t(' 次推理',' requests')].filter(Boolean)
       box.append(summary,el('p','desk-meta',short(stats.join(' · '))))
-      if (m.catalog) box.append(label('MCP · '+m.catalog.selected+' / '+m.catalog.total+
-        ' · '+t('约 ','~')+m.catalog.tokens+' tokens'))
+      if(m.catalog){
+        const {selected,total,tokens,measured,source}=m.catalog
+        box.append(label('MCP · '+selected+' / '+total+' · '+t('工具估算 ','Tools estimated ')+tokens+
+          (measured?' · '+(source==='prefix'?t('复用计数 ','Same prefix '):t('实测 ','Measured '))+measured:'')+' tokens'))
+      }
       for (const line of cacheLines(m.cache,t)) box.append(el('p','desk-meta',line))
       if (m.flow?.transfers?.length) {
         const panel=el('details','desk-group')

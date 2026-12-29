@@ -199,17 +199,21 @@ function updateSession(s, message, event) {
   broadcast({ ...event, sessionId: s.id, messageId: message.id })
 }
 
-function ask(session, request) {
+function ask(session, {invalidate,...request}) {
+  if(invalidate?.aborted)return Promise.resolve(false)
   const id = randomUUID()
   return new Promise((resolve) => {
+    const withdraw=()=>finish(false)
     const finish = (yes) => {
-      if (!yes && activeRun?.session===session) activeRun.blockQueue=true
+      invalidate?.removeEventListener('abort',withdraw)
+      if (!yes && !invalidate?.aborted && activeRun?.session===session) activeRun.blockQueue=true
       clearTimeout(timer)
       approvals.delete(id)
       broadcast({ type: 'approval:closed', id })
       resolve(yes)
     }
     const timer = setTimeout(() => finish(false), 180_000)
+    invalidate?.addEventListener('abort',withdraw,{once:true})
     approvals.set(id, {
       finish,
       request: { ...request, sessionId: session.id },

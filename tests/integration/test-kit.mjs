@@ -1,3 +1,4 @@
+import {verifyRetrieval} from './tool-intents.mjs'
 import { platform } from '../../src/platform/index.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -10,6 +11,7 @@ import { browserEntry } from '../../src/agents/clients/adapters.mjs'
 import { chromium } from '../../runtime/browser/node_modules/playwright/index.mjs'
 const runtime = resolve('runtime'),
   source = resolve('src/tools')
+const kit=[]
 const workspace = resolve('.test-output/v8/kit-' + Date.now())
 await mkdir(workspace, { recursive: true })
 const require = createRequire(import.meta.url)
@@ -82,6 +84,7 @@ const { client, options } = await connectMcp(runtime, entry, workspace)
 const tested = new Set()
 try {
   const { tools } = await pages(client, 'listTools', 'tools', options)
+  kit.push(...tools.map(t=>({...t,name:'studio_local__'+t.name})))
   const cases = {
     file_tree: [{}, 'app.py'],
     find_files: [{ query: 'notes' }, 'notes.md'],
@@ -191,4 +194,5 @@ for (const extended of [false, true]) {
   )
   console.log('Browser', extended, Object.keys(meta.tools || {}).length)
   assert.equal(Object.keys(meta.tools).length, extended ? 72 : 54)
+  if(!extended)verifyRetrieval([...kit,...Object.values(meta.tools)])
 }

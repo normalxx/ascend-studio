@@ -13,3 +13,55 @@ A narrow request such as “Only edit function sumCents. Do not modify anything 
 Run `node tests/integration/test-navigation.mjs` and `node tests/integration/test-function-review.mjs` after setup. For a real model use `node tests/hardware/navigation.mjs path/to/chat.gguf` with a local Vulkan worker (Metal on macOS). Set `ASCEND_DEVICE` for a specific adapter. Only the disposable project diff is approved by the test. The independent checks run under Node permissions.
 
 On Windows with an RTX 5060 Ti (8 GiB), Vulkan and an 8,192-token context, Qwen3.5-4B and 9B Q4_K_M independently located the billing function among 1,201 files, ignored a duplicate, applied a reviewed fix, passed six held-out calculations and restored the original file. The timed task took about 10 seconds per model after loading. This is a functional check on one project, not a general coding benchmark.
+
+## Live tools and context use
+
+Studio keeps the full tool list outside the prompt. It ranks compatible
+definitions against the question and current observations, then supplies
+a bounded subset with intact argument schemas. An explicit search can
+retrieve omitted tools. A ranking is never permission to make a call.
+
+When a server changes its tool list, Studio invalidates pending approvals
+for the old definitions and reads a complete new list. It discards partial
+pages on a revision change. A duplicate name or a failed refresh withdraws
+that server's tools. A late approval cannot authorize a replacement. A
+disconnect does not automatically reconnect or repeat a dispatched action.
+After a confirmed operation, an unrecognized name can prompt one fresh model
+selection from available tools. Studio never translates an invented name
+directly into an action.
+
+The work panel separates the estimated definition budget from the cost
+measured by the local tokenizer. That measurement compares the same prompt
+with and without tools and includes template instructions. An unchanged
+Qwen prefix can reuse the measurement within a turn. Other providers may
+only report an estimate. This is independent of KV reuse, which requires
+matching cached token IDs in the engine.
+
+### Checks
+
+- `node tests/integration/test-live-mcp.mjs` uses an actual stdio server,
+  including changes and a disconnect during approval.
+- `node tests/integration/test-tool-meter.mjs` checks the tokenizer delta,
+  history changes, an oversized definition and estimation fallback.
+- `node tests/integration/test-kit.mjs` tests retrieval over 105 definitions.
+  At both 1,100 and 3,100 estimated tokens the expected tool ranked first
+  for 160/160 English and Chinese development queries. These queries were
+  used to tune ranking, so this measures regressions, not general accuracy.
+- Run `node tests/hardware/agent.mjs <chat.gguf>` with Chrome, the browser
+  runtime and the desired `ASCEND_BACKEND`, `ASCEND_DEVICE` and
+  `ASCEND_CONTEXT`. This uses an isolated browser session and a loopback
+  page. Its approval callback allows the test snapshot and the specified
+  click. The agent must read, click once, re-read, use the calculator and
+  report 243. A local arithmetic correction does not count as a tool call.
+
+On Windows with discrete Vulkan (RTX 5060 Ti, 8 GiB), both Qwen3.5-4B and
+9B Q4_K_M passed both settings. The table shows the first prompt's tool
+budget and the second prompt's actual engine cache hit.
+
+| Context | Selected / browser tools | Estimate | Measured | Matched / input |
+| ---: | ---: | ---: | ---: | ---: |
+| 8,192 | 9 / 54 | 2,604 | 1,740 | 2,045 / 2,167 |
+| 32,768 | 9 / 54 | 2,941 | 1,934 | 2,239 / 2,361 |
+
+The 4B model needed an arithmetic correction on the shorter context in
+one run. No external site, account, microphone or personal page was used.
