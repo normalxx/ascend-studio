@@ -32,3 +32,22 @@ short-response setting regardless of your saved preference. See the
 Hidden thinking and tool generation can share a generation budget. If a
 response ends at the limit without a complete tool batch, Studio does not
 execute the partial call or append ordinary prose to its arguments.
+
+### Real editor workflow
+
+With the one-file correction and local agent CLI changes present, the
+Qwen3.5 9B test previously hit its 2,730-token limit on the second request
+without a usable edit. On the same PC and Ollama service version, rerunning
+with thinking off and the original cap passed three consecutive times for
+both Qwen3.5 Q4_K_M sizes. Each trial started a fresh isolated model service.
+
+| Model | Trials passed | Model requests per task | Median first tool | Median task duration |
+| --- | ---: | ---: | ---: | ---: |
+| 4B | 3/3 | 3 | 3.55 s | 5.42 s |
+| 9B | 3/3 | 3 | 4.31 s | 7.21 s |
+
+These CLI timings include the service loading its weights on demand.
+Every run applied one reviewed edit, compared the saved contents, passed
+five independent behavioral checks and restored the file on restart.
+The test uses immediate scripted approval for that exact change. Different
+model templates or slower human review can change these timings.
