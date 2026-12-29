@@ -122,6 +122,9 @@ try{
   assert.equal(await readFile(file,'utf8'),fixed)
   reply='Answer: '+key
   send({type:'run',text:'Describe the previous change.'})
+  const progress=await read('progress')
+  assert.equal(progress.phase,'writing')
+  assert.equal(progress.text,undefined)
   const echo=await read('result')
   assert.ok(!echo.text.includes(key))
   assert.ok(JSON.stringify(log.at(-1)).includes('Reviewed.'))

@@ -20,7 +20,14 @@ function emit(event) {
     if(event.undone)console.error('Restored checkpoint '+event.undone)
     if(event.status!=='completed')console.error('Task '+event.status)
   }else if(event.type==='change')console.error('Checkpoint '+event.id+' · '+terminal(event.path))
-  else if(event.type==='tool'&&event.status!=='running')console.error(terminal(event.name)+' · '+event.status)
+  else if(event.type==='tool'&&event.status!=='running'){
+    const {stage,checks}=event
+    const detail=checks?checks.passed+'/'+checks.total+' passed':event.status
+    console.error([terminal(event.name),stage,detail].filter(Boolean).join(' · '))
+  }else if(process.stderr.isTTY){
+    if(event.type==='request')console.error('Model request '+event.count)
+    if(event.type==='progress'&&event.phase==='plan')console.error('Plan '+event.completed+'/'+event.total)
+  }
 }
 
 async function main() {
@@ -37,6 +44,7 @@ async function main() {
   const prompt=o.stdio?null:await promptText(o.prompt,signal)
   if(!o.stdio&&(!prompt.trim()||Buffer.byteLength(prompt)>256*1024))throw Error('Pass a prompt up to 256 KiB.')
   signal.throwIfAborted()
+  if(!machine&&process.stderr.isTTY&&o.gguf)console.error('Loading local weights…')
   const agent=await openRunner(o,project,signal)
   try{
     emit({type:'ready',version:1,access:o.access,...agent.describe})

@@ -5,10 +5,11 @@ import {isAbsolute,join,relative,resolve,sep} from 'node:path'
 import {openUnified,member} from './unified.mjs'
 import {rollback} from '../core/project.mjs'
 import {terminal} from './runner-io.mjs'
+import {runnerProgress} from './runner-progress.mjs'
 import {maskSecrets} from '../core/privacy.mjs'
 import {AscendCore} from '../models/engine.mjs'
 import {readModelProfile} from '../models/gguf.mjs'
-import {apiRoutes,credential,normalize} from '../models/connections.mjs'
+import {apiRoutes,credential,fitLocalProfile,normalize} from '../models/connections.mjs'
 import {modelLimits} from '../models/model-settings.mjs'
 import {cliRuntime} from '../platform/cli-runtime.mjs'
 
@@ -83,6 +84,10 @@ export async function openRunner(options,project,signal) {
     } finally {signal.removeEventListener('abort',abort)}
   }else{
     source=apiSource(options,limits.context,options.max)
+    if(source.profile.local&&source.profile.model==='ascend-local'){
+      source.profile=await fitLocalProfile(source.profile)
+      signal.throwIfAborted()
+    }
   }
   const clean=value=>maskSecrets(source.key ? String(value??'').replaceAll(source.key,'***') : value)
   const describe=source.active?{
@@ -98,10 +103,13 @@ export async function openRunner(options,project,signal) {
       throw Error('Pass a prompt up to 256 KiB.')
     const lane=member({id:'primary',...source,sessionId})
     const start=performance.now(),changes=[]
-    let answer='',calls=0,denied=false,first,firstTool,matched=0,input=0
+    let answer='',calls=0,denied=false,first,firstTool
+    const progress=runnerProgress(emit,source.active?'worker':'provider')
     function notify(event) {
+      const atMs=Math.round(performance.now()-start)
+      const details=progress.observe(event,atMs)
       if(event.type==='agent:delta'){
-        first??=Math.round(performance.now()-start)
+        first??=atMs
         answer+=event.delta
       }
       if(event.type==='agent:request') {
@@ -109,25 +117,19 @@ export async function openRunner(options,project,signal) {
         emit({type:'request',count:calls})
       }
       if(event.type==='agent:tool'){
-        const atMs=Math.round(performance.now()-start)
         firstTool??=atMs
-        emit({type:'tool',name:clean(event.name),status:event.status,atMs})
+        emit({type:'tool',name:clean(event.name),status:event.status,atMs,...details})
       }
       if(event.type==='agent:change'){
         const {id,path}=event.change
         changes.push(id)
         emit({type:'change',id,path:clean(path)})
       }
-      if(event.type==='kv:memory'){
-        matched+=event.matched_tokens
-        input+=event.prompt_tokens
-        emit({type:'cache',matched:event.matched_tokens,input:event.prompt_tokens})
-      }
       if(event.type==='agent:catalog')emit({type:'catalog',selected:event.selected,
         total:event.total,estimate:event.tokens,measured:event.measured})
     }
     const report=()=>({text:clean(answer),calls,changes,elapsedMs:Math.round(performance.now()-start),
-      firstTextMs:first,firstToolMs:firstTool,...(input?{promptTokens:input,matchedTokens:matched}:{})})
+      firstTextMs:first,firstToolMs:firstTool,...progress.summary()})
     const aborted=AbortSignal.any([stop,signal])
     aborted.throwIfAborted()
     const client=openUnified({

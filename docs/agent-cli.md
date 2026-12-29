@@ -93,6 +93,27 @@ Do not construct answers from model output. Invalidate the dialog on
 `approval-closed`. Expired, mismatched and replayed answers cannot approve
 a later action. A pending approval expires after three minutes.
 
+Events include lightweight progress while the model is working. A
+`progress` event with `phase: "writing"` indicates text activity. A
+`plan` phase carries completed and total step counts. The CLI buffers
+the actual answer for secret masking. Never display progress as proof
+that a tool has run.
+
+For builds with the offline JavaScript checker, `run_tests` tool events
+can include a `stage` (`before`, `candidate` or `saved`) and a `checks`
+object with passed and total counts. A completed test run may include
+failed assertions. A successful candidate still requires write approval
+under `ask` and a fresh check of the saved file. The last non-candidate
+measurement is in `result.assertions`. Check the stage and the overall
+task status. The runner does not print test input data.
+
+A `usage` event includes input and output counts reported by the model
+adapter. Cache reports distinguish the worker from an API provider.
+`result.usage.reports` and `result.cacheReports` count available samples.
+Missing reports are unknown. Do not add a cache read to a prompt total
+that already includes it. When connecting to `ascend-local` on loopback,
+the CLI also checks the service's context before running a task.
+
 A `change` carries a path and a checkpoint ID. The `result` includes status,
 final text, number of model requests, change IDs, elapsed time in ms and
 optional cache counts. Tool events include elapsed time in `atMs`. The result
