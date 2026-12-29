@@ -52,6 +52,7 @@ export function member({ id, profile, key, active, limits, sessionId, preference
   }
 }
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
+import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
 
 export function toolsFor(q, history = []) {
@@ -255,6 +256,7 @@ export function openUnified(o) {
   const standby=o.standby?.local && !o.standby.account ? o.standby : null
   const gate=transferGate({pool:standby ? [...pool,standby] : pool,signal,flow,publish,ask,localOnly:o.localOnly,access:o.access})
   const local=()=>pool.find(m=>m.local && !m.account) ?? standby
+  let scopedReview
   let restricted=o.access==='read', offline=!!o.offline
   const failures=new Set()
   const localHistory=historyFor(history,o.useMemory!==false)
@@ -473,6 +475,7 @@ export function openUnified(o) {
         question: o.question ?? input,
         history: main ? chosenHistory : [],
         access:o.access,restricted,offline,browserSession:main?o.browserSession:null,
+        scopedReview:main && !native && scopedReview,
         mode: opts.mode ?? 'chat',
         budget: opts.limit ?? Math.max(1, budget - spent),
         notify: report,
@@ -604,6 +607,7 @@ export function openUnified(o) {
   async function execute(input) {
     const q = o.question ?? input
     offline ||= forbidsNetwork(q)
+    scopedReview=!restricted && (policy==='auto' || policy==='build') && functionReview(q)
     restricted ||= forbidsWrites(q)
     if (offline || localInference(q) || o.localOnly) {
       const allowed=pool.filter(m=>m.local && (!offline || m.builtin))
@@ -618,6 +622,7 @@ export function openUnified(o) {
     let effective = policy === 'auto' ? toolsFor(q, history) :
       textOnlyRequest(q) ? 'chat' : policy
     if (restricted && effective==='build') effective='plan'
+    if (scopedReview && effective==='plan') effective='build'
     if (offline && effective==='research') effective='plan'
     flow.permissions = effective
     if (primary.account && effective!=='chat' && !projectIntent(q,effective)) {

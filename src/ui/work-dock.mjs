@@ -201,7 +201,7 @@ export function createDock(ui) {
     select('files')
     void inspect(path,latest.find(it=>it.c.path===path))
   })
-  let toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
+  let fileSearch,toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
   let latest=[], queueKey='', timelineKey='', resultKey='', toolCatalog=null
   const valid=id=>id===version && owner===current()?.id && !panel.hidden
   const row=(...nodes)=>{
@@ -223,9 +223,19 @@ export function createDock(ui) {
   }
   function goBack() {
     picked=null
-    select(tab)
+    if(tab==='files' && fileSearch?.owner===owner){
+      const previous=fileSearch
+      fileSearch=null
+      void folder(previous.path,previous)
+    }else select(tab)
+  }
+  function releaseSearch() {
+    if(owner && tab==='files' && !panel.hidden)
+      void invoke('inspectWorkspace',{id:owner,mode:'release'}).catch(()=>{})
+    fileSearch=null
   }
   function close() {
+    releaseSearch()
     version++
     panel.hidden=true
     toggle.setAttribute('aria-expanded','false')
@@ -238,6 +248,8 @@ export function createDock(ui) {
   function select(key,path) {
     toolPath=path
     if (!current()) return
+    if (key!=='files') releaseSearch()
+    fileSearch=null
     tab=key
     picked=null
     version++
@@ -333,16 +345,52 @@ export function createDock(ui) {
     field.maxLength=160
     return field
   }
-  async function folder(path) {
+  async function folder(path,previous) {
     const request=++version
     dir=path
-    const field=filterField(t('过滤文件名，回车搜索全文','Filter names, Enter to search text'))
+    let kind=previous?.kind ?? 'text', global=previous?.global ?? !path
+    const field=filterField(t('输入关键词，回车搜索','Type a query and press Enter'))
+    field.value=previous?.query ?? ''
     const list=el('div','desk-list')
     const up=()=>folder(path.replace(/[^/]+\/$/,''))
     const header=row(path?ico('ArrowUp',t('返回上级','Up one folder'),up):icon('Folder'),
       el('strong','path',diagnostic(path || t('工作区','Workspace'))),
       ico('RefreshCw',t('刷新','Refresh'),()=>folder(dir)))
-    content.replaceChildren(header,field,list)
+    const modes=row()
+    modes.classList.add('desk-search-modes')
+    const scope=path?button('',()=>{
+      global=!global
+      sync()
+      if(field.value.trim())void find()
+    },'desk-action'):null
+    const kinds=[['text',t('全文','Text')],['file',t('文件名','Files')],['symbol',t('定义','Symbols')]]
+    for(const [id,name] of kinds) {
+      const b=button(name,()=>{
+        kind=id
+        sync()
+        if(field.value.trim())void find()
+        else field.focus()
+      },'desk-action')
+      b.dataset.kind=id
+      modes.append(b)
+    }
+    if(scope)modes.append(scope)
+    function sync() {
+      for(const b of modes.querySelectorAll('[data-kind]')){
+        b.classList.toggle('active',b.dataset.kind===kind)
+        b.setAttribute('aria-pressed',String(b.dataset.kind===kind))
+      }
+      if(scope) {
+        scope.textContent=global?t('整个工作区','Workspace'):t('当前目录','This folder')
+        scope.title=t('切换搜索范围','Switch search scope')
+        scope.setAttribute('aria-pressed',String(global))
+      }
+    }
+    sync()
+    const search=ico('Search',t('搜索','Search'),()=>find())
+    const input=row(field,search)
+    input.classList.add('desk-query')
+    content.replaceChildren(header,input,modes,list)
     let entries=[],searchId=0
     function draw() {
       searchId++
@@ -351,28 +399,53 @@ export function createDock(ui) {
       list.replaceChildren(...rows.map(name=>name.endsWith('/')?
         action('Folder',diagnostic(name.slice(0,-1)),()=>folder(path+name),'desk-link'):
         fileLink(path+name,name)))
-      if(!rows.length)list.append(label(q?t('回车搜索整个工作区','Enter to search the workspace'):t('没有可显示的文件','No files to show')))
+      if(!rows.length)list.append(label(q?t('回车搜索子目录','Press Enter to include subfolders'):t('没有可显示的文件','No files to show')))
       if(entries.length===500)list.append(label(t('只显示前 500 项','Showing the first 500 entries')))
     }
     field.oninput=()=>{delete field.dataset.searching;draw()}
-    field.onkeydown=async e=>{
-      if (e.key!=='Enter'||e.isComposing||!field.value.trim())return
+    field.onkeydown=e=>{
+      if(e.key!=='Enter'||e.isComposing)return
       e.preventDefault()
+      void find()
+    }
+    async function find(start=1) {
+      const query=field.value.trim()
+      if(!query)return field.focus()
       field.dataset.searching='true'
       const ticket=++searchId
       list.replaceChildren(label(t('搜索中…','Searching…')))
-      const reply=await invoke('inspectWorkspace',{id:owner,mode:'search',query:field.value})
+      const reply=await invoke('inspectWorkspace',{id:owner,mode:'search',query,kind,start,path:global?'.':path})
       if(!valid(request)||ticket!==searchId)return
-      if(!reply){draw();return}
-      list.replaceChildren(label(reply.matches.length+t(' 处匹配',' matches')+
-        (reply.limited?t(' · 已达到搜索上限',' · Search limit reached'):'')))
-      for (const hit of reply.matches) {
-        const b=fileLink(hit.path,hit.path+' · '+hit.line,hit.line)
-        b.append(el('small','',hit.text))
+      if(!reply){delete field.dataset.searching;draw();return}
+      const skipped=Object.entries(reply.excluded)
+      const summary=el('details','desk-search-info')
+      const end=start+reply.matches.length-1
+      const range=reply.matches.length?start+'–'+end:'0'
+      summary.append(el('summary','',range+t(' 处匹配',' matches')+' · '+reply.filesChecked+t(' 个文件',' files')))
+      const reasons={
+        ignored:t('忽略规则','Ignore rules'),protected:t('受保护','Protected'),generated:t('构建目录','Build folders'),
+        links:t('链接','Links'),large:t('超过 256 KiB','Over 256 KiB'),nonSource:t('其他格式','Other formats'),
+        binary:t('二进制或编码不符','Binary or non-UTF-8'),budget:t('达到扫描预算','Scan budget'),
+        changed:t('扫描中有改动','Changed during scan'),rules:t('无法读取忽略规则','Unreadable ignore rules'),
+        unavailable:t('不可读取','Unavailable')
+      }
+      summary.append(label(t('本次解析 ','Parsed ')+reply.parsed+t('，复用 ',' · Reused ')+reply.reused))
+      if(skipped.length)summary.append(label(t('跳过 ','Skipped ')+skipped.map(([k,n])=>(reasons[k]??k)+' '+n).join(' · ')))
+      list.replaceChildren(summary)
+      if(reply.limited)list.append(label(t('结果不完整，请进入子目录后再搜。','Partial results. Search within a subfolder.')))
+      if(kind==='symbol')list.append(label(t('定义按代码行识别，可用全文搜索核对。','Line-based declarations. Check Text for other uses.')))
+      for(const hit of reply.matches) {
+        const b=fileLink(hit.path,hit.path+(hit.line?' · '+hit.line:''),hit.line)
+        if(hit.text)b.append(el('small','',hit.text))
+        b.addEventListener('click',()=>{fileSearch={owner,path,kind,global,query,start}},{capture:true})
         list.append(b)
       }
+      const back=start>1&&button(t('上一页','Previous'),()=>find(Math.max(1,start-40)),'desk-action')
+      const next=reply.nextStart&&button(t('下一页','Next'),()=>find(reply.nextStart),'desk-action')
+      if(back||next)list.append(row(back,next))
     }
-    list.append(label(t('正在读取…','Loading…')))
+    if(previous)void find(previous.start)
+    else list.append(label(t('正在读取…','Loading…')))
     const data=await invoke('inspectWorkspace',{id:owner,mode:'list',path:path||'.'})
     if(!valid(request))return
     entries=(data??[]).sort((a,b)=>Number(b.endsWith('/'))-Number(a.endsWith('/'))||a.localeCompare(b))
@@ -628,6 +701,7 @@ export function createDock(ui) {
     if(owner!==s?.id || !visible) {
       clearReference()
       close()
+      fileSearch=null
       owner=s?.id
       toolCatalog=null
       showAll=false

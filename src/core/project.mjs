@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url'
 const hash = (text) => createHash('sha256').update(text).digest('hex')
 const omitted =
   /^(?:\.git|\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.env(?:\..*)?|\.npmrc|\.netrc|node_modules|[a-z0-9_-]+-data|\.venv|.*\.(?:pfx|pem|key|p12)|id_rsa|id_ed25519)$/i
+export const excludedEntry = name => omitted.test(name) || /[\x00-\x1f:\\/]|[. ]$/.test(name)
 const max = 256 * 1024
 export async function projectPath(workspace, path, create = false) {
   const base = await realpath(workspace)
@@ -80,42 +81,6 @@ export async function browse(root, path = '.') {
     .map((e) => e.name + (e.isDirectory() ? '/' : ''))
     .sort()
     .slice(0, 500)
-}
-export async function search(root, query, signal) {
-  if (typeof query !== 'string' || !query) throw Error('请指定搜索文本。')
-  const todo = ['.'],
-    found = []
-  let n = 0
-  while (todo.length && n < 800 && found.length < 80) {
-    const dir = todo.shift()
-    for (const file of await browse(root, dir).catch(() => [])) {
-      signal?.throwIfAborted()
-      const path = dir === '.' ? file : dir + file
-      if (file.endsWith('/')) {
-        if (todo.length < 400) todo.push(path)
-        continue
-      }
-      if (++n > 800 || found.length >= 80) break
-      if (
-        !/\.(?:[cm]?[jt]sx?|py|go|cs|css|java|rs|cpp|c|h|md|txt|json|yaml|toml|yml|html|vue|swift|kt|sql|sh|ps1|tsx|rb|xml)$/i.test(
-          file,
-        )
-      )
-        continue
-      const text = await readProject(root, path).catch(() => null)
-      if (!text) continue
-      for (const [i, line] of text.split('\n').entries())
-        if (line.toLowerCase().includes(query.toLowerCase())) {
-          found.push(path + ':' + (i + 1) + ' ' + line.trim().slice(0, 260))
-          if (found.length === 80) break
-        }
-    }
-  }
-  return {
-    filesChecked: Math.min(800, n),
-    limited: n >= 800 || found.length >= 80 || !!todo.length,
-    matches: found,
-  }
 }
 async function previous(file) {
   return textAt(file).catch((e) => {

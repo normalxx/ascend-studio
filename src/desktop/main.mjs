@@ -21,7 +21,8 @@ import {
   check,
   listModels,
 } from '../models/connections.mjs'
-import { browse, search, projectPath, readProject, rollback } from '../core/project.mjs'
+import { browse, projectPath, readProject, rollback } from '../core/project.mjs'
+import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
 import {
   safeStorage,
@@ -601,6 +602,12 @@ function closeDesktop() {
   if (session.shortcut) globalShortcut.unregister('Control+Alt+Escape')
 }
 
+let navigation, searching, navigationOwner
+function releaseNavigation() {
+  searching?.abort()
+  navigation?.clear()
+  searching=navigation=navigationOwner=null
+}
 const actions = {
   async desktop({id,op,...payload}) {
     if (!platform.windowsIntegrations) throw Error('UNAVAILABLE')
@@ -652,17 +659,31 @@ const actions = {
     if (payload.action==='resume' && !activeRun) scheduleNext(session)
     return true
   },
-  async inspectWorkspace({ id, path, mode, query }) {
+  async inspectWorkspace({ id, path, mode, query, kind, start }) {
+    if (mode==='release') {
+      if (id===navigationOwner) releaseNavigation()
+      return true
+    }
     const s=getSession(id)
     if (mode==='list') return browse(s.workspace,path ?? '.')
     if (mode==='search') {
       if (typeof query!=='string' || !query.trim() || query.length>160)
         throw Error('请输入 160 字以内的搜索内容。')
-      const found=await search(s.workspace,query.trim())
-      return {...found,matches:found.matches.map(line=>{
-        const [,path,index,content]=line.match(/^(.+?):(\d+) (.*)$/s) ?? []
-        return {path,line:Number(index),text:diagnostic(content)}
-      }).filter(m=>m.path)}
+      if (navigationOwner!==id || navigation?.workspace!==s.workspace) releaseNavigation()
+      navigationOwner=id
+      searching?.abort()
+      const task=new AbortController()
+      searching=task
+      if (navigation?.workspace!==s.workspace) navigation=new ProjectIndex(s.workspace,runtime)
+      try {
+        const found=await navigation.query({query:query.trim(),kind,path,start,limit:40},task.signal)
+        return {...found,matches:found.matches.map(hit=>({...hit,text:diagnostic(hit.text)}))}
+      } catch (e) {
+        if(task.signal.aborted)return null
+        throw e
+      } finally {
+        if(searching===task)searching=null
+      }
     }
     if (mode==='text') {
       const source=await readProject(s.workspace,path)

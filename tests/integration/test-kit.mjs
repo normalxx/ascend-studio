@@ -91,6 +91,7 @@ try {
     read_lines: [{ path: 'app.py', start: 2 }, 'return 41'],
     tail: [{ path: 'notes.md' }, 'New'],
     text_search: [{ query: 'def total' }, 'app.py'],
+    find_symbols: [{ query: 'total' }, 'app.py:'],
     text_stats: [{ path: 'notes.md' }, 'words'],
     diff_files: [{ path: 'notes.md', other: 'copy.md' }, '+Other'],
     code_outline: [{ path: 'app.mjs' }, 'total'],
@@ -178,7 +179,7 @@ try {
   }
   console.log('Denied invalid or out-of-scope requests')
   assert.equal(failed.length, 0)
-  assert.equal(tested.size, 50)
+  assert.equal(tested.size, 51)
 } finally {
   await client.close()
 }

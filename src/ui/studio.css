@@ -2922,3 +2922,12 @@ html[lang=en] .pair > * { min-width:0 }
 .desktop-panel li {padding:3px 0;white-space:pre-wrap;unicode-bidi:isolate}
 .desktop-panel li.done {color:var(--accent)}
 .desktop-panel li.done::after {content:' ✓'}
+
+#work-dock .desk-query {align-items:center;flex-wrap:nowrap;gap:4px}
+#work-dock .desk-query .desk-filter {flex:1;min-width:0;margin:0}
+#work-dock .desk-search-modes {gap:3px;flex-wrap:wrap;margin:4px 0 10px}
+#work-dock .desk-search-modes .desk-action {min-height:28px;font-size:12px;padding:3px 8px}
+#work-dock .desk-search-modes .desk-action:not([data-kind]) {margin-inline-start:auto}
+#work-dock .desk-search-info {font-size:12px;line-height:1.6;margin-bottom:6px}
+#work-dock .desk-search-info summary {cursor:pointer}
+#work-dock .desk-search-info .desk-meta {display:block;white-space:normal;overflow-wrap:anywhere}
