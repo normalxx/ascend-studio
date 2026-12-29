@@ -59,7 +59,7 @@ Run the compatibility check to distinguish a detected executable from a compatib
 
 ### Local APIs and tool checks
 
-[Ollama timings, cancellation and a reproducible local agent check](docs/ollama-acceptance.md)
+[Ollama timings, cancellation and a reproducible local agent check](docs/ollama-acceptance.md) · [Using a local Ascend API and conversation prefix reuse](docs/local-api.md)
 
 In **Models & API → Add model connection**, select a preset, check the
 request path, then fetch models or type an ID. The two tests are optional.

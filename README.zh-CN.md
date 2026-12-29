@@ -57,7 +57,7 @@ Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 W
 
 ### 接入本机服务和测试工具
 
-[Ollama 耗时、取消测试和本地任务实测](docs/ollama-acceptance.md)
+[Ollama 耗时、取消测试和本地任务实测](docs/ollama-acceptance.md) · [连接本机 Ascend API 与会话前缀复用](docs/local-api.md)
 
 在「模型与 API → 添加模型连接」选择预设，核对请求路径，再读取模型或手填 ID。「试推理」和「测试工具」各发送一次短推理请求，可能计费。后者只核对返回的函数和参数，不执行操作。能回复正文的模型不一定支持工具。保存时不会自动测试。
 

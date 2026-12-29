@@ -1,6 +1,6 @@
 import {chatFrames,validatedChat} from './chat-stream.mjs'
 import {ProtocolError,uniqueJson} from './strict-json.mjs'
-import { randomUUID, randomBytes } from 'node:crypto'
+import { randomUUID, randomBytes, createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { sortTools } from './responses.mjs'
@@ -142,6 +142,8 @@ async function fetchUpstream(row, key, route, body, signal) {
         429: '频率或配额受限',
       }[result.status] ?? '服务返回错误'
     const info = await readJson(result,65536).catch(() => null)
+    if (row.local && result.status===429 && info?.error?.code==='local_busy')
+      throw Error('HTTP 429 · 本地模型队列已满。请等其他任务结束后重试。')
     throw Error(
       'HTTP ' +
         result.status +
@@ -235,8 +237,19 @@ export async function check(row, key, tools = false, outside) {
   const served = inspectProbe(row,value,tools)
   return {ms:Date.now()-start,...(timing?{timing}:{}),model:row.model,served:served && (!key || !served.includes(key)) ? served : undefined,tools}
 }
+// Only a fresh, local /props response can opt an Ascend endpoint into
+// temporary prefix reuse. Never persist a cache key in a connection record.
+const memoryEndpoints=new WeakMap()
+const salt=randomBytes(32)
+function localScope(row,scope) {
+  if(!scope || !Array.isArray(scope) || !scope[0] || !row.local ||
+      !['chat','responses'].includes(row.protocol) || row.model!=='ascend-local' ||
+      !memoryEndpoints.has(row) || memoryEndpoints.get(row)!==row.base || process.env.ASCEND_API_PREFIX==='0')return
+  return createHmac('sha256',salt).update(JSON.stringify([row.base,row.id,row.protocol,scope])).digest('hex')
+}
+
 // A different loopback capability is generated for every turn. No upstream keys in agent config.
-export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000,beforeSend,dispatchCheck,outside}={}) {
+export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000,beforeSend,dispatchCheck,outside,memoryScope}={}) {
   const prefix = '/' + randomBytes(24).toString('hex') + '/v1'
   const controller = new AbortController()
   let count = 0
@@ -272,6 +285,8 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
       const body = JSON.parse(Buffer.concat(chunks).toString())
       if (row.protocol !== 'gemini') body.model = row.model
       delete body.kv_cache
+      delete body.prompt_cache_key
+      delete body.prompt_cache_retention
       // The upstream limit is a ceiling. Never undo the per-turn reservation.
       const capped = (n) =>
         Number.isSafeInteger(n) && n > 0 ? Math.min(n, row.max) : row.max
@@ -279,7 +294,6 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
         body.store = false
         delete body.previous_response_id
         body.max_output_tokens = capped(body.max_output_tokens)
-        delete body.prompt_cache_key
         delete body.client_metadata
         delete body.include
         if (body.reasoning?.effort === 'none') delete body.reasoning
@@ -296,6 +310,8 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           ...body.generationConfig,
           maxOutputTokens: capped(body.generationConfig?.maxOutputTokens),
         }
+      const scope=localScope(row,memoryScope)
+      if(scope)body.prompt_cache_key=scope
       const clock = new AbortController()
       const signal = AbortSignal.any([controller.signal, stop.signal, clock.signal, AbortSignal.timeout(900000),...(outside?[outside]:[])])
       if (beforeSend) await beforeSend(body,signal)
@@ -466,7 +482,7 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
 // Some loopback servers advertise less context than the saved API profile.
 // Probe only the conventional local route and never pass credentials or follow redirects.
 export async function fitLocalProfile(row) {
-  if (!row?.local || row.protocol !== 'chat') return row
+  if (!row?.local || !['chat','responses'].includes(row.protocol)) return row
   const url = new URL(row.base)
   if (!['localhost','127.0.0.1','[::1]'].includes(url.hostname) || url.pathname !== '/v1') return row
   try {
@@ -483,10 +499,19 @@ export async function fitLocalProfile(row) {
       if ((length += part.length) > 262144) return row
       parts.push(part)
     }
-    const props = JSON.parse(Buffer.concat(parts).toString())
+    const props = uniqueJson(Buffer.concat(parts).toString())
     const n = props.n_ctx_seq ?? props.default_generation_settings?.n_ctx
-    if (Number.isSafeInteger(n) && n >= 2048 && n < row.context)
-      return { ...row, context:n, max:Math.min(row.max, row.explicitMax ? n - 64 : Math.floor(n / 2)) }
+    if (!Number.isSafeInteger(n) || n<2048) return row
+    const fitted=n<row.context
+      ? {...row,context:n,max:Math.min(row.max,row.explicitMax?n-64:Math.floor(n/2))}
+      : row
+    if(row.model==='ascend-local' && props.capabilities?.prompt_cache_key==='memory-v1' &&
+       /^ascend-graph-[a-z0-9_-]+$/.test(props.execution_path)){
+      const local={...fitted}
+      memoryEndpoints.set(local,row.base)
+      return local
+    }
+    return fitted
   } catch { /* optional metadata */ }
   return row
 }

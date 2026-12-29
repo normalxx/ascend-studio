@@ -30,7 +30,11 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     tokenizer: !profile ? active.endpoint : null,
     modelId: profile?.model ?? 'ascend-local',
     async connect(phase, report, meter, transport) {
-      if (profile) return apiRelay(profile, key, report, meter, transport)
+      if (profile) return apiRelay(profile, key, report, meter, {
+        ...transport,
+        // Scratch, review and verification requests cannot use chat state.
+        memoryScope:phase==='final' && sessionId ? [sessionId,id,cacheScope] : null,
+      })
       if (phase === 'final' || phase === 'verify')
         return createGateway(
           active,
