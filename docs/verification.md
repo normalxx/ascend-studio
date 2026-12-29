@@ -4,6 +4,70 @@ The first section covers the 0.13.0-fly.6 Windows preview. The original 0.13 gra
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
 
+## Device sampling and local inference checks
+
+These measurements use Windows x64, a Core Ultra 7 251HX, 32 GiB RAM and a
+GeForce RTX 5060 Ti with 8 GiB. They describe this host only. Do not compare
+the GGUF and specialized model tables as if they used the same weights.
+
+### Greedy token selection
+
+Run `node tests/hardware/sampling.mjs <model.gguf>` with `ASCEND_BACKEND`
+and `ASCEND_DEVICE` set. The script interleaves host, device, device, host
+on fresh workers. Each leg warms the model, switches to stochastic sampling
+and back, then runs the same English explanation, Chinese refund checklist and
+JavaScript exercise. Context 8,192, temperature zero, no speculation, no prefix
+hit. The script rejects different text hashes, token counts, placement or a
+worker that never sampled on device. Rates are total output tokens divided
+by worker decode seconds across both legs per mode. They exclude model load,
+prefill, network and rendering.
+
+| Device | GGUF | Output tokens per mode | Host tok/s | Device tok/s |
+| --- | --- | ---: | ---: | ---: |
+| CUDA | Qwen3 0.6B Q8_0 | 642 | 383.33 | 402.29 |
+| CUDA | Qwen3.5 4B Q4_K_M | 890 | 112.53 | 115.50 |
+| CUDA | Qwen3.5 9B Q4_K_M | 756 | 70.27 | 71.56 |
+| Vulkan | Qwen3 0.6B Q8_0 | 646 | 374.59 | 306.82 |
+| Vulkan | Qwen3.5 4B Q4_K_M | 866 | 107.88 | 98.84 |
+| Vulkan | Qwen3.5 9B Q4_K_M | 798 | 66.54 | 63.17 |
+
+Full-offload CUDA uses device greedy selection by default. Partial offload,
+stochastic requests and other backends retain host selection. To compare,
+set `ASCEND_GRAPH_SAMPLING=host` or `backend` before loading the worker.
+A second CUDA 4B pair after changing the defaults measured 111.15 vs 114.09.
+Agreement within one backend does not imply identical generations across GPUs.
+
+Run `node tests/hardware/snapshots.mjs <model.gguf>` to compare restored
+and cold follow-ups across new processes. CUDA and Vulkan 4B both restored
+400/401 prompt tokens, answered the follow-up correctly and recovered from a
+corrupted encrypted checkpoint. The Vulkan 0.6B control missed the arithmetic
+assertion (72 instead of 92) with both 362/408 restored and zero restored.
+It is not a passing correctness result.
+
+### Specialized Qwen4 35B reference
+
+Three fresh loads of an existing local NVFP4 distribution with the optional
+DFlash2 worker, INT8 KV, draft window 8 and context 66,661. Use
+`tests/hardware/dflash2.mjs` with the external model, runtime and matching
+hashed prompts. No cache hits. Median load 12.71 s, excluded from rates.
+These results validate routing to that worker. The graph worker does not
+implement this specialized path.
+
+| Case | Prompt | Output in run order | Median tok/s | Phase |
+| --- | ---: | --- | ---: | --- |
+| Conversation | 38 | 925 / 900 / 1,016 | 105.31 | Decode |
+| Structured JSON | 98 | 7,230 in all runs | 263.48 | Decode |
+| Prose | 19 | 1,015 / 840 / 1,200 | 112.08 | Decode |
+| Chinese | 47 | 802 / 521 / 677 | 84.84 | Decode |
+| Long input | 16,676 | 32 | 8,030.05 | Prefill |
+| Long input | 66,617 | 1 | 8,887.60 | Prefill |
+
+The structured output passed the fixed token hash and all 200 record checks
+three times. The final prose run hit its output limit. The two prefill cases
+intentionally cap generation. Free-form generations vary even with a fixed
+seed, so these data alone establish neither quality parity nor a speedup over
+another engine.
+
 ## Windows 0.13.0-fly.6
 
 This update addresses independent review. The loopback integration tests exercise two API names resolving to one reported model, both streaming and JSON, plus removal of drafts before the final answer. These cases must remain partial. Provider-reported names are compared within the same service. If the service supplies no usable model name, Studio can only compare the configured names. Distinct underlying weights cannot be verified from API labels.

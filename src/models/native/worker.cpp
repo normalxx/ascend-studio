@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -98,6 +99,9 @@ static std::string piece(const llama_vocab * vocab, llama_token token) {
 
 struct Graph {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+    using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+    // The context borrows this chain. Destroy the context before its sampler.
+    Sampler greedy{nullptr, llama_sampler_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
     const llama_vocab * vocab = nullptr;
     int context = 0;
@@ -107,6 +111,26 @@ struct Graph {
     std::string scope;
     std::vector<llama_token> previous;
     ggml_backend_dev_t devices[2] = {nullptr, nullptr};
+
+    void select_sampling(bool deterministic) {
+        const char * setting = std::getenv("ASCEND_GRAPH_SAMPLING");
+        // Fewer device-to-host bytes help CUDA. A separate Vulkan reduction
+        // cost more than the transfer on our paired decode fixtures.
+        const bool accelerated = setting ? std::strcmp(setting, "backend") == 0 :
+            std::strcmp(backend, "cuda") == 0 && offloaded.load() > llama_model_n_layer(model.get());
+        const bool enable = deterministic && !cpu_only && accelerated;
+        if (enable == bool(greedy)) return;
+        if (!enable) {
+            if (!llama_set_sampler(ctx.get(), 0, nullptr)) throw std::runtime_error("sampler");
+            greedy.reset();
+            return;
+        }
+        // A chain can be initialized only once. Keep it across greedy requests,
+        // detach on a switch to stochastic sampling, and rebuild on reentry.
+        Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+        if (llama_set_sampler(ctx.get(), 0, chain.get())) greedy = std::move(chain);
+    }
 
     void start(const json & init) {
         const auto list = adapters();
@@ -291,6 +315,8 @@ struct Graph {
         const int count = int(tokens.size());
         if (limit < 1 || limit > context-count) throw std::runtime_error("context");
         const auto begin = clock_type::now();
+        const float temp = req.at("temperature").get<float>();
+        select_sampling(temp <= 0);
         const auto next = req.value("scope", std::string());
         int keep = 0;
         if (reusable && !next.empty() && scope == next) {
@@ -323,7 +349,6 @@ struct Graph {
 
         std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(
             llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-        const float temp = req.at("temperature").get<float>();
         if (temp <= 0) llama_sampler_chain_add(sampler.get(),llama_sampler_init_greedy());
         else {
             llama_sampler_chain_add(sampler.get(),llama_sampler_init_top_k(req.at("top_k").get<int>()));
@@ -333,10 +358,13 @@ struct Graph {
         }
         llama_synchronize(ctx.get());
         const auto filled = clock_type::now();
-        int generated = 0;
+        int generated = 0, device_samples = 0;
         while (generated < limit && !stopped) {
-            auto token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
+            auto token = greedy ? llama_get_sampled_token_ith(ctx.get(), -1) : LLAMA_TOKEN_NULL;
+            const bool sampled = token != LLAMA_TOKEN_NULL;
+            if (!sampled) token = llama_sampler_sample(sampler.get(), ctx.get(), -1);
             if (llama_vocab_is_eog(vocab,token)) break;
+            if (sampled) ++device_samples;
             // A UTF-8 code point can span tokens. The parent decodes the bytes incrementally.
             emit({{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,token))}});
             if (++generated == limit) break;
@@ -351,7 +379,7 @@ struct Graph {
         const double pre = millis(filled-begin).count();
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
-              {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"predicted_n",generated},
+              {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"predicted_n",generated},{"backend_sampled_n",device_samples},
                            {"prompt_ms",pre},{"predicted_ms",gen},
                            {"prompt_per_second",pre > 0 ? 1000*(count-keep)/pre : 0.0},
                            {"predicted_per_second",gen > 0 ? 1000*generated/gen : 0.0}}}});
