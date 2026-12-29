@@ -1,5 +1,6 @@
 import {responseFrames,jsonResponseFrames} from './response-stream.mjs'
-import {chatFrames,validatedChat} from './chat-stream.mjs'
+import {messageFrames,messageJson,generateFrames,generateJson} from './native-frames.mjs'
+import {chatFrames,jsonChatFrames} from './chat-stream.mjs'
 import {ProtocolError,uniqueJson} from './strict-json.mjs'
 import { randomUUID, randomBytes, createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -366,91 +367,44 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           await up.body?.cancel()
           throw Error('服务返回了网页。请检查 API 根地址是否包含 /v1。')
         }
-        const sse = /text\/event-stream/i.test(type)
-        if (row.protocol === 'ollama' || row.protocol === 'responses' ||
-            (row.protocol === 'chat' && body.stream && sse)) {
-          const contentType = body.stream ? 'text/event-stream' : 'application/json'
-          let source
-          if(row.protocol==='responses'){
-            if(sse)source=responseFrames(up,body,progress)
-            else {
-              const response=await readJson(up,32*1024*1024)
-              progress()
-              source=jsonResponseFrames(response,body)
+        const sse=/text\/event-stream/i.test(type)
+        const stream=row.protocol==='gemini'||!!body.stream
+        const chat=['ollama','chat'].includes(row.protocol)
+        const anthropic=row.protocol==='anthropic'
+        let source
+        if(row.protocol==='ollama')source=ollamaChat(up,outgoing,progress)
+        else {
+          // Every provider goes through a call validator. Never pass raw
+          // provider bytes to an SDK which may repair incomplete arguments.
+          const [frames,json]={
+            chat:[chatFrames,jsonChatFrames],
+            responses:[responseFrames,jsonResponseFrames],
+            anthropic:[messageFrames,messageJson],
+            gemini:[generateFrames,generateJson],
+          }[row.protocol]
+          if(sse){
+            if(!stream){
+              await up.body?.cancel()
+              throw new ProtocolError('接口未按请求返回 JSON。')
             }
-          }else source=row.protocol==='ollama'
-            ? ollamaChat(up,outgoing,progress) : chatFrames(up,body,progress)
-          for await (const frame of source) {
-            observeResponse(frame)
-            if (!res.headersSent) res.writeHead(200,{'content-type':contentType,'cache-control':'no-store'})
-            const data = JSON.stringify(frame)
-            if (!res.write(body.stream ? 'data: '+data+'\n\n' : data))
-              await once(res,'drain',{signal})
-          }
-          cache.finish()
-          res.end(body.stream && row.protocol!=='responses' ? 'data: [DONE]\n\n' : '')
-          return
-        }
-        if (row.protocol === 'chat' && !/text\/event-stream/i.test(type)) {
-          // Some compatible endpoints ignore stream=true. Check the original
-          // argument bytes before the client SDK has a chance to repair them.
-          const v = validatedChat(await readJson(up,32*1024*1024),body)
-          const c = v.choices[0]
-          observeResponse(v)
-          cache.finish()
-          progress()
-          if (!body.stream) {
-            res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'})
-            res.end(JSON.stringify(v))
-            return
-          }
-          const delta = { ...c.message }
-          const tool_calls = delta.tool_calls ?? []
-          delete delta.tool_calls
-          const base = {id:v.id,model:v.model,object:'chat.completion.chunk',created:v.created}
-          const frame = (delta,reason=null,usage) => 'data: '+JSON.stringify({...base,
-            choices:[{index:0,delta,finish_reason:reason}],usage})+'\n\n'
-          const frames = tool_calls.map((call,index)=>frame({tool_calls:[{...call,index}]}))
-          res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store'})
-          res.end(frame(delta)+frames.join('')+frame({},c.finish_reason || 'stop',v.usage)+'data: [DONE]\n\n')
-          return
-        }
-        let pending = '', done = false, raw = ''
-        const decoder = new TextDecoder()
-        for await (const chunk of up.body) {
-          if (!res.headersSent) res.writeHead(200,{'content-type':type || 'application/json','cache-control':'no-store'})
-          if (!sse) {
+            source=frames(up,body,progress)
+          }else{
+            const value=await readJson(up,32*1024*1024)
             progress()
-            if (raw!=null && /json/i.test(type)) {
-              raw+=decoder.decode(chunk,{stream:true})
-              if (raw.length>4194304) raw=null
-            }
+            source=json(value,body)
           }
-          else {
-            pending += decoder.decode(chunk,{stream:true})
-            if (pending.length > 4194304) throw Error('单条流式消息过大。')
-            const lines = pending.split(/\r?\n/)
-            pending = lines.pop()
-            for (const line of lines) {
-              if (!line.startsWith('data:')) continue
-              const data = line.slice(5).trim()
-              if (data === '[DONE]') { done=true; break }
-              if (!data) continue
-              let v
-              try { v=JSON.parse(data) } catch { continue }
-              observeResponse(v)
-              const d = v.choices?.[0]?.delta
-              if (d?.content || d?.tool_calls?.length || d?.reasoning_content || d?.reasoning ||
-                  v.delta || v.candidates?.length || v.type === 'content_block_start' || v.choices?.[0]?.finish_reason) progress()
-            }
-          }
-          if (!res.write(chunk)) await once(res,'drain',{signal})
-          if (done) break
         }
-        if (!res.headersSent) throw Error('接口返回空响应。')
-        if (raw) {try {observeResponse(JSON.parse(raw+decoder.decode()))} catch {}}
+        const media=stream?'text/event-stream':'application/json'
+        for await(const frame of source){
+          observeResponse(frame)
+          if(!res.headersSent)res.writeHead(200,{'content-type':media,'cache-control':'no-store'})
+          const data=JSON.stringify(frame)
+          const label=anthropic?'event: '+frame.type+'\n':''
+          if(!res.write(stream?label+'data: '+data+'\n\n':data))await once(res,'drain',{signal})
+        }
+        if(!res.headersSent)throw Error('接口返回空响应。')
         cache.finish()
-        res.end()
+        res.end(stream&&chat?'data: [DONE]\n\n':'')
       } finally {
         clearTimeout(watchdog)
         clearTimeout(notice)
@@ -461,10 +415,12 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
       if (res.headersSent) {
         if (e instanceof ProtocolError) {
           report({type:'agent:requestError',message:e.message})
+          const error={message:e.message,type:'invalid_response'}
           const event=row.protocol==='responses'
-            ? {type:'error',code:'invalid_response',message:e.message}
-            : {error:{message:e.message,type:'invalid_response'}}
-          res.end('data: '+JSON.stringify(event)+'\n\n')
+            ? {type:'error',code:error.type,message:error.message}
+            : row.protocol==='anthropic'?{type:'error',error}:{error}
+          const label=row.protocol==='anthropic'?'event: error\n':''
+          res.end(label+'data: '+JSON.stringify(event)+'\n\n')
           return
         }
         res.destroy()

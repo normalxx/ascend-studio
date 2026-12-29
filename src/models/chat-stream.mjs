@@ -8,21 +8,33 @@ const badStream = () => new ProtocolError('聊天流缺少结束标记或消息�
 // and the complete parallel batch before handing any call to a client.
 class Calls {
   constructor(body) {
-    this.tools = new Map((body.tool_choice === 'none' ? [] : body.tools ?? [])
-      .filter(t => t?.type === 'function').map(t => [t.function.name,t.function]))
+    const choice=body.tool_choice
+    this.single=body.parallel_tool_calls===false
+    this.tools=new Map()
+    if(choice!=='none')for(const t of body.tools??[]){
+      if(t?.type!=='function')continue
+      const fn=t.function
+      if(!fn?.name||this.tools.has(fn.name))throw incomplete()
+      if(choice?.type==='function'&&fn.name!==choice.function?.name)continue
+      if(choice?.type==='allowed_tools'&&
+        !choice.allowed_tools?.tools?.some(x=>x.type==='function'&&x.function?.name===fn.name))continue
+      this.tools.set(fn.name,fn)
+    }
     this.items = new Map()
     this.size = 0
   }
   append(batch) {
     if (!Array.isArray(batch)) throw incomplete()
+    const indexes=new Set()
     for (const [position,entry] of batch.entries()) {
       const index = entry?.index ?? position
-      if (!Number.isSafeInteger(index) || index < 0 || index >= 48 ||
+      if (!Number.isSafeInteger(index) || index < 0 || index >= 48 || indexes.has(index) ||
           (entry?.type && entry.type !== 'function')) throw incomplete()
+      indexes.add(index)
       const part = entry?.function
       const state = this.items.get(index) ?? {id:'',type:'function',function:{name:'',arguments:''}}
       if (entry?.id != null) {
-        if (typeof entry.id !== 'string' || entry.id.length > 256 ||
+        if (typeof entry.id !== 'string' || entry.id.length > 256 || /[\s\x00-\x1f\x7f]/.test(entry.id) ||
             (state.id && state.id !== entry.id)) throw incomplete()
         state.id = entry.id
       }
@@ -40,7 +52,7 @@ class Calls {
     }
   }
   finish(reason) {
-    if (reason !== 'tool_calls' || this.items.size === 0) throw incomplete()
+    if (reason !== 'tool_calls' || this.items.size === 0 || (this.single&&this.items.size>1)) throw incomplete()
     const ids = new Set(), result = []
     for (let i=0;i<this.items.size;i++) {
       const call = this.items.get(i)
@@ -57,10 +69,10 @@ class Calls {
 
 export function validatedChat(value,body) {
   const choice = value?.choices?.[0]
-  if (value?.error || !choice?.message || choice.message.function_call) throw badStream()
+  if (value?.error || !Array.isArray(value?.choices) || value.choices.length!==1 ||
+      !choice?.message || (choice.index??0)!==0 || choice.message.function_call) throw badStream()
   if (choice.message.tool_calls != null && !Array.isArray(choice.message.tool_calls)) throw incomplete()
   if (choice.message.tool_calls?.length || choice.finish_reason === 'tool_calls') {
-    if (value.choices.length !== 1) throw incomplete()
     const calls = new Calls(body)
     calls.append(choice.message.tool_calls)
     choice.message.tool_calls = calls.finish(choice.finish_reason)
@@ -110,4 +122,17 @@ export async function* chatFrames(response,body,progress) {
   if (!meaningful || (!ended && !terminal)) throw badStream()
   if (terminal) yield terminal
   yield* tail
+}
+
+export function* jsonChatFrames(reply,body){
+  const value=validatedChat(reply,body)
+  if(!body.stream){yield value;return}
+  const {id,model,created,usage}=value
+  const choice=value.choices[0]
+  const {tool_calls,...delta}=choice.message
+  const frame=(part,finish_reason=null)=>({id,model,created,object:'chat.completion.chunk',
+    choices:[{index:0,delta:part,finish_reason}]})
+  yield frame(delta)
+  for(const [index,call] of (tool_calls??[]).entries())yield frame({tool_calls:[{...call,index}]})
+  yield {...frame({},choice.finish_reason||'stop'),usage}
 }

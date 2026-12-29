@@ -93,3 +93,22 @@ for(const opts of [{parallel_tool_calls:false},{tools:[]},{tools:[def,def]},
   {tool_choice:'none'},{tool_choice:{type:'function',name:'other'}}])
   await reject([...calls,end([a,b])],{...body,...opts})
 console.log('PASS partial, duplicate, undeclared and inconsistent calls rejected before SDK handoff')
+
+const startText={type:'response.output_item.added',output_index:0,item:{...text,content:[],status:'in_progress'}}
+const line=delta=>({type:'response.output_text.delta',output_index:0,content_index:0,item_id:'msg',delta})
+for(const frames of [
+  [startText,done(text,0),partial],
+  [startText,line('O'),done(text,0),partial],
+  [startText,line('O'),partial],
+  [startText,line('O'),{...line(''),type:'response.output_text.done',text:'OK'},done(text,0),partial],
+  [startText,line('OK'),done(text,0),partial],
+]){
+  const stream=await drain(frames)
+  assert.equal(stream.filter(f=>f.type==='response.output_text.delta').map(f=>f.delta).join(''),'OK')
+  assert.equal(stream.at(-1).type,'response.incomplete')
+}
+await reject([startText,line('X'),done(text,0),partial])
+await reject([startText,line('O'),{...line('K'),item_id:'other'},partial])
+await reject([startText,done(text,0),end([{...text,content:[]},a])])
+await reject([startText,line('OK'),done(text,0),line('OK'),partial])
+console.log('PASS Responses missing suffix repair, aggregate-only text, substitution and duplicate deltas')

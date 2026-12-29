@@ -33,7 +33,7 @@ const server=createServer(async (req,res)=>{
     }else if(mode==='bad-json'){
       response.output=[a,{...b,arguments:'{"path":"b.txt"'}]
     }else response.output=[a,b]
-    if(next||mode.endsWith('json')){
+    if(next&&mode!=='reverse'||mode.endsWith('json')){
       res.writeHead(200,{'content-type':'application/json'})
       return res.end(JSON.stringify(response))
     }
@@ -45,6 +45,14 @@ const server=createServer(async (req,res)=>{
       emit('response.function_call_arguments.delta',{output_index:n,item_id:it.id,delta:it.arguments})
       emit('response.function_call_arguments.done',{output_index:n,item_id:it.id,arguments:it.arguments})
       emit('response.output_item.done',{output_index:n,item:it})
+    }
+    if(next){
+      const item=response.output[0]
+      emit('response.output_item.added',{output_index:0,item:{...item,status:'in_progress',content:[]}})
+      emit('response.output_text.delta',{output_index:0,item_id:item.id,content_index:0,delta:'chec'})
+      emit('response.output_item.done',{output_index:0,item})
+      emit('response.completed',{response})
+      return res.end()
     }
     open(a,0)
     open(b,1)

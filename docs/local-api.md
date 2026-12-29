@@ -52,3 +52,26 @@ against a loopback fixture, including cancellation and reverse-order results.
 Responses 协议会实时转发正文，等收到完整终态并逐项核对参数、调用 ID 和工具定义，
 才允许整批交给执行端。工具流半途断开、参数重复、终态前后不符或输出触顶时，
 本批次不执行。只含正文的截断仍保留服务端报告的状态。
+
+## Native streaming providers
+
+The relay validates [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
+and [Gemini function calls](https://ai.google.dev/gemini-api/docs/function-calling)
+before a provider SDK can repair or dispatch them. Text may appear before the
+batch. Calls wait for a matching Messages stop reason and message stop, or
+a single Gemini candidate with a final STOP and a clean end to its stream.
+Only complete function parts are accepted. Partial arguments, duplicate
+keys or IDs, tool names outside the declared set and truncated batches fail
+without handing any of the calls to the agent. Native server-executed tools
+are outside this adapter. A valid JSON reply to a streaming request is
+translated into the SDK's event format. Responses text ending in a final
+aggregate gets only the missing suffix.
+
+Run `node tests/integration/test-native-frames.mjs` to exercise the actual
+agent SDK with local HTTP fixtures. The fixture uses temporary files and
+no provider account. The tests validate protocol behavior, not remote
+service availability or account entitlements.
+
+Anthropic 和 Gemini 连接会在本地核对工具声明、完整参数、调用 ID 和结束状态。
+普通文字可即时显示，工具调用须整批通过才交给 Agent。服务只返回 JSON 时也能
+正常显示。回归测试使用本机回环服务和临时工作区，不消耗真实账号额度。

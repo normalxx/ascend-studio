@@ -41,11 +41,57 @@ export function validatedResponse(response,body){
        !id(item.id)||!id(item.call_id)||calls.has(item.call_id)||item.namespace!=null||
        !id(item.name)||typeof item.arguments!=='string'||(size+=item.arguments.length)>frameLimit||
        (body.tool_choice?.type==='function'&&body.tool_choice.name!==item.name)||
+       (body.tool_choice?.type==='allowed_tools'&&
+        !body.tool_choice.tools?.some(t=>t.type==='function'&&t.name===item.name))||
        !validArguments(tools.get(item.name),argumentsOf(item.arguments)))throw rejected()
     calls.add(item.call_id)
     if(calls.size>48||calls.size>1&&body.parallel_tool_calls===false)throw rejected()
   }
   return response
+}
+
+// Some gateways deliver text only in item.done or the final aggregate.
+// Fill only the suffix the SDK has not seen, never replay a delta twice.
+const textEvent=/^response\.(output_text|refusal)\.(delta|done)$/
+function partText(p){
+  const text=p?.type==='output_text'?p.text:p?.type==='refusal'?p.refusal:null
+  if(typeof text!=='string')throw invalid()
+  return text
+}
+class Transcript {
+  parts=[]
+  size=0
+  append(slot,type,delta){
+    if(typeof delta!=='string'||!indexed(slot)||slot>this.parts.length||
+      (this.size+=delta.length)>8*frameLimit)throw invalid()
+    const part=this.parts[slot]??={type,value:''}
+    if(part.type!==type||part.closed||slot!==this.parts.length-1)throw invalid()
+    part.value+=delta
+  }
+  *seal(where,type,text){
+    const i=where.content_index
+    const part=this.parts[i]
+    const seen=part?.value??''
+    if(typeof text!=='string'||!text.startsWith(seen)||part&&type!==part.type)throw invalid()
+    const delta=text.slice(seen.length)
+    if(!part||delta)this.append(i,type,delta)
+    this.parts[i].closed=true
+    if(delta)yield {type:'response.'+type+'.delta',...where,delta}
+  }
+  *update(frame,row){
+    if(row?.type!=='message'||row.done||frame.item_id!=null&&frame.item_id!==row.id)throw invalid()
+    const {content_index=0,output_index}=frame
+    const [,type,action]=textEvent.exec(frame.type)
+    if(action==='delta')this.append(content_index,type,frame.delta)
+    else yield* this.seal({output_index,content_index,item_id:row.id},type,
+      frame[type==='refusal'?'refusal':'text'])
+  }
+  *complete(item,output_index){
+    if(!Array.isArray(item.content)||item.content.length<this.parts.length||item.content.length>256)throw invalid()
+    for(const [content_index,p] of item.content.entries()){
+      yield* this.seal({output_index,content_index,item_id:item.id},p?.type,partText(p))
+    }
+  }
 }
 
 // No function name or argument bytes reach the provider SDK until all calls
@@ -65,6 +111,7 @@ class Batch {
       if(row||!supported(item)||!id(item.id)||this.ids.has(item.id))throw invalid()
       this.ids.add(item.id)
       const data={id:item.id,type:item.type,done:false}
+      if(item.type==='message')data.text=new Transcript()
       this.rows.set(index,data)
       if(!kind(item))return true
       if(++this.calls>48||!id(item.name)||!id(item.call_id)||item.namespace!=null||
@@ -107,6 +154,10 @@ class Batch {
     for(const [index,row] of this.rows){
       const item=output[index]
       if(row.id!==item?.id||row.type!==item.type)throw invalid()
+      if(row.text&&row.done&&(
+        row.text.parts.length!==item.content.length||
+        item.content.some((p,i)=>p.type!==row.text.parts[i].type||partText(p)!==row.text.parts[i].value)
+      ))throw invalid()
       if(kind(row)){
         if(!row.done||row.name!==item.name||row.call!==item.call_id)throw rejected()
         this.confirm(row,item.arguments)
@@ -143,6 +194,7 @@ function* completedItem(item,index,added=false){
 function* tail(response,batch){
   for(const [index,item] of response.output.entries()){
     const row=batch?.rows.get(index)
+    if(row?.text&&!row.done)yield* row.text.complete(item,index)
     if(kind(item)||!row?.done)yield* completedItem(item,index,!!row&&!kind(item))
   }
   yield {type:'response.'+response.status,response}
@@ -193,6 +245,16 @@ export async function* responseFrames(up,body,progress){
       type==='response.function_call_arguments.delta'||type==='response.function_call_arguments.done'){
       const send=batch.record(f)
       if(!send){progress();continue}
+      if(type==='response.output_item.done'&&f.item.type==='message'){
+        for(const part of batch.rows.get(f.output_index).text.complete(f.item,f.output_index))
+          if(body.stream)yield {...part,sequence_number:sequence_number++}
+      }
+    }else if(textEvent.test(type)){
+      const row=batch.rows.get(f.output_index)
+      if(!row?.text)throw invalid()
+      for(const frame of row.text.update(f,row))
+        if(body.stream)yield {...frame,sequence_number:sequence_number++}
+      if(f.delta)progress()
     }else if(type==='response.failed'||type==='response.cancelled'||type.includes('_call')||f.item)throw invalid()
     else if(f.delta)progress()
     if(body.stream)yield {...f,sequence_number:sequence_number++}
