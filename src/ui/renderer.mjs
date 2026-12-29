@@ -1,8 +1,8 @@
-import {requestPath} from '../models/api-address.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
 import { desktopPanel } from './desktop.mjs'
+import {requestPath} from '../models/api-address.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
 initLocale()
@@ -2578,12 +2578,21 @@ for (const node of document.querySelectorAll('[data-close]'))
   node.onclick = () => node.closest('dialog').close()
 opts($('quick-policy'), policies)
 opts($('preset'), Object.fromEntries(Object.keys(presets).map((x) => [x, x])))
-let apiRevision = 0
+let apiRevision = 0, testing
 const probeButtons = ['discover','try-api','try-tools']
 const feeHint = () => tr('两项测试各发送一次短请求，可能计费。测试工具不会实际执行。')
+function clearProbe(cancel) {
+  if (!testing) return
+  const {kind,id,timer,label}=testing
+  testing=null
+  clearInterval(timer)
+  $(kind).textContent=label
+  for (const btn of probeButtons) $(btn).disabled=false
+  if(cancel)void root.invoke('cancelApiProbe',{id}).catch(()=>{})
+}
 function resetApiProbe() {
   apiRevision++
-  for (const id of probeButtons) $(id).disabled = false
+  clearProbe(true)
   $('test-result').textContent = feeHint()
 }
 $('api-dialog').onclose = () => {
@@ -2618,15 +2627,31 @@ apiForm.oninput = (e) => {
   apiFields()
 }
 async function probeApi(kind) {
+  if(testing) {
+    if(testing.kind===kind){
+      resetApiProbe()
+      $('test-result').textContent=tr('已停止')
+    }
+    return
+  }
   const list = kind === 'discover'
   const testTools = kind === 'try-tools'
   if (list ? !$('base').reportValidity() : !apiForm.reportValidity()) return
   const revision = ++apiRevision
-  for (const id of probeButtons) $(id).disabled = true
   const result = $('test-result')
-  result.textContent = list ? tr('正在读取模型…') : testTools ? tr('正在测试工具调用…') : tr('正在试推理…')
+  const start=performance.now(), probeId=crypto.randomUUID()
+  const msg=list ? tr('正在读取模型…') : testTools ? tr('正在测试工具调用…') : tr('正在试推理…')
+  result.textContent=msg
+  testing={kind,id:probeId,label:$(kind).textContent,timer:setInterval(()=>{
+    if(revision!==apiRevision)return
+    const sec=Math.floor((performance.now()-start)/1000)
+    result.textContent=msg+' '+sec+' s'+(sec>=8 && !list && $('protocol').value==='ollama'
+      ? tr(' · 首次加载模型可能较慢。') : '')
+  },1000)}
+  for (const id of probeButtons) $(id).disabled=id!==kind
+  $(kind).textContent=tr('停止')
   try {
-    const reply = await root.invoke(list ? 'probeApi' : 'testApi',{...apiData(),testTools})
+    const reply = await root.invoke(list ? 'probeApi' : 'testApi',{...apiData(),testTools,probeId})
     if (revision !== apiRevision || !$('api-dialog').open) return
     if (list) {
       $('model-options').replaceChildren(...reply.map(x => new Option(x,x)))
@@ -2638,12 +2663,20 @@ async function probeApi(kind) {
       const served = reply.served && reply.served !== reply.model ? ' → ' + diagnostic(reply.served) : ''
       result.textContent = (testTools ? tr('工具调用格式正确，未执行') : tr('试推理成功')) +
         ' · ' + diagnostic(reply.model) + served + ' · ' + reply.ms + ' ms'
+      if(reply.timing){
+        const {total,load,prefill,decode}=reply.timing
+        const detail=el('details','probe-timing')
+        detail.append(el('summary','',result.textContent),el('small','',
+          [[tr('服务耗时'),total],[tr('模型加载'),load],[tr('输入处理'),prefill],[tr('输出生成'),decode]]
+            .map(([label,ms])=>label+' '+ms+' ms').join(' · ')))
+        result.replaceChildren(detail)
+      }
     }
   } catch (e) {
     if (revision !== apiRevision || !$('api-dialog').open) return
     result.textContent = statusText(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,''))
   } finally {
-    if (revision === apiRevision) for (const id of probeButtons) $(id).disabled = false
+    if (revision === apiRevision) clearProbe(false)
   }
 }
 for (const id of probeButtons) $(id).onclick = () => probeApi(id)

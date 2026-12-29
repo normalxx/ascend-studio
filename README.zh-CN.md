@@ -47,7 +47,17 @@ npm start
 
 仓库包含桌面程序和原生推理模块源码，构建时引入固定版本的 llama.cpp。专用 CUDA、专家流式加载版 Vulkan、DFlash2 运行时及权重需另行准备。使用本机 API 可以跳过原生构建。详见[运行时说明](docs/runtime.md)。
 
+### 客户端账户
+
+请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。部分桌面应用没有附带命令行程序。
+
+Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 WorkBuddy 的版本目录。更新客户端后可点「重新检测」。自定义安装位置可点「指定 CLI」选择可信的命令行程序，点「自动查找」恢复自动检测。
+
+兼容性检查可区分「已找到程序」和「命令可用」。部分客户端无法报告登录状态。文本任务在临时目录执行，沿用客户端的登录、权限和计费方式。需要结构化 MCP 调用时，请使用支持工具的本地模型或模型 API。
+
 ### 接入本机服务和测试工具
+
+[Ollama 耗时、取消测试和本地任务实测](docs/ollama-acceptance.md)
 
 在「模型与 API → 添加模型连接」选择预设，核对请求路径，再读取模型或手填 ID。「试推理」和「测试工具」各发送一次短推理请求，可能计费。后者只核对返回的函数和参数，不执行操作。能回复正文的模型不一定支持工具。保存时不会自动测试。
 
@@ -59,14 +69,6 @@ npm start
 | LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions |
 
 先启动服务，以实际端口为准。Ollama 原生连接支持文本、工具及其结果，会传递上下文与输出上限。转发前会检查本机模型信息，服务端报告为远程的本地别名会被拒绝。回环地址本身无法保证离线。严格离线时请用本机权重，同时在服务端限制外连。
-
-### 客户端账户
-
-请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。部分桌面应用没有附带命令行程序。
-
-Windows 会检查 PATH、常用安装目录、npm 全局目录以及 Codex 和 WorkBuddy 的版本目录。更新客户端后可点「重新检测」。自定义安装位置可点「指定 CLI」选择可信的命令行程序，点「自动查找」恢复自动检测。
-
-兼容性检查可区分「已找到程序」和「命令可用」。部分客户端无法报告登录状态。文本任务在临时目录执行，沿用客户端的登录、权限和计费方式。需要结构化 MCP 调用时，请使用支持工具的本地模型或模型 API。
 
 ### 用本地模型查天气
 

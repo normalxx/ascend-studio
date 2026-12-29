@@ -95,7 +95,16 @@ async function* frames(response) {
 // Keep the upstream AbortSignal and the downstream reader in the same lifetime.
 // Text can stream immediately. No tool name or arguments leave this adapter
 // until a terminal record commits the complete batch.
-export async function* ollamaChat(response, request, progress = () => {}) {
+// Ollama reports nanoseconds. Surface only bounded numeric fields to the
+// local probe UI, keeping raw service metadata out of the conversation.
+function timings(value) {
+  const ms=n=>Number.isSafeInteger(n) && n>=0 ? Math.round(n/1e6) : undefined
+  const total=ms(value.total_duration), load=ms(value.load_duration)
+  const prefill=ms(value.prompt_eval_duration), decode=ms(value.eval_duration)
+  if([total,load,prefill,decode].every(n=>n!=null) && Math.max(load,prefill,decode)<=total)
+    return {total,load,prefill,decode}
+}
+export async function* ollamaChat(response, request, progress = () => {}, measured) {
   const id = 'chatcmpl-' + randomUUID()
   const created = Math.floor(Date.now()/1000)
   const definitions = new Map(request.tools?.map(t => [t.function.name,t.function]))
@@ -134,6 +143,7 @@ export async function* ollamaChat(response, request, progress = () => {}) {
     if (value.done_reason && !['length','stop'].includes(value.done_reason)) throw invalid()
     if (calls.length && value.done_reason !== 'stop') throw badCall()
     const reason = value.done_reason === 'length' ? 'length' : calls.length ? 'tool_calls' : 'stop'
+    measured?.(timings(value))
     const {prompt_eval_count:prompt_tokens,eval_count:completion_tokens} = value
     const usage = [prompt_tokens,completion_tokens].every(n => Number.isSafeInteger(n) && n >= 0)
       ? {prompt_tokens,completion_tokens,total_tokens:prompt_tokens + completion_tokens} : undefined

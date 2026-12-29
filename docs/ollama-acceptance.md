@@ -1,0 +1,20 @@
+# Local Ollama acceptance
+
+Studio connects to an existing Ollama installation. It does not install a model, sign in, or run a probe on save. Use **Test request** and **Test tools** separately. Each probe sends a short inference request. A valid tool response is inspected without executing a tool. Stop the probe with its active button. Editing the connection or closing the dialog also aborts the pending request. A service may already have started work.
+
+The displayed time is the elapsed request time, including the local model information check. Expand a successful result for the server total, model load, prompt evaluation and generation when available. These are the [Ollama timing fields](https://docs.ollama.com/api/chat) converted to milliseconds. Do not interpret the difference as a pure network latency measurement.
+
+## Opt-in test
+
+Use a trusted machine and a tool-capable local GGUF served on loopback. Set `ASCEND_OLLAMA_MODEL` to the installed tag. Set `ASCEND_OLLAMA_URL` if the server uses a different port. Then run `node tests/hardware/ollama.mjs`. The test uses synthetic data in a temporary workspace. It approves one diff to the test module and runs four held-out assertions in a separate Node process with restricted permissions. Only run this test with a trusted model and server. Node permissions do not provide OS-level isolation.
+
+## Windows measurements
+
+Ollama 0.40.26, private loopback service with cloud disabled, Qwen3.5 Q4_K_M, 8,192-token context, RTX 5060 Ti 8 GiB. The first execution of the newly unpacked runtime took 55,612 ms for a short reply and 31,063 ms for the first tool probe. The table reports a subsequent service restart for each model.
+
+| Model | First reply | Server load | Same request warm | Tool probe | Edit, checks and undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B | 2,685 ms | 2,541 ms | 69 ms | 494 ms | 4,378 ms |
+| 9B | 3,358 ms | 3,191 ms | 87 ms | 728 ms | 8,288 ms |
+
+Both models discovered their local tag, answered a text probe, returned the expected structured tool request, read the module, fixed the quantity calculation, passed the four checks and restored the original. The measurements are individual observations on this host. Startup, weights, drivers, cache state and hardware all affect latency. No external inference account was used.

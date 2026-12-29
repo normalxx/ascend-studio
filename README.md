@@ -49,7 +49,17 @@ For a source preview, check out its branch before running `npm ci`. Install .NET
 
 The repository includes Studio and its native graph worker source. The build uses a pinned llama.cpp revision. The specialized CUDA, streamed Vulkan and DFlash2 runtimes, model weights and credentials are separate. You can connect a local API without a native build. See [runtime notes](docs/runtime.md).
 
+### CLI accounts
+
+Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. Some desktop apps do not include a CLI.
+
+On Windows, discovery checks PATH, common installation folders, global npm locations and versioned Codex and WorkBuddy folders. Click **Refresh** after an update. For a custom install, use **Locate CLI** to pick a trusted program. **Auto-detect** clears the override.
+
+Run the compatibility check to distinguish a detected executable from a compatible command. Some clients cannot report login status. CLI tasks run in a temporary folder under the client’s own authentication, permissions and billing. Use a tool-capable API or local model for structured MCP requests.
+
 ### Local APIs and tool checks
+
+[Ollama timings, cancellation and a reproducible local agent check](docs/ollama-acceptance.md)
 
 In **Models & API → Add model connection**, select a preset, check the
 request path, then fetch models or type an ID. The two tests are optional.
@@ -71,14 +81,6 @@ before forwarding a native request and rejects a remote model reported under
 a local alias. A loopback URL by itself cannot guarantee offline operation.
 Use locally stored weights and disable outbound access on the serving side
 when required. No test runs automatically on save.
-
-### CLI accounts
-
-Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. Some desktop apps do not include a CLI.
-
-On Windows, discovery checks PATH, common installation folders, global npm locations and versioned Codex and WorkBuddy folders. Click **Refresh** after an update. For a custom install, use **Locate CLI** to pick a trusted program. **Auto-detect** clears the override.
-
-Run the compatibility check to distinguish a detected executable from a compatible command. Some clients cannot report login status. CLI tasks run in a temporary folder under the client’s own authentication, permissions and billing. Use a tool-capable API or local model for structured MCP requests.
 
 ### Check the weather with a local model
 

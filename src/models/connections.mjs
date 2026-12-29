@@ -176,9 +176,13 @@ async function readJson(reply, limit = 4 * 1024 * 1024) {
   try { return uniqueJson(Buffer.concat(chunks).toString('utf8')) }
   catch { throw Error('服务未返回有效的 JSON，请检查地址和接口协议。') }
 }
-export async function listModels(row, key) {
+function deadline(ms,outside) {
+  const timeout=AbortSignal.timeout(ms)
+  return outside ? AbortSignal.any([outside,timeout]) : timeout
+}
+export async function listModels(row, key, outside) {
   const route = row.protocol === 'ollama' ? '/api/tags' : '/models'
-  const reply = await fetchUpstream(row, key, route, null, AbortSignal.timeout(18000))
+  const reply = await fetchUpstream(row, key, route, null, deadline(18000,outside))
   const body = await readJson(reply)
   const models = body?.data ?? body?.models
   const ids = (Array.isArray(models) ? models : [])
@@ -213,22 +217,22 @@ async function confirmLocal(row, key, signal) {
   if (!info || info.error || !(info.details || info.model_info))
     throw Error('无法确认 Ollama 模型信息，请检查本地服务。')
 }
-export async function check(row, key, tools = false) {
+export async function check(row, key, tools = false, outside) {
   const start = Date.now()
   const body = probeRequest(row, tools)
   const route = row.protocol === 'gemini'
     ? '/models/' + row.model + ':generateContent' : apiRoutes[row.protocol]
-  const signal = AbortSignal.timeout(90000)
+  const signal = deadline(row.local ? 180000 : 90000,outside)
   if (row.protocol === 'chat') chatLimits({...row,effort:'off'},body)
   await confirmLocal(row,key,signal)
   const outgoing = row.protocol === 'ollama' ? toOllama({...body,think:false},row) : body
   const r = await fetchUpstream(row,key,route,outgoing,signal)
-  let value
+  let value, timing
   if (row.protocol === 'ollama') {
-    for await (const reply of ollamaChat(r,outgoing)) value = reply
+    for await (const reply of ollamaChat(r,outgoing,undefined,t=>{timing=t})) value = reply
   } else value = await readJson(r)
   const served = inspectProbe(row,value,tools)
-  return {ms:Date.now()-start,model:row.model,served:served && (!key || !served.includes(key)) ? served : undefined,tools}
+  return {ms:Date.now()-start,...(timing?{timing}:{}),model:row.model,served:served && (!key || !served.includes(key)) ? served : undefined,tools}
 }
 // A different loopback capability is generated for every turn. No upstream keys in agent config.
 export async function apiRelay(row, key, report = () => {}, meter, {firstMs=90000,idleMs=45000,beforeSend,dispatchCheck,outside}={}) {

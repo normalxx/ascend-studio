@@ -10,11 +10,12 @@ import {_electron} from '../../runtime/browser/node_modules/playwright/index.mjs
 const state=await mkdtemp(join(tmpdir(),'ascend-connection-'))
 const {ELECTRON_RUN_AS_NODE,...env}={...process.env,ASCEND_STUDIO_STATE:state}
 delete env.ASCEND_RUNTIME_ROOT
-let release, app
+let release, app, pause=false, active=false, stopped=0, switched=0
 const errors=[]
 const server=createServer(async(req,res)=>{
   const reply=v=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(v))
   if(req.url==='/old/api/tags'){
+    res.once("close",()=>{if(!res.writableEnded)switched++})
     release=()=>reply({models:[{name:'stale'}]})
     return
   }
@@ -24,8 +25,15 @@ const server=createServer(async(req,res)=>{
   let raw=''
   for await (const c of req) raw+=c
   const body=JSON.parse(raw)
+  if(pause) {
+    pause=false
+    active=true
+    res.once('close',()=>{active=false;if(!res.writableEnded)stopped++})
+    return
+  }
   const msg=body.tools ? {tool_calls:[{function:{name:'probe_connection',arguments:{value:37}}}]} : {content:'OK'}
-  reply({message:{role:'assistant',...msg},model:'test-served',done:true,done_reason:'stop'})
+  reply({message:{role:'assistant',...msg},model:'test-served',done:true,done_reason:'stop',
+    total_duration:3123000000,load_duration:1234000000,prompt_eval_duration:755000000,eval_duration:955000000})
 }).listen(0,'127.0.0.1')
 await once(server,'listening')
 const base='http://127.0.0.1:'+server.address().port
@@ -47,16 +55,33 @@ try{
     await $('#discover').click()
     for(let i=0;i<100&&!release;i++)await w.waitForTimeout(25)
     assert.ok(release)
+    const was=switched
     await $('#base').fill(base+'/api/chat')
+    for(let i=0;i<100&&switched===was;i++)await w.waitForTimeout(20)
+    assert.equal(switched,was+1)
     await $('#discover').click()
     await w.waitForFunction(()=>document.querySelector('#api-model').value==='test:4b')
     release()
     release=null
     await w.waitForTimeout(120)
     assert.equal(await $('#api-model').inputValue(),'test:4b')
+    const oldCount=stopped
+    pause=true
+    await $('#try-api').click()
+    for(let i=0;i<100&&!active;i++)await w.waitForTimeout(20)
+    assert.ok(active)
+    await w.waitForFunction(()=>document.querySelector('#test-result').textContent.includes(' s'))
+    assert.ok(await $('#try-tools').isDisabled())
+    await $('#try-api').click()
+    for(let i=0;i<100&&stopped===oldCount;i++)await w.waitForTimeout(20)
+    assert.equal(stopped,oldCount+1)
+    assert.ok(await $('#try-tools').isEnabled())
     await $('#try-api').click()
     await w.waitForFunction(()=>document.querySelector('#test-result').textContent.includes('test-served'))
     assert.match(await $('#test-result').textContent(),language==='zh'?/试推理成功/:/Reply received/)
+    await $('#test-result summary').click()
+    assert.match(await $('#test-result small').textContent(),language==='zh'?/模型加载 1234 ms/:/Load 1234 ms/)
+    assert.ok(await $('#test-result small').isVisible())
     await $('#try-tools').click()
     await w.waitForFunction(()=>document.querySelector('#test-result').textContent.includes('test-served'))
     assert.match(await $('#test-result').textContent(),language==='zh'?/未执行/:/no execution/)
@@ -78,7 +103,7 @@ try{
     }
   }
   assert.deepEqual(errors,[])
-  console.log('PASS bilingual native API form, late result isolation, model discovery and tool check')
+  console.log('PASS native API, close on switch, stop, retry, bilingual timings and tool check')
 }finally{
   release?.()
   await app?.close()

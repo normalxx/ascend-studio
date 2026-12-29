@@ -303,6 +303,20 @@ async function validateMcp(row) {
   return item
 }
 
+let apiProbe
+async function probeConnection(raw,discover) {
+  const row=connection(raw,discover)
+  const key=credential(row,safeStorage)
+  apiProbe?.controller.abort()
+  const task={id:raw.probeId,controller:new AbortController()}
+  apiProbe=task
+  try {
+    return await (discover ? listModels(row,key,task.controller.signal)
+      : check(row,key,raw.testTools===true,task.controller.signal))
+  } finally {
+    if(apiProbe===task)apiProbe=null
+  }
+}
 function connection(raw, discover = false) {
   const old = data.connections.find((c) => c.id === raw.id)
   if (raw.id && !old) throw Error('连接已移除。')
@@ -772,13 +786,11 @@ const actions = {
     await save()
     return true
   },
-  async probeApi(raw) {
-    const row = connection(raw, true)
-    return listModels(row, credential(row, safeStorage))
-  },
-  async testApi(raw) {
-    const row = connection(raw)
-    return check(row, credential(row, safeStorage), raw.testTools === true)
+  probeApi:raw=>probeConnection(raw,true),
+  testApi:raw=>probeConnection(raw,false),
+  cancelApiProbe({id}) {
+    if (id && apiProbe?.id===id) apiProbe.controller.abort()
+    return true
   },
   async saveApi(raw) {
     idle()
@@ -1803,6 +1815,7 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    apiProbe?.controller.abort()
     closeDesktop()
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
