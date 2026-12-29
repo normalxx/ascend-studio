@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {unknownToolName} from '../models/qwen4-chat.mjs'
+import {editTarget,focusedEdit} from '../core/focused-edit.mjs'
 import {textOnlyRequest} from '../core/intent.mjs'
 import {refreshTools,callExtension,staleCatalog} from './mcp-catalog.mjs'
 import { checkFunctionChange } from '../core/function-review.mjs'
@@ -129,7 +130,7 @@ export async function openStudio(options) {
   const navigation = new ProjectIndex(workspace,runtime)
   const target = mode==='build' && options.restricted && options.access!=='read' &&
     typeof options.scopedReview==='string' && options.scopedReview
-  let inspected,reviewed=false
+  let inspected,reviewed=false,focus
   const extensions = new Map(),
     pool = []
   const tools = [
@@ -318,6 +319,7 @@ export async function openStudio(options) {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         const source=await readProject(workspace, a.path)
         if (target) inspected={path:a.path,source}
+        focus?.inspect(source)
         return source.split('\n')
           .slice(
             (a.start ?? 1) - 1,
@@ -348,6 +350,7 @@ export async function openStudio(options) {
             typeof a.to !== 'string'
           )
             throw Error('目标文本必须唯一匹配。')
+          focus?.check(text)
           expected=text
           value = text.replace(a.from, () => a.to)
           if(target){
@@ -372,9 +375,11 @@ export async function openStudio(options) {
         }
         // The only path from a scoped request to a write is an exact, reviewed
         // patch against the inspected revision, including in full-access mode.
+        focus?.lock()
         const change = await applyChange({ ...options, signal, expected,
           ...(target ? {access:'default',restricted:false} : {}) }, a.path, value)
         if (change.id) notify({ type: 'agent:change', change })
+        if(focus)return focus.verify(change,value,()=>readProject(workspace,a.path))
         return change.unchanged ? 'Unchanged' : 'Saved ' + a.path
       }
       default: {
@@ -427,11 +432,16 @@ export async function openStudio(options) {
     if (options.weatherOnly && !webEnabled)
       return weatherReply('请先在本对话中启用浏览器工具，再查询实时天气。',
         'Enable the browser tool in this conversation to check live weather.')
-    const arithmetic=mode!=='chat' && !options.weatherOnly && !options.systemPrompt && wantsMath(question)
+    const single=options.localEdit && mode==='build' && !options.restricted && !options.systemPrompt &&
+      !options.weatherOnly && !target && editTarget(question)
+    const arithmetic=!single && mode!=='chat' && !options.weatherOnly && !options.systemPrompt && wantsMath(question)
     if (arithmetic) tools.push(tool('calculate',
       'Compute one decimal arithmetic expression. Use + - * / and parentheses only. No units or equals signs.',
       {expression:{type:'string',minLength:1,maxLength:240}}))
-    await discover()
+    if(single){
+      focus=focusedEdit(single,/\p{Script=Han}/u.test(question),notify)
+      tools.splice(0,tools.length,...tools.filter(t=>['read_file','replace_text'].includes(t.name)))
+    }else await discover()
     let instruction =
       options.systemPrompt ??
       system +
@@ -460,6 +470,7 @@ export async function openStudio(options) {
       instruction += ' For current information, navigate to a relevant public source or search engine, read its snapshot and cite the actual pages. Confirm fresh facts from tool results only.'
     if (arithmetic)
       instruction+=' After obtaining the source data, use calculate before answering any arithmetic question. Submit the full formula including all adjustments. Quote the returned decimal result exactly.'
+    if(focus)instruction=focus.instruction
     const reply = options.reply
     if (reply?.length === 'short')
       instruction +=
@@ -852,6 +863,12 @@ export async function openStudio(options) {
       if (!requested.length) {
         if (!result.content.some((p) => p.type === 'text' && p.text.trim()))
           throw Error('未收到可显示的文本。')
+        if(focus && !focus.complete){
+          notify({type:'agent:delta',delta:/\p{Script=Han}/u.test(question)
+            ? '\n\nStudio 未能核实文件已按要求更新。请查看操作记录。'
+            : '\n\nStudio could not verify the requested edit. Check the tool log.'})
+          return {status:'partial',unverifiedEdit:true}
+        }
         return { status: 'completed' }
       }
       // Validate the full batch before the first tool event or filesystem access.
@@ -859,6 +876,7 @@ export async function openStudio(options) {
       if (requested.length+calls>48 || new Set(requested.filter(t=>t.id).map(t=>t.id)).size!==requested.filter(t=>t.id).length ||
           requested.some(t => !validArguments(tools.find(x => x.name === t.name), t.arguments)))
         throw Error('工具调用或参数无效，本批次未执行。')
+      focus?.validate(requested)
       if (result.content.some((p) => p.type === 'text' && p.text))
         notify({ type: 'agent:delta', delta: '\n\n' })
       const used=requested.map(t=>extensions.get(t.name)?.version).filter(Boolean)

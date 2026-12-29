@@ -65,3 +65,21 @@ budget and the second prompt's actual engine cache hit.
 
 The 4B model needed an arithmetic correction on the shorter context in
 one run. No external site, account, microphone or personal page was used.
+
+## One-file corrections
+
+For a local model, an explicit request to fix a single identified source file
+can use a smaller tool set. For example, "Fix the reversed discount sign in
+src/totals.js. Leave the rest unchanged." Studio offers just `read_file` and
+`replace_text`. It does not start external servers for this route.
+
+The agent must read the file in an earlier turn and propose one unique
+replacement. Studio checks the revision, applies the current access policy
+and re-reads the entire file after the change. Progress follows those actual
+events. A denied edit, changed source or failed readback cannot become a
+completed correction. A readback verifies file contents only. It does not
+execute the program or test the behavior.
+
+Requests involving multiple files, separate tests, search, planning or
+external tools use the regular tool loop. Text-only, read-only and scoped
+function-review requests retain their existing restrictions.

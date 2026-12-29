@@ -256,7 +256,7 @@ export function openUnified(o) {
   const standby=o.standby?.local && !o.standby.account ? o.standby : null
   const gate=transferGate({pool:standby ? [...pool,standby] : pool,signal,flow,publish,ask,localOnly:o.localOnly,access:o.access})
   const local=()=>pool.find(m=>m.local && !m.account) ?? standby
-  let scopedReview
+  let scopedReview,unverifiedEdit=false
   let restricted=o.access==='read', offline=!!o.offline
   const failures=new Set()
   const localHistory=historyFor(history,o.useMemory!==false)
@@ -476,6 +476,7 @@ export function openUnified(o) {
         history: main ? chosenHistory : [],
         access:o.access,restricted,offline,browserSession:main?o.browserSession:null,
         scopedReview:main && !native && scopedReview,
+        localEdit:main && !native && m.local && !m.account && !restricted,
         mode: opts.mode ?? 'chat',
         budget: opts.limit ?? Math.max(1, budget - spent),
         notify: report,
@@ -506,7 +507,10 @@ export function openUnified(o) {
         )
       const result = await client.run(input)
       signal.throwIfAborted()
-      if (result.status !== 'completed') throw Error(result.error || '任务中断')
+      if (main && options.localEdit && result.status==='partial' && result.unverifiedEdit) {
+        unverifiedEdit=true
+        flow.warnings.push('本轮没有完成可核对的修改，请查看工具记录。')
+      } else if (result.status !== 'completed') throw Error(result.error || '任务中断')
       if (!main && !text.trim()) throw Error('未返回可用结果')
       return text.trim()
     } catch (e) {
@@ -988,7 +992,7 @@ export function openUnified(o) {
         t.status==='completed' && completedBy.has(t) && completedBy.get(t)!==finalIdentity))
       if (unchecked) flow.warnings.push('独立复核未完成。')
       if (failures.size) flow.warnings.push('有操作未成功或被拒绝，请核对工具记录。')
-      flow.phase = missing || failures.size || unchecked ? 'partial' : 'completed'
+      flow.phase = missing || unverifiedEdit || failures.size || unchecked ? 'partial' : 'completed'
       return {status:flow.phase}
     } catch (e) {
       flow.phase = signal.aborted ? 'interrupted' : 'failed'
