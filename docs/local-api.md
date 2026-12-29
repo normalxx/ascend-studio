@@ -29,3 +29,26 @@ counters to check reused tokens.
 切换连接、会话、访问权限或智能体后，缓存键会变化。检查和草稿阶段不带会话键，
 也不申请磁盘保存。设置环境变量 `ASCEND_API_PREFIX=0` 可以关闭本机客户端的这项优化。
 以服务端实际返回的命中数为准。
+
+## Responses tool batches
+
+For a Responses API profile the relay can read JSON from a server that
+ignores the streaming flag. In streaming mode it forwards text while
+holding function calls until the terminal response. The terminal output
+must agree with the streamed function names, item IDs, call IDs, positions
+and arguments. The relay validates the entire batch against the tools
+advertised for that request before releasing it to the SDK. Use the
+[Responses event format](https://developers.openai.com/api/reference/resources/responses/streaming-events/)
+and [function call events](https://developers.openai.com/api/docs/guides/function-calling).
+Only declared functions are executable, with at most 48 in a batch.
+A provider-hosted tool, namespace or custom tool is outside this adapter.
+
+A disconnect, a malformed argument, truncated tool output or a changed
+terminal call rejects the entire batch. Incomplete text without calls
+keeps the provider status. The integration test
+`node tests/integration/test-response-stream.mjs` drives the real agent SDK
+against a loopback fixture, including cancellation and reverse-order results.
+
+Responses 协议会实时转发正文，等收到完整终态并逐项核对参数、调用 ID 和工具定义，
+才允许整批交给执行端。工具流半途断开、参数重复、终态前后不符或输出触顶时，
+本批次不执行。只含正文的截断仍保留服务端报告的状态。

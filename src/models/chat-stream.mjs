@@ -1,14 +1,9 @@
+import {eventFrames,frameLimit as limit} from './event-frames.mjs'
 import {ProtocolError,uniqueJson} from './strict-json.mjs'
 import {validArguments} from '../tools/arguments.mjs'
 
-const limit = 4 * 1024 * 1024
 const incomplete = () => new ProtocolError('工具调用或参数无效，本批次未执行。')
 const badStream = () => new ProtocolError('聊天流缺少结束标记或消息无效，请检查服务。')
-function parse(source) {
-  if (source.length > limit) throw badStream()
-  try { return uniqueJson(source) } catch { throw badStream() }
-}
-
 // Some SDKs repair partial JSON before dispatch. Validate the original bytes
 // and the complete parallel batch before handing any call to a client.
 class Calls {
@@ -73,43 +68,17 @@ export function validatedChat(value,body) {
   return value
 }
 
-async function* events(response) {
-  const decoder = new TextDecoder('utf-8',{fatal:true})
-  let pending = '', data = ''
-  for await (const bytes of response.body) {
-    pending += decoder.decode(bytes,{stream:true})
-    const lines = pending.split(/\r?\n/)
-    pending = lines.pop()
-    if (pending.length > limit) throw badStream()
-    for (const line of lines) {
-      if (line.startsWith('data:')) {
-        data += line.slice(5).trimStart() + '\n'
-        if (data.length > limit) throw badStream()
-      } else if (!line && data) {
-        yield data.trim()
-        data = ''
-      }
-    }
-  }
-  pending += decoder.decode()
-  if (pending.startsWith('data:')) data += pending.slice(5)
-  else if (pending.trim() && !pending.startsWith(':')) throw badStream()
-  if (data.trim()) yield data.trim()
-}
-
 export async function* chatFrames(response,body,progress) {
   const calls = new Calls(body)
   let terminal, ended = false, meaningful = false, tailBytes = 0
   const tail = []
-  for await (const raw of events(response)) {
-    if (raw === '[DONE]') { ended = true; break }
-    if (!raw) continue
-    const value = parse(raw)
+  for await (const {value,done,size} of eventFrames(response,badStream)) {
+    if (done) { ended=true;break }
     if (!value || value.error || !Array.isArray(value.choices) || value.choices.length>1)
       throw badStream()
     if (!value.choices.length) {
       if (terminal) {
-        if ((tailBytes += raw.length) > limit || tail.length >= 16) throw badStream()
+        if ((tailBytes += size) > limit || tail.length >= 16) throw badStream()
         tail.push(value)
       } else yield value
       continue

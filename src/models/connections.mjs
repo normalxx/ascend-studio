@@ -1,3 +1,4 @@
+import {responseFrames,jsonResponseFrames} from './response-stream.mjs'
 import {chatFrames,validatedChat} from './chat-stream.mjs'
 import {ProtocolError,uniqueJson} from './strict-json.mjs'
 import { randomUUID, randomBytes, createHmac } from 'node:crypto'
@@ -175,7 +176,7 @@ async function readJson(reply, limit = 4 * 1024 * 1024) {
     if ((size += chunk.length) > limit) throw Error('接口响应过大。')
     chunks.push(chunk)
   }
-  try { return uniqueJson(Buffer.concat(chunks).toString('utf8')) }
+  try { return uniqueJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))) }
   catch { throw Error('服务未返回有效的 JSON，请检查地址和接口协议。') }
 }
 function deadline(ms,outside) {
@@ -365,10 +366,19 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           await up.body?.cancel()
           throw Error('服务返回了网页。请检查 API 根地址是否包含 /v1。')
         }
-        if (row.protocol === 'ollama' ||
-            (row.protocol === 'chat' && body.stream && /text\/event-stream/i.test(type))) {
+        const sse = /text\/event-stream/i.test(type)
+        if (row.protocol === 'ollama' || row.protocol === 'responses' ||
+            (row.protocol === 'chat' && body.stream && sse)) {
           const contentType = body.stream ? 'text/event-stream' : 'application/json'
-          const source = row.protocol === 'ollama'
+          let source
+          if(row.protocol==='responses'){
+            if(sse)source=responseFrames(up,body,progress)
+            else {
+              const response=await readJson(up,32*1024*1024)
+              progress()
+              source=jsonResponseFrames(response,body)
+            }
+          }else source=row.protocol==='ollama'
             ? ollamaChat(up,outgoing,progress) : chatFrames(up,body,progress)
           for await (const frame of source) {
             observeResponse(frame)
@@ -378,7 +388,7 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
               await once(res,'drain',{signal})
           }
           cache.finish()
-          res.end(body.stream ? 'data: [DONE]\n\n' : '')
+          res.end(body.stream && row.protocol!=='responses' ? 'data: [DONE]\n\n' : '')
           return
         }
         if (row.protocol === 'chat' && !/text\/event-stream/i.test(type)) {
@@ -405,7 +415,6 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
           res.end(frame(delta)+frames.join('')+frame({},c.finish_reason || 'stop',v.usage)+'data: [DONE]\n\n')
           return
         }
-        const sse = /text\/event-stream/i.test(type)
         let pending = '', done = false, raw = ''
         const decoder = new TextDecoder()
         for await (const chunk of up.body) {
@@ -452,7 +461,10 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
       if (res.headersSent) {
         if (e instanceof ProtocolError) {
           report({type:'agent:requestError',message:e.message})
-          res.end('data: '+JSON.stringify({error:{message:e.message,type:'invalid_response'}})+'\n\n')
+          const event=row.protocol==='responses'
+            ? {type:'error',code:'invalid_response',message:e.message}
+            : {error:{message:e.message,type:'invalid_response'}}
+          res.end('data: '+JSON.stringify(event)+'\n\n')
           return
         }
         res.destroy()
