@@ -1,0 +1,149 @@
+// Compare a trusted, separately built llama-server with the local worker.
+// Both see the same serialized prompt, no prefix hit and greedy decoding.
+// No executable or model is fetched by this opt-in test.
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {createServer} from 'node:net'
+import {mkdtemp,rm} from 'node:fs/promises'
+import {join,resolve} from 'node:path'
+import {tmpdir,cpus} from 'node:os'
+import {setTimeout as delay} from 'node:timers/promises'
+import {createInterface} from 'node:readline'
+import {Readable} from 'node:stream'
+import {AscendCore} from '../../src/models/engine.mjs'
+import {readModelProfile} from '../../src/models/gguf.mjs'
+import {chatPrompt} from '../../src/models/qwen4-chat.mjs'
+
+const file=resolve(process.argv[2] || process.env.ASCEND_GGUF)
+const reference=resolve(process.env.ASCEND_STOCK_SERVER)
+const profile=await readModelProfile(file)
+const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
+const ctx=8192, threads=Math.min(12,Math.max(1,Math.floor(cpus().length/2)))
+const device=process.env.ASCEND_DEVICE || 'CUDA0'
+assert.match(device,/^CUDA[0-9]+$/)
+const prompts=[
+  'Explain how a database uses a B-tree. Give one example in about 100 words.',
+  '用中文解释如何用单元测试验证订单的退款逻辑。列出四种情况，每种写一句话。',
+  'Write a JavaScript function that returns the first duplicate number in an array, and two assertions. Only show code.'
+]
+const hash=text=>createHash('sha256').update(text).digest('hex')
+const dir=await mkdtemp(join(tmpdir(),'ascend-paired-'))
+const results=[]
+async function port() {
+  const probe=createServer()
+  probe.listen(0,'127.0.0.1')
+  await once(probe,'listening')
+  const value=probe.address().port
+  await new Promise(resolve=>probe.close(resolve))
+  return value
+}
+
+async function stock(accelerated) {
+  const p=await port(), endpoint='http://127.0.0.1:'+p
+  const args=['--host','127.0.0.1','--port',String(p),'-m',file,'-c',String(ctx),'-np','1',
+    '--fit','off','--device',device,'-ngl','all','-b','512','-ub','256','-t',String(threads),'-tb',String(threads),
+    '--log-colors','off','--log-verbosity','4','--no-webui','--no-cache-prompt','--cache-ram','0','--ctx-checkpoints','0','--no-kv-unified','--no-context-shift','--no-warmup',
+    ...(accelerated ? ['--backend-sampling']:[])]
+  const child=spawn(reference,args,{stdio:['ignore','pipe','pipe'],windowsHide:true})
+  let log='', fail, offload
+  for(const pipe of [child.stdout,child.stderr])pipe.setEncoding('utf8').on('data',s=>{
+    const joined=log+s
+    log=joined.slice(-8192)
+    const hit=joined.match(/offloaded (\d+)\/(\d+) layers/)
+    if(hit) offload=hit
+  })
+  child.on('error',e=>{fail=e})
+  const closed=new Promise(resolve=>child.once('close',resolve))
+  const close=async()=>{if(child.exitCode==null)child.kill();await closed}
+  try{
+    for(let i=0;i<600;i++) {
+      if(fail || child.exitCode!=null)throw fail ?? Error('Reference exited: '+log.slice(-650))
+      try{
+        const res=await fetch(endpoint+'/health',{signal:AbortSignal.timeout(1000)})
+        await res.body?.cancel()
+        if(res.ok) {
+          assert.ok(offload && offload[1]===offload[2],'Reference did not offload every layer. '+log.slice(-420))
+          return {endpoint,close,layers:Number(offload[1])}
+        }
+      }catch(e) {if(e.code==='ERR_ASSERTION') throw e}
+      await delay(100)
+    }
+    throw Error('Reference server startup timed out')
+  }catch(e){await close();throw e}
+}
+async function ascend() {
+  const core=new AscendCore(runtime,dir,()=>{})
+  try {
+    const engine=await core.start({...profile,device},'cuda',ctx)
+    assert.equal(engine.executionPath,'ascend-graph-cuda')
+    return {endpoint:engine.endpoint,layers:engine.tuning.layers,close:()=>core.close()}
+  }catch(e){await core.close();throw e}
+}
+async function sample({endpoint,layers},mode,content,index) {
+  const own=mode==='ascend'
+  const messages=[{role:'user',content}]
+  const prompt=chatPrompt({messages}).text
+  const body={temperature:0,seed:123,stream:true,...(own ?
+    {messages,max_tokens:768} :
+    {prompt,cache_prompt:false,n_predict:768,samplers:['temperature']})}
+  const start=performance.now()
+  const res=await fetch(endpoint+(own?'/v1/chat/completions':'/completion'),{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(body),signal:AbortSignal.timeout(120000)})
+  if(!res.ok)throw Error('Unexpected HTTP '+res.status+' '+(await res.text()).slice(0,240))
+  let first, text='', stopped=false,t
+  for await(const line of createInterface({input:Readable.fromWeb(res.body),crlfDelay:Infinity})){
+    if(!line.startsWith('data:'))continue
+    const data=line.slice(5).trim()
+    if(data==='[DONE]')continue
+    const d=JSON.parse(data)
+    const part=own ? d.choices?.[0]?.delta?.content : d.content
+    if(part){ first??=performance.now()-start; text+=part }
+    if(own ? d.choices?.[0]?.finish_reason==='stop' : d.stop && !d.truncated && d.stop_type!=='limit')stopped=true
+    t=d.timings??t
+  }
+  const wall=performance.now()-start
+  assert.ok(stopped && first>0 && text.trim() && t?.predicted_n>0,'Empty or limited generation')
+  assert.equal(t.cache_n??0,0)
+  if(own)assert.equal(t.backend_sampled_n,t.predicted_n)
+  const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
+    first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second}
+  if(index>=0)console.log(JSON.stringify(row))
+  return row
+}
+try{
+  const offset=Number(process.env.ASCEND_COMPARE_ROTATION || 0)
+  assert.ok([0,1,2].includes(offset))
+  const modes=['reference','ascend','reference-device']
+  const forward=[...modes.slice(offset),...modes.slice(0,offset)]
+  const sequence=[...forward,...forward.slice().reverse()]
+  for(const name of sequence){
+    const server=name==='ascend'?await ascend():await stock(name==='reference-device')
+    try {
+      await sample(server,name,'What is 31 + 48? Give the number only.',-1)
+      for(const [index,content] of prompts.entries())results.push(await sample(server,name,content,index))
+    }finally{await server.close()}
+  }
+  for(const [index] of prompts.entries()){
+    const group=results.filter(row=>row.index===index)
+    const baseline=group[0]
+    for(const row of group){
+      assert.equal(row.layers,baseline.layers)
+      assert.equal(row.input,baseline.input)
+      assert.equal(row.hash,baseline.hash,'Text differs, do not claim a speed win')
+      assert.equal(row.promptHash,baseline.promptHash)
+      // Some runtimes include EOS in the native token counter.
+      assert.ok(Math.abs(row.output-baseline.output)<=1)
+    }
+  }
+  const tokens=results.filter(r=>r.mode==='ascend').reduce((n,r)=>n+r.output,0)
+  for(const mode of new Set(sequence)){
+    const group=results.filter(r=>r.mode===mode)
+    const seconds=group.reduce((n,r)=>n+r.wall_ms,0)/1000
+    const first=group.map(r=>r.first_ms).sort((a,b)=>a-b)
+    console.log('PASS matched responses',JSON.stringify({mode,tokens,seconds,
+      median_first_ms:(first[2]+first[3])/2,visible_tokens_per_second:tokens/seconds}))
+  }
+}finally{await rm(dir,{recursive:true,force:true,maxRetries:3})}

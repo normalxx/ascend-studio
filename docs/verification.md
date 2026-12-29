@@ -44,6 +44,36 @@ corrupted encrypted checkpoint. The Vulkan 0.6B control missed the arithmetic
 assertion (72 instead of 92) with both 362/408 restored and zero restored.
 It is not a passing correctness result.
 
+### Independent server comparison
+
+An unmodified llama.cpp server was built separately from the same pinned
+source archive using MSVC, CUDA, SM 120 and release flags on this host. Run
+`tests/hardware/compare.mjs` with the GGUF path and the absolute path of a
+trusted binary in `ASCEND_STOCK_SERVER`. Run with `ASCEND_COMPARE_ROTATION`
+set to 0, 1 and 2 to rotate the order of the three modes. No model or binary
+is included. The server must support the listed switches.
+
+Both sides used one slot, context 8,192, batch 512, microbatch 256,
+greedy sampling and the same serialized Qwen prompt. We disabled prefix
+reuse, prompt checkpoints and speculation. The server's default checkpoint
+split had changed two generations in an earlier run, which failed the
+comparison. Each mode ran the three prompts twice per rotation after a
+warm-up. All 162 measured replies matched within their model and prompt
+in the controlled run. The test checks input counts, offload, completion
+and output hashes. Native counts can differ by the stop token.
+
+| Model | Visible tokens per mode | Server host sampling | Server device sampling | Studio CUDA |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B Q8_0 | 1,926 | 291.91 | 358.36 | 379.72 |
+| Qwen3.5 4B Q4_K_M | 2,670 | 99.47 | 111.04 | 112.81 |
+| Qwen3.5 9B Q4_K_M | 2,268 | 64.88 | 69.40 | 70.18 |
+
+Values are visible tokens per wall second, measured from HTTP request to
+stream completion and excluding model load. The server uses its completion
+route with preformatted input. Studio uses Chat Completions including prompt
+formatting. Differences from the device-sampling server on 4B and 9B are
+small. These measurements cover short, warm, single-user requests only.
+
 ### Specialized Qwen4 35B reference
 
 Three fresh loads of an existing local NVFP4 distribution with the optional
