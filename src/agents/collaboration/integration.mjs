@@ -2,7 +2,7 @@ import { platform } from '../../platform/index.mjs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdir, readdir, mkdtemp, writeFile, rm, stat } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ownedProcess } from '../../core/process.mjs'
 import { projectPath, readProject, applyChange, rollback, exclusiveEdits } from '../../core/project.mjs'
 import { estimate, limitText } from '../../core/context.mjs'
@@ -464,7 +464,11 @@ async function commitBatch(opts,original,changes,refresh,reviewed,lease) {
           : '，本轮已回滚。'),
     )
   }
-  for (const change of saved) notify({ type: 'agent:change', change })
+  const batch=saved.length>1?randomUUID():null
+  for (const change of saved) {
+    if(batch)change.batch=batch
+    notify({ type: 'agent:change', change })
+  }
   return {paths:saved.map((c) => c.path),reviewed}
 }
 

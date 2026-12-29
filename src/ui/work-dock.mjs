@@ -452,6 +452,92 @@ export function createDock(ui) {
     entries=(data??[]).sort((a,b)=>Number(b.endsWith('/'))-Number(a.endsWith('/'))||a.localeCompare(b))
     if(!field.dataset.searching)draw()
   }
+  async function reviewUndo(m,c,item,group) {
+    const ticket=++version,query={id:owner,messageId:m.id,changeId:c.id,group}
+    const preview=await invoke('previewUndo',query)
+    if(!preview||!valid(ticket))return
+    const back=ico('ArrowRight',t('返回变更','Back to changes'),()=>inspect(c.path,item,'diff',undefined,c.id))
+    back.classList.add('desk-back')
+    const choices=[]
+    const changed=preview.files.some(f=>f.external)
+    const title=t('撤销预览','Review undo')
+    const apply=action('Undo2',t('撤销所选','Undo selected'),()=>{
+      const selection=preview.files.map(file=>({id:file.id,indices:choices
+        .filter(p=>p.file===file&&p.box.checked&&!p.box.disabled).map(p=>p.index)})).filter(r=>r.indices.length)
+      if(!selection.length||getState().running||!valid(ticket))return
+      const names=preview.files.filter(f=>selection.some(x=>x.id===f.id))
+        .map(f=>(f.created?t('删除 ','Delete '):t('还原 ','Restore '))+f.path)
+      confirmAction(t('确认撤销所选修改','Undo selected changes?'),names.join('\n'),async()=>{
+        if(!valid(ticket))return
+        apply.disabled=true
+        const ok=await invoke('undoChange',{...query,proof:preview.proof,selection})
+        if(ok){
+          toast(t('已撤销所选修改','Selected changes undone'))
+          if(owner===query.id&&innerWidth<1200&&tab==='results')close()
+          else if(valid(ticket))goBack()
+        } else if(valid(ticket))goBack()
+      })
+    })
+    apply.classList.add('restore-apply')
+    const count=label('')
+    const sync=()=>{
+      const n=choices.filter(p=>p.box.checked&&!p.box.disabled).length
+      apply.disabled=!n||!!getState().running
+      count.textContent=n+'/'+choices.length
+      count.setAttribute('aria-label',count.textContent+t(' 处已选',' selected'))
+      count.setAttribute('aria-live','polite')
+    }
+    const panel=el('div','restore-list')
+    for(const file of preview.files){
+      const card=el('section','desk-card')
+      const boxes=[]
+      const toggle=el('input')
+      toggle.type='checkbox'
+      toggle.setAttribute('aria-label',t('选择文件 ','Select file ')+file.path)
+      const heading=el('label','restore-file')
+      heading.append(toggle,el('strong','',file.path),label(file.created?t('将删除','Delete'):t('还原','Restore')))
+      card.append(heading)
+      const update=()=>{
+        const available=boxes.filter(b=>!b.disabled)
+        toggle.disabled=!available.length
+        toggle.checked=!!available.length&&available.every(b=>b.checked)
+        toggle.indeterminate=!toggle.checked&&available.some(b=>b.checked)
+        sync()
+      }
+      toggle.onchange=()=>{
+        for(const box of boxes)if(!box.disabled)box.checked=toggle.checked
+        update()
+      }
+      if(file.external){
+        const later=el('details','restore-later')
+        later.append(el('summary','',t('查看后续修改','View later edits')),coloredPatch(file.external))
+        card.append(later)
+      }
+      for(const [i,part] of file.parts.entries()){
+        const box=el('input')
+        box.type='checkbox'
+        box.checked=!part.blocked&&!changed
+        box.disabled=part.blocked
+        box.onchange=update
+        const text=part.blocked?t('与后续编辑冲突，保留现状','Conflicts with later edits. Preserved.'):
+          t('修改 ','Change ')+(i+1)
+        const line=el('label','restore-choice')
+        line.append(box,el('span',part.blocked?'desk-meta minus':'',text))
+        choices.push({file,box,index:part.index})
+        boxes.push(box)
+        card.append(line,coloredPatch(part.patch))
+      }
+      update()
+      panel.append(card)
+    }
+    const head=row(back,el('strong','',title),count,apply)
+    head.classList.add('restore-head')
+    const note=changed?t('发现后续编辑。请勾选要撤销的部分。','Later edits found. Select changes to undo.'):
+      t('仅还原文件。聊天记录不变。','Only files change. Chat history stays intact.')
+    content.replaceChildren(head,label(note),panel)
+    content.scrollTop=0
+    back.focus()
+  }
   async function inspect(path,item,kind='text',line,changeId) {
     const ticket=++version
     picked=path
@@ -477,16 +563,14 @@ export function createDock(ui) {
         const added=patch.match(/^\+(?!\+\+ )/gm)?.length??0
         const removed=patch.match(/^-(?!-- )/gm)?.length??0
         box.append(el('summary','',title+'  ·  +'+added+'  −'+removed),coloredPatch(patch))
+        if(c.restored?.length)box.append(label(t('已部分撤销','Partially undone')))
         if(i===0){
-          const undo=action('Undo2',t('撤销这次修改','Undo this change'),()=>confirmAction(
-            tr('撤销文件修改'),(c.created?tr('将移除新建的 '):tr('将恢复修改前的 '))+diagnostic(path),
-            async()=>{
-              const ok=await invoke('undoChange',{id:owner,messageId:m.id,changeId:c.id})
-              if(ok && innerWidth<1200 && tab==='results' && (!picked||picked===path))close()
-              else if(ok && valid(ticket))goBack()
-            }))
+          const undo=action('Undo2',t('撤销这次修改','Undo this change'),()=>reviewUndo(m,c,item,false))
           undo.disabled=!!getState().running
-          box.append(undo)
+          const group=c.batch&&m.changes.filter(x=>!x.undone&&x.batch===c.batch).length
+          const all=group>1&&action('ListChecks',t('整批撤销','Undo batch')+' · '+group,()=>reviewUndo(m,c,item,true))
+          if(all)all.disabled=undo.disabled
+          box.append(row(undo,all))
         }
         content.append(box)
       }
@@ -716,7 +800,7 @@ export function createDock(ui) {
     const state=getState(),active=state.running===s.id
     const last=s.messages.at(-1)
     latest=deliveries(s)
-    const resultsId=latest.map(x=>x.c.id).join(',')
+    const resultsId=latest.map(x=>x.c.id+':'+(x.c.restored?.length??0)).join(',')
     const timeline=[last?.id,last?.state,last?.notice,last?.requests,last?.context?.estimate,last?.steps?.map(x=>x.status),
       last?.tools?.map(x=>x.id+x.status),last?.flow?.tasks?.map(x=>x.status),state.running,state.loading].join('|')
     if(!panel.hidden){

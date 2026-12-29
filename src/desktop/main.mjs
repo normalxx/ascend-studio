@@ -21,7 +21,8 @@ import {
   check,
   listModels,
 } from '../models/connections.mjs'
-import { browse, projectPath, readProject, rollback } from '../core/project.mjs'
+import {previewUndo,restoreSelection} from '../core/restore.mjs'
+import { browse, projectPath, readProject } from '../core/project.mjs'
 import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
 import {
@@ -102,6 +103,7 @@ const githubGrants = new Map()
 const browsers=new BrowserSessions(runtime)
 const githubRequest = (url,options) => net.fetch(url,{...options,bypassCustomProtocolHandlers:true})
 let draftChange = Promise.resolve()
+let undoJob = Promise.resolve()
 function updateDraft(change) {
   const pending = draftChange.then(change)
   draftChange = pending.catch(() => {})
@@ -1064,16 +1066,22 @@ const actions = {
     await save()
     return true
   },
-  async undoChange({ id, messageId, changeId }) {
+  async previewUndo(query) {
     idle()
-    const s = getSession(id),
-      m = s.messages.find((m) => m.id === messageId)
-    const change = m?.changes?.find((c) => c.id === changeId && !c.undone)
-    if (!change) throw Error('该检查点不可用。')
-    await rollback(join(statePath, 'studio'), s.workspace, change.id)
-    change.undone = true
-    await save()
-    return true
+    return previewUndo({session:getSession(query.id),runtime,directory:join(statePath,'studio')},query)
+  },
+  async undoChange(query) {
+    idle()
+    const session=getSession(query.id)
+    operation='undo'
+    try {
+      undoJob=restoreSelection({session,runtime,directory:join(statePath,'studio'),save:persist,
+        active:()=>sessionFor(query.id)===session&&!quit},query)
+      return await undoJob
+    } finally {
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
+    }
   },
   async exportSession({ id }) {
     const s = getSession(id)
@@ -1489,6 +1497,7 @@ const actions = {
     }
     const run = {session,message,access:queuedId && session.access==='full'?'default':session.access}
     if (session.access==='full') session.access='default'
+    run.finished=Promise.withResolvers()
     activeRun = run
     try {
       await save()
@@ -1528,23 +1537,25 @@ const actions = {
         ? undefined
         : message.requestError || error.message
     } finally {
-      if (message.state === 'failed' && message.resumeText && message.text?.trim() && !message.requestError) {
-        message.state='paused'
-        if (message.flow) message.flow.phase='paused'
-        delete message.error
-      }
-      for (const pending of approvals.values())
-        if (pending.request.sessionId === session.id) pending.finish(false)
-      message.duration = Date.now() - message.created
-      await Promise.allSettled([run.client?.close()])
-      if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
-      activeRun = null
-      // The API and composer must agree about whether Enter sends or queues,
-      // even while the completed turn is waiting for a slow disk write.
-      const saved = persist()
-      broadcast({ type: 'studio:state', data: snapshot() })
-      await saved
-      scheduleNext(session)
+      try {
+        if (message.state === 'failed' && message.resumeText && message.text?.trim() && !message.requestError) {
+          message.state='paused'
+          if (message.flow) message.flow.phase='paused'
+          delete message.error
+        }
+        for (const pending of approvals.values())
+          if (pending.request.sessionId === session.id) pending.finish(false)
+        message.duration = Date.now() - message.created
+        await Promise.allSettled([run.client?.close()])
+        if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
+        activeRun = null
+        // The API and composer must agree about whether Enter sends or queues,
+        // even while the completed turn is waiting for a slow disk write.
+        const saved = persist()
+        broadcast({ type: 'studio:state', data: snapshot() })
+        await saved
+        scheduleNext(session)
+      } finally { run.finished.resolve() }
     }
   },
   useLocal({id}) {
@@ -1832,7 +1843,10 @@ async function startDesktop() {
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
+    if(run)run.cancelled=true
     Promise.allSettled([
+      undoJob,
+      run?.finished.promise,
       downloads.pause(),
       browsers.close(),
       draftChange,

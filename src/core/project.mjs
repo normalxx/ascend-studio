@@ -220,18 +220,29 @@ export async function applyChange(
     return {id,path,patch,created:before===null}
   },lease)
 }
-export async function rollback(directory, workspace, id, lease) {
+export async function readCheckpoint(directory, workspace, id) {
+  if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('无效检查点。')
+  const checkpoint=JSON.parse(await readFile(join(directory,'checkpoints',id+'.json'),'utf8'))
+  if(checkpoint.workspace!==workspace||checkpoint.id!==id)throw Error('工作区不匹配。')
+  const file=await projectPath(workspace,checkpoint.path)
+  return {checkpoint,current:await textAt(file)}
+}
+
+export async function checkedRestore(workspace,path,current,after,lease) {
+  if(!leases.has(lease))throw Error('A workspace lease is required.')
   return exclusiveEdits(workspace,async()=>{
-    if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('无效检查点。')
-    const checkpoint = JSON.parse(
-      await readFile(join(directory, 'checkpoints', id + '.json'), 'utf8'),
-    )
-    if (workspace !== checkpoint.workspace) throw Error('工作区不匹配。')
-    const file = await projectPath(workspace, checkpoint.path),
-      current = await textAt(file)
-    if (hash(current) !== checkpoint.afterHash)
+    const file=await projectPath(workspace,path,current===null)
+    if(await previous(file)!==current)throw Error('检测到后续修改，已保留当前文件。')
+    if(after===null)await unlink(file)
+    else await atomic(file,current,after)
+  },lease)
+}
+
+export async function rollback(directory, workspace, id, lease) {
+  return exclusiveEdits(workspace,async token=>{
+    const {checkpoint,current}=await readCheckpoint(directory,workspace,id)
+    if(hash(current)!==checkpoint.afterHash)
       throw Error('检测到后续修改，已保留当前文件。')
-    if (checkpoint.before === null) await unlink(file)
-    else await atomic(file, current, checkpoint.before)
+    await checkedRestore(workspace,checkpoint.path,current,checkpoint.before,token)
   },lease)
 }

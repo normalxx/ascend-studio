@@ -164,3 +164,26 @@ approval and passed 10/10 again on disk. Each also passed 60 separate
 order calculations on the saved code, kept both test files intact and
 restored both original modules. This exercises a small synchronous module
 graph. It does not establish arbitrary repository or command support.
+
+## Undo a change, part of a file or a batch
+
+In **Results**, open the change history of a file. Select **Undo this
+change** to see its reversible sections. For files published together
+choose **Undo batch**. A new file is deleted as a whole. Uncheck any file
+or section to keep it, then select **Undo selected** and confirm the list.
+The undo only affects workspace files. It does not erase the conversation,
+rerun tests, undo external requests or promise that a partial edit builds.
+
+Review is based on the saved checkpoint and the current files. If the file
+was edited since publication, expand **View later edits** first. All
+sections in that preview start unchecked, including other files in a batch. Studio disables
+ambiguous overlaps and refuses to delete an edited new file. Resolve newer
+Studio changes first. File changes, session changes and stale previews
+invalidate the confirmation. If writing a later file or saving the session
+fails, the task attempts to restore the earlier writes and reports
+conflicts. A concurrent external edit or system crash can still require
+manual review.
+
+在「成果」中打开「变更」，可预览本次修改或整批文件，按文件和差异块勾选。
+有后续编辑时先展开查看，整批预览默认不勾选。冲突块和修改过的新建文件
+不能直接撤销。确认后仅更改文件，聊天记录保留。只撤销部分修改后建议重新验证。
