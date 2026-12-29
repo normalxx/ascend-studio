@@ -1,6 +1,7 @@
 // Ascend Studio's local GGUF worker. The parent owns all network and tool access.
 #include "llama.h"
 #include "continuation.hpp"
+#include "expert-reader.hpp"
 #ifdef ASCEND_GRAPH_OPENCL
 #include "opencl-memory.hpp"
 #endif
@@ -33,11 +34,21 @@ static void emit(const json & message) {
     std::cout << message.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
 }
 
-static std::atomic<int> offloaded{0};
+static std::atomic<int> offloaded{0}, cache_mib{0};
 static void log_line(ggml_log_level, const char * text, void *) {
-    if (const char * mark = std::strstr(text, "offloaded ")) {
+    // GGUF metadata values can also appear in the log. Only accept
+    // status lines from the loader / the cache allocator.
+    const std::string_view line(text);
+    if (line.substr(0,24)=="load_tensors: offloaded ") {
+        const char * mark=text+14;
         int count = 0;
         if (std::sscanf(mark, "offloaded %d/", &count) == 1) offloaded.store(count);
+    }
+    const char * mark=std::strstr(text,"MoE cache size =");
+    if (mark && line.substr(0,5)=="impl:") {
+        double size = 0;
+        if (std::sscanf(mark, "MoE cache size = %lf", &size) == 1 && size>0 && size<4194304)
+            cache_mib.store(int(size+0.5));
     }
     std::fputs(text, stderr);
 }
@@ -107,6 +118,9 @@ static std::string piece(const llama_vocab * vocab, llama_token token) {
 }
 
 struct Graph {
+    ExpertLayout::Plan partition;
+    std::array<llama_model_tensor_buft_override,2> overrides{};
+
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
     // The context borrows this chain. Destroy the context before its sampler.
@@ -115,7 +129,7 @@ struct Graph {
     const llama_vocab * vocab = nullptr;
     int context = 0;
     int lookahead = 0;
-    bool qwen = false, reusable = false, hybrid = false;
+    bool qwen = false, gemma4 = false, reusable = false, hybrid = false;
     std::vector<uint8_t> snapshot;
     int checkpoint = 0;
     std::string scope;
@@ -158,6 +172,25 @@ struct Graph {
         mp.n_gpu_layers = init.at("layers").get<int>();
         if (cpu_only ? mp.n_gpu_layers != 0 : mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
         auto path = init.at("path").get<std::string>();
+        std::string layout = "layers";
+        if (!cpu_only && mp.n_gpu_layers>0 && init.contains("expert")) {
+            const auto & request=init.at("expert");
+            const auto budget=request.at("budgetMiB").get<int64_t>();
+            size_t free_bytes=0, total_bytes=0;
+            ggml_backend_dev_memory(devices[0],&free_bytes,&total_bytes);
+            if (budget>0 && budget<int64_t(free_bytes/ExpertLayout::mib)) {
+                const auto mode=request.at("mode").get<std::string>();
+                partition=read_expert_plan(path,request.at("shards").get<int>(),
+                                           uint64_t(budget)*ExpertLayout::mib,mode);
+                if (partition) {
+                    layout=mode;
+                    overrides[0]={partition.pattern.c_str(),ggml_backend_cpu_buffer_type()};
+                    mp.tensor_buft_overrides=overrides.data();
+                    mp.n_gpu_layers=-1;
+                    mp.load_mode=LLAMA_LOAD_MODE_MMAP;
+                }
+            }
+        }
         model.reset(llama_model_load_from_file(path.c_str(), mp));
         if (!model) throw std::runtime_error("load");
         if (cpu_only ? offloaded.load() != 0 : !offloaded.load()) throw std::runtime_error("offload");
@@ -166,10 +199,20 @@ struct Graph {
         if (!vocab || llama_model_meta_val_str(model.get(), "general.architecture", arch, sizeof(arch)) <= 0)
             throw std::runtime_error("metadata");
         qwen = std::string(arch).rfind("qwen", 0) == 0;
-        if (!qwen && !llama_model_chat_template(model.get(), nullptr)) throw std::runtime_error("template");
+        const auto tmpl = llama_model_chat_template(model.get(), nullptr);
+        if (!qwen && !tmpl) throw std::runtime_error("template");
+        // The pinned native chat formatter recognizes earlier Gemma releases
+        // only. Match the tokenizer contract as well as the architecture.
+        gemma4 = std::strcmp(arch,"gemma4")==0 && tmpl && std::strstr(tmpl,"<|turn>") &&
+            std::strstr(tmpl,"<turn|>") && std::strstr(tmpl,"<|channel>thought") &&
+            std::strstr(tmpl,"<channel|>") && llama_vocab_get_add_bos(vocab);
         const auto trained = llama_model_n_ctx_train(model.get());
         if (trained > 0 && context > trained) throw std::runtime_error("context");
         auto cp = llama_context_default_params();
+        if (partition.cache) {
+            cp.moe_cache_size=partition.cache;
+            cp.moe_cache_cpu_share=std::clamp(init.at("expert").value("share",0.0f),0.0f,1.0f);
+        }
         cp.n_ctx = context;
         cp.n_seq_max = 1;
         cp.offload_kqv = !cpu_only;
@@ -179,7 +222,9 @@ struct Graph {
         cp.abort_callback = [](void *) -> bool { return stopped.load(); };
         const int depth = init.value("lookahead",0);
         if (depth >= 2 && depth <= ContinuationIndex::maximum &&
-            std::strcmp(arch,"qwen35")==0 && llama_model_is_hybrid(model.get())) {
+            (mp.n_gpu_layers<=0) && llama_model_is_hybrid(model.get()) &&
+            (std::strcmp(arch,"qwen35")==0 || std::strcmp(arch,"qwen35moe")==0 ||
+             std::strcmp(arch,"qwen4exp")==0)) {
             lookahead = depth;
             cp.n_rs_seq = depth;
             cp.n_outputs_max_per_seq = depth+1;
@@ -195,11 +240,15 @@ struct Graph {
             ctx.reset(llama_init_from_model(model.get(), cp));
         }
         if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
+        if (partition.cache && !cache_mib.load()) throw std::runtime_error("offload");
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
         reusable = llama_get_memory(ctx.get()) && (hybrid ||
             (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
         emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
               {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
+              {"expert",{{"mode",layout},{"hostGroups",partition.host},{"deviceGroups",partition.gpu},
+                  {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
+                  {"cacheMiB",cache_mib.load()},{"weightsMiB",partition.weights/ExpertLayout::mib}}},
               {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
@@ -211,6 +260,24 @@ struct Graph {
         if (qwen) {
             text = request.at("text").get<std::string>();
             spans = request.at("plain");
+        } else if (gemma4) {
+            // llama_tokenize adds the single BOS. Only these fixed delimiters
+            // are special tokens. Every message stays literal, even examples
+            // which contain Gemma turn delimiters or tool responses.
+            for (const auto & turn : request.at("turns")) {
+                const auto & role = turn.at("role").get_ref<const std::string &>();
+                const auto & content = turn.at("content").get_ref<const std::string &>();
+                if (role != "user" && role != "assistant" && role != "system")
+                    throw std::runtime_error("template");
+                text += "<|turn>";
+                text += role == "assistant" ? "model" : role;
+                text += '\n';
+                const auto start = text.size();
+                text += content;
+                spans.push_back({start,text.size()});
+                text += "<turn|>\n";
+            }
+            text += "<|turn>model\n<|channel>thought\n<channel|>";
         } else {
             const auto & turns = request.at("turns");
             std::vector<llama_chat_message> chat;
@@ -463,9 +530,26 @@ static int serve(bool probe) {
         return 0;
     }
     std::string line;
-    Graph graph;
     if (!std::getline(std::cin,line)) return 1;
-    graph.start(json::parse(line));
+    auto init=json::parse(line);
+    auto owner=std::make_unique<Graph>();
+    try {
+        owner->start(init);
+    } catch (const std::runtime_error & error) {
+        // Release the entire failed placement before one ordinary layer
+        // attempt. Preserve the selected backend, adapter and context.
+        const std::string why=error.what();
+        if (!owner->partition || (why!="allocate" && why!="offload" && why!="load")) throw;
+        owner.reset();
+        offloaded=0;
+        cache_mib=0;
+        init.erase("expert");
+        init.erase("lookahead");
+        std::fputs("Expert placement unavailable, retrying ordinary layers\n",stderr);
+        owner=std::make_unique<Graph>();
+        owner->start(init);
+    }
+    auto & graph=*owner;
     std::thread task;
     int active = 0;
     while (std::getline(std::cin,line)) {

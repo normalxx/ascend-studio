@@ -4,6 +4,10 @@ These worker checks precede the earlier Windows preview and graph results. Bring
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
 
+See [the 1.2.0 comparison](gguf-verification.md) for the newer GGUF runtime,
+including split mixture-of-experts weights. The historical graph tables below
+used llama.cpp revision `3cf03257`. The specialized worker has a separate build.
+
 ## Device sampling and local inference checks
 
 These measurements use Windows x64, a Core Ultra 7 251HX, 32 GiB RAM and a

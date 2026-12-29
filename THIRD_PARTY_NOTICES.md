@@ -20,11 +20,10 @@ The native CUDA implementation and benchmark files are separate dependencies.
 
 ## Native GGUF graph worker
 
-The Vulkan and Metal worker builds link [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp/tree/3cf03257f219afbe7334045ff7c6a06ac68c627d)
+The graph workers link [llama.cpp and ggml v1.2.0](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf)
 and include [JSON for Modern C++](https://github.com/nlohmann/json). The build
 stages the upstream MIT notices in `llama.cpp-LICENSE.txt` and `json-LICENSE.txt`
-beside the executable. Preserve both in any binary distribution. Studio generates
-adapted vocabulary and GGUF loader sources in the build directory for Qwen4.
+beside the executable. Preserve both in any binary distribution.
 
 The optional Qwen3.5 downloads point to [Unsloth 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
 and [Unsloth 9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF). Refer to each

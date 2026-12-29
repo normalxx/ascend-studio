@@ -26,8 +26,14 @@ const device=process.env.ASCEND_DEVICE || 'CUDA0'
 assert.match(device,/^CUDA[0-9]+$/)
 const flags=process.argv.slice(3)
 const revised=flags.includes('--revisions')
-const transfer=revised||flags.includes('--holdout')
-const tasks=revised?revisions:holdout
+const experts=flags.includes('--moe')
+const transfer=experts||revised||flags.includes('--holdout')
+const tasks=experts?[revisions[1],holdout[1]]:revised?revisions:holdout
+let placement
+if(experts){
+  assert.ok(['qwen4exp','qwen35moe'].includes(profile.architecture))
+  assert.ok(!process.env.ASCEND_GRAPH_CPU_SHARE||Number(process.env.ASCEND_GRAPH_CPU_SHARE)===0)
+}
 const records=transfer || process.argv.slice(3).includes('--records')
 const prompts=transfer ? tasks.map(t=>t.prompt) : records ? [repeated[2]] : [
   'Explain how a database uses a B-tree. Give one example in about 100 words.',
@@ -51,16 +57,23 @@ async function stock(mode) {
   const args=['--host','127.0.0.1','--port',String(p),'-m',file,'-c',String(ctx),'-np','1',
     '--fit','off','--device',device,'-ngl','all','-b','512','-ub','256','-t',String(threads),'-tb',String(threads),
     '--log-colors','off','--log-verbosity','4','--no-webui','--no-cache-prompt','--cache-ram','0','--ctx-checkpoints','0','--no-kv-unified','--no-context-shift','--no-warmup',
+    ...(placement?['--load-mode','mmap',...(placement.mode==='cache'?
+      ['--cpu-moe','--moe-cache-mib',String(placement.requestedCacheMiB),'--moe-cache-cpu-share','0']:
+      ['--n-cpu-moe',String(placement.hostGroups)])]:[]),
     ...(mode!=='reference' ? ['--backend-sampling']:[]),
     ...(mode==='ngram' ? ['--spec-type','ngram-simple','--spec-ngram-simple-size-n','4',
       '--spec-ngram-simple-size-m',process.env.ASCEND_COMPARE_DEPTH||'8','--spec-ngram-simple-min-hits','1']:[])]
   const child=spawn(reference,args,{stdio:['ignore','pipe','pipe'],windowsHide:true})
-  let log='', fail, offload
+  let log='', fail, offload,cacheMiB
   for(const pipe of [child.stdout,child.stderr])pipe.setEncoding('utf8').on('data',s=>{
     const joined=log+s
     log=joined.slice(-8192)
     const hit=joined.match(/offloaded (\d+)\/(\d+) layers/)
     if(hit) offload=hit
+    if(process.env.ASCEND_COMPARE_DEBUG)for(const line of s.split('\n'))
+      if(/moe cache|moe.cache|offloaded|CUDA.+model buffer size|n_cpu_moe|cache-mib/i.test(line))console.log(line.slice(0,264))
+    const size=joined.match(/MoE cache size = +([\d.]+) MiB/)
+    if(size)cacheMiB=Math.round(Number(size[1]))
   })
   child.on('error',e=>{fail=e})
   const closed=new Promise(resolve=>child.once('close',resolve))
@@ -73,6 +86,7 @@ async function stock(mode) {
         await res.body?.cancel()
         if(res.ok) {
           assert.ok(offload && offload[1]===offload[2],'Reference did not offload every layer. '+log.slice(-420))
+          if(placement?.mode==='cache')assert.ok(cacheMiB===placement.cacheMiB,'Unexpected reference cache '+cacheMiB+' vs '+placement.cacheMiB)
           return {endpoint,close,layers:Number(offload[1])}
         }
       }catch(e) {if(e.code==='ERR_ASSERTION') throw e}
@@ -86,6 +100,12 @@ async function ascend() {
   try {
     const engine=await core.start({...profile,device},'cuda',ctx)
     assert.equal(engine.executionPath,'ascend-graph-cuda')
+    if(experts){
+      const plan=engine.tuning.experts
+      assert.ok(plan && ['cache','resident'].includes(plan.mode),'Expected partial expert placement')
+      if(placement)assert.deepEqual(plan,placement,'Free memory changed the placement')
+      else placement=plan
+    }
     return {endpoint:engine.endpoint,layers:engine.tuning.layers,close:()=>core.close()}
   }catch(e){await core.close();throw e}
 }
@@ -122,13 +142,19 @@ async function sample({endpoint,layers},mode,content,index) {
   if(transfer && index>=0)assert.ok(tasks[index].validate(text),'Incorrect transformation')
   else if(records && index>=0)assert.deepEqual(JSON.parse(text),expected)
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
-    first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,
+    first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,placement,
     offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
     depth:own?t.lookup_max:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
   return row
 }
 try{
+  if(experts){
+    // Establish exactly the same expert residency for both executables.
+    const calibration=await ascend()
+    await calibration.close()
+    console.log('Measured placement',JSON.stringify(placement))
+  }
   const offset=Number(process.env.ASCEND_COMPARE_ROTATION || 0)
   assert.ok([0,1,2].includes(offset))
   const modes=[records?'ngram':'reference','ascend','reference-device']

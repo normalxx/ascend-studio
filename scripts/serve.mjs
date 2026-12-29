@@ -4,6 +4,7 @@ import {resolve,join} from 'node:path'
 import {homedir} from 'node:os'
 import {AscendCore} from '../src/models/engine.mjs'
 import {platform} from '../src/platform/index.mjs'
+import {cliRuntime} from '../src/platform/cli-runtime.mjs'
 import {readModelProfile} from '../src/models/gguf.mjs'
 
 const {values}=parseArgs({options:{
@@ -25,7 +26,7 @@ async function serve(){
   if(values.port!==undefined&&(!/^\d+$/.test(values.port)||port<1024||port>65535))throw Error('Invalid port')
   const context=values.context===undefined?null:Number(values.context)
   if(context!==null&&(!Number.isInteger(context)||context<2048||context>131072))throw Error('Invalid context')
-  const runtime=resolve(values.runtime??join(import.meta.dirname,'../runtime'))
+  const runtime=resolve(values.runtime??cliRuntime())
   const core=new AscendCore(runtime,join(homedir(),'.ascend-studio','service'),event=>{
     if(event.type==='diagnostic')console.error(event.message)
     if(event.type==='engine:stopped'&&!stopping){console.error('Worker exited');process.exitCode=1}
@@ -47,7 +48,8 @@ async function serve(){
     const active=await core.start({...profile,device:values.device},backend,context,profile)
     if(stopping)return
     out({type:'ready',baseURL:active.endpoint+'/v1',model:'ascend-local',context:active.context,
-      backend:active.backend,device:active.device,route:active.executionPath,layers:active.tuning?.layers})
+      backend:active.backend,device:active.device,route:active.executionPath,layers:active.tuning?.layers,
+      experts:active.tuning?.experts})
   }catch(error){
     if(stopping)return
     await stop()

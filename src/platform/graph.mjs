@@ -109,17 +109,28 @@ export function planLayers(profile, adapter, context, backend) {
   return layers
 }
 
+// Reserve one extra column for the selected token, plus per-step
+// scheduling and logits headroom. Fall back to a full-state bound.
+export function replayReserve(profile,depth) {
+  if(!depth)return 0
+  const compact=Number.isSafeInteger(profile.replayBytes)&&profile.replayBytes>0&&profile.replayBytes<profile.rollbackBytes
+  return depth*4*2**20+(compact?(depth+1)*profile.replayBytes:depth*profile.rollbackBytes)
+}
+
 // Keep the requested context and layer placement ahead of speculation.
 // Reserve for allocator/scratch growth before adding recurrent rollback rows.
-export function planLookahead(profile,adapter,context,backend,layers,setting) {
+export function planLookahead(profile,adapter,context,backend,layers,setting,placement) {
   const auto = setting == null || setting === 'auto'
-  if (backend!=='cpu' && (layers!==-1 || adapter?.integrated)) return 0
-  if (profile.architecture!=='qwen35' || !Number.isSafeInteger(profile.rollbackBytes) ||
+  const routed=['qwen35moe','qwen4exp'].includes(profile.architecture) && profile.experts>1
+  if (backend!=='cpu' && ((layers!==-1 && !placement) || adapter?.integrated)) return 0
+  if ((!routed && profile.architecture!=='qwen35') || !Number.isSafeInteger(profile.rollbackBytes) ||
       profile.rollbackBytes<=0 || ![profile.kvBytes,profile.size,adapter?.free].every(n=>Number.isSafeInteger(n) && n>0)) return 0
   const target=auto ? (['cuda','vulkan'].includes(backend)?8:backend==='cpu'?3:0) :
     (/^[2-8]$/.test(setting) ? Number(setting) : 0)
   if (!target) return 0
-  const slack=graphRoom(adapter.free,context,profile.kvBytes)-profile.size-192*2**20
-  const room=Math.floor(slack/(profile.rollbackBytes+4*2**20))
-  return room>=target ? target : room>=7 ? 7 : room>=5 ? 5 : room>=3 ? 3 : 0
+  // Keep at least 90% of the pre-planned MoE budget for the shared
+  // tensors and experts. Charge the replay reservation before placement.
+  const slack=placement ? Math.floor(placement.budgetMiB*0.1)*2**20 :
+    graphRoom(adapter.free,context,profile.kvBytes)-profile.size-192*2**20
+  return [target,7,5,3].find(n=>n<=target && replayReserve(profile,n)<=slack)??0
 }

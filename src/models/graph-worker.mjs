@@ -2,7 +2,8 @@ import {snapshotLimit} from './graph-cache.mjs'
 import {createWriteStream} from 'node:fs'
 import {StringDecoder} from 'node:string_decoder'
 import {ownedProcess} from '../core/process.mjs'
-import {planLayers,planLookahead} from '../platform/graph.mjs'
+import {planLayers,planLookahead,replayReserve} from '../platform/graph.mjs'
+import {expertPlan,verifyExpertPlan} from './moe-placement.mjs'
 import {chatPrompt} from './qwen4-chat.mjs'
 
 const errors = {
@@ -90,7 +91,9 @@ export class GraphWorker {
 
   async start(profile, context, backend, adapter) {
     const layers = planLayers(profile,adapter,context,backend)
-    const lookahead = planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD)
+    const expert=expertPlan(profile,adapter,context,backend,layers)
+    const lookahead = planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD,expert)
+    if (expert && lookahead) expert.budgetMiB-=Math.ceil(replayReserve(profile,lookahead)/2**20)
     this.context = context
     this.executionPath = 'ascend-graph-'+backend
     if (this.closing) throw Error('Startup cancelled')
@@ -103,10 +106,12 @@ export class GraphWorker {
     this.lines = graphFrames(job.child.stdout)
     const timer = setTimeout(()=>job.child.kill(),600000)
     try {
-      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead})
+      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead,expert})
       const ready = await this.next()
       if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
       this.info = validateGraph(ready,backend,adapter,context)
+      const actual=verifyExpertPlan(expert,ready.expert)
+      if(actual)this.info.experts=actual
       if (ready.lookahead != null) {
         if (![0,lookahead].includes(ready.lookahead)) throw Error('Invalid worker rollback budget')
         this.info.lookahead=ready.lookahead

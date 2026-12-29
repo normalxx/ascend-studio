@@ -7,6 +7,29 @@ import re
 import subprocess
 import tempfile
 
+def verify_worker_paths(binary, root):
+    # CUDA may expand __FILE__ before MSVC applies /pathmap. Check the
+    # final image in both encodings, including names crossing read blocks.
+    needles = set()
+    for source in (root, Path.home()):
+        for sep in ('/', '\\'):
+            name = str(source).replace('\\', sep).replace('/', sep).rstrip(sep)
+            if len(name) < 4:
+                continue
+            for enc in ('utf-8', 'utf-16le'):
+                needles.add(name.lower().encode(enc))
+    for path in (':/users/', ':\\users\\', '/home/', '/users/'):
+        for enc in ('utf-8', 'utf-16le'):
+            needles.add(path.encode(enc))
+    overlap = max(map(len, needles)) - 1
+    tail = b''
+    with binary.open('rb') as stream:
+        while block := stream.read(1024 * 1024):
+            data = tail + block.lower()
+            if any(pattern in data for pattern in needles):
+                raise ValueError('Worker contains a build or user path. Rebuild in a neutral directory.')
+            tail = data[-overlap:]
+
 def verify_desktop_helper(helper, root):
     sources = list((root/'src/platform/windows').glob('*.cs'))
     if not sources or helper.stat().st_mtime_ns < max(p.stat().st_mtime_ns for p in sources):
@@ -54,6 +77,7 @@ def main():
             if hashlib.file_digest(weights, 'sha256').hexdigest() != 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063':
                 raise ValueError('Invalid YOLOX-S weights')
     for binary in (stage/'resources/runtime/ascend').glob('*/ascend-graph.exe'):
+        verify_worker_paths(binary, Path(__file__).resolve().parents[1])
         graph = binary.parent
         for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):
             notice = graph / name

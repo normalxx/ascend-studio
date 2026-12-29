@@ -41,7 +41,7 @@ async function sample(engine) {
   const total = performance.now()-start
   assert.ok(done && first>0 && first<=total,'Missing content or incomplete stream')
   assert.equal(finish,'stop','The reply must finish naturally')
-  assert.match(answer,/B[+‐\s-]*tree/i)
+  assert.match(answer,/B[+\p{Pd}\s]*tree/iu)
   assert.match(answer,/index|keys|lookup|nodes|records|disk|rows/i)
   assert.ok(timings?.prompt_n>0 && timings.predicted_n>40 && timings.predicted_per_second>0)
   assert.equal(timings.cache_n,0)
@@ -67,7 +67,7 @@ try {
       layers ??= engine.tuning.layers
       assert.ok((backend==='cpu'?layers===0:layers>0) && layers===engine.tuning.layers,'Device placement changed')
       for (let i=0;i<attempts;i++) {
-        const row = {run:results.length+1,backend,device,gpu:engine.tuning.gpu,layers,context:engine.context,
+        const row = {run:results.length+1,backend,device,gpu:engine.tuning.gpu,layers,experts:engine.tuning.experts,context:engine.context,
           load_ms:i===0 ? load : null,...await sample(engine)}
         results.push(row)
         console.log(JSON.stringify(row))

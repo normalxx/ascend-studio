@@ -2,7 +2,7 @@
 
 Studio runs the graph worker as a private child process. It uses llama.cpp and
 ggml for tensor execution. Studio owns device selection, model validation, the
-Qwen4 loader adaptations, token and tool boundaries, generation, cancellation
+MoE placement, token and tool boundaries, generation, cancellation
 and cache isolation. The worker never starts an upstream web server.
 
 | Host | Build | Installed worker | Validation |
@@ -96,15 +96,15 @@ adjacent token IDs agree. Every proposed token still needs verification.
 The loaded model checks all candidates in a batch. At the first mismatch the
 worker discards the rest and rewinds both attention and recurrent state. If
 rewinding fails, it clears the sequence, replays accepted tokens and switches
-to single-token decoding. Only confirmed tokens enter the stream. The build
-specializes the pinned graph's one-token recurrent path in the build tree.
-The upstream checkout stays untouched. The multi-token path keeps its rollback
-rows. As with any change in floating-point batch shape, check output parity
+to single-token decoding. Only confirmed tokens enter the stream. The
+pinned release implements recurrent replay for these hybrids. As with any
+change in floating-point batch shape, check output parity
 for new models and drivers.
 
-This path is automatic only for dense Qwen3.5 with known state geometry, greedy
-generation and no tools. The maximum width is three on CPU or eight on a fully
-offloaded discrete CUDA or Vulkan device. The planner accounts for current free
+This path needs a compatible Qwen hybrid architecture, known state geometry,
+greedy generation and no tools. The maximum width is three on CPU or eight on
+a discrete CUDA or Vulkan device with full GPU layers. Expert tensors may
+still reside on the host. The planner accounts for current free
 memory, prompt capacity, model size, allocator reserve and bytes per recurrent
 state. It reduces the width or selects ordinary decoding if memory is tight.
 Failed context allocation retries without rollback rows. This needs no extra
@@ -130,7 +130,7 @@ Vulkan and OpenCL locally before selecting a default for a new PC.
 ## Build and run
 
 1. Follow [source setup](../README.md) through `npm run setup`. Install CMake 3.22 or later. Windows needs the x64 MSVC C++ toolchain, a Windows SDK, Vulkan SDK including `glslc` and a Vulkan driver. Run from a developer shell. On a Mac use Xcode with the macOS SDK, native arm64 Node and the Metal toolchain.
-2. Run the build command for the host above. CMake verifies the upstream archive against the SHA-256 pinned in [CMakeLists.txt](../src/models/native/CMakeLists.txt). The build writes adapted C++ files under the build directory and leaves the source archive unchanged. The Mac build embeds the shader library. Keep the two accompanying [license files](../THIRD_PARTY_NOTICES.md) with the worker.
+2. Run the build command for the host above. CMake verifies the upstream archive against the SHA-256 pinned in [CMakeLists.txt](../src/models/native/CMakeLists.txt). The build links the pinned library without rewriting its source. The Mac build embeds the shader library. Keep the two accompanying [license files](../THIRD_PARTY_NOTICES.md) with the worker.
 3. Run the worker with `--probe`. Check for a device such as `Vulkan1` or `MTL0`. Device IDs depend on the host. A successful compile alone cannot verify offload. A missing device, the wrong backend or zero offloaded layers fails native acceptance.
 4. Start Studio with `npm start`. Download a main model or import a GGUF shard. Choose a backend or GPU in the model settings, then select the model below the prompt. Unload releases the process and keeps the model files. Start with a small context if memory is tight.
 
@@ -139,6 +139,35 @@ The default build uses a pinned upstream archive. For offline builds set
 with an independently reviewed checkout set `ASCEND_GRAPH_SOURCE` instead.
 The latter bypasses archive verification. Use a fresh `ASCEND_GRAPH_BUILD_DIR`
 when changing checkout, compiler or generator. Keep Windows build paths short.
+
+## Expert placement
+
+The graph worker can place attention and shared weights on the GPU while
+keeping some routed experts in host memory. The model still decides which
+experts run for each token. The planner never skips an expert to save time.
+
+For partially offloaded, supported MoE models the worker reads each shard's
+tensor table. It budgets the actual tensor byte sizes after reserving memory
+for KV, backend buffers and recurrent replay. Token lookup matrices assigned
+to CPU and unused next-token heads do not occupy the GPU budget. Static
+placement fills a contiguous suffix of expert groups. A CUDA alternative
+keeps routed weights on the host and caches active experts on the device.
+An unsupported layout or a failed placement retries ordinary layers on the
+same adapter. If there is no working allocation, loading fails.
+
+Power users can set these process options **before** launching Studio.
+
+| Variable | Choices |
+| --- | --- |
+| `ASCEND_GRAPH_EXPERTS` | `auto` (default), `layers`, `host`, `resident`, or CUDA `cache` |
+| `ASCEND_GRAPH_EXPERT_MIB` | Optional positive ceiling for the shared weight and expert budget in MiB, still limited by current free memory |
+| `ASCEND_GRAPH_CPU_SHARE` | Fraction from 0 through 1 for CPU processing of CUDA cache misses, default 0 |
+
+The ready event reports the applied plan, host and device group counts,
+planned device weight MiB and observed cache MiB. A layer count alone does
+not show expert residency. CPU memory still matters. File mapping may page
+fault on a cold or overcommitted host. This is independent of the separate
+packed CUDA engine. See [measurements and scope](verification.md).
 
 ## Placement and models
 
@@ -154,8 +183,8 @@ for MoE depends on model size, available memory and installed components.
 Select a specific GPU when comparing devices. Use **Unload** before changing
 files on disk.
 
-The Qwen4 main model can use split GGUF files. The build adds support for
-the Qwen4 pre-tokenizer and views over fused tensor rows. All shards must be
+The Qwen4 main model can use split GGUF files. The upstream loader supports
+the pre-tokenizer and fused tensor layout. All shards must be
 present and compatible. This path runs the main model only. NVFP4 expert
 conversion, separate MTP drafts and DFlash2 require the matching [Windows
 CUDA components](qwen4.md). An expert file and a prompt checkpoint serve
@@ -196,6 +225,12 @@ the ones it still owns when the last worker exits normally. Per-process
 event logs move to `Ascend-data/logs/native-*` under the application data
 directory. Existing files, locked files and logs from a crash can remain.
 Review local logs for personal information before sharing any diagnostics.
+
+Windows packaging screens each graph executable for checkout and user
+paths. CUDA can embed compiler paths even when C++ path remapping is on.
+Point `ASCEND_GRAPH_BUILD_DIR` to a clean, short build directory outside
+user profiles before a distributable build. Run
+`python -B tests/native/package-paths.py` to exercise this guard.
 
 ## Hardware checks
 

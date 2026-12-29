@@ -10,21 +10,45 @@ export function kvFootprint(get,arch) {
   const val=key=>get(arch+'.'+key)
   const blocks=val('block_count'), heads=val('attention.head_count_kv')
   const key=val('attention.key_length'),value=val('attention.value_length')
-  if(![blocks,heads,key,value].every(n=>Number.isSafeInteger(n)&&n>0&&n<=4096))return
+  const valid=n=>Number.isSafeInteger(n)&&n>0&&n<=4096
+  if(![blocks,key,value].every(valid))return
+  // Some sliding-window models use different geometry on alternating blocks.
+  // Count a full window per layer as an upper bound even if a worker can trim it.
+  if(Array.isArray(heads)){
+    const pattern=val('attention.sliding_window_pattern')
+    const sk=val('attention.key_length_swa'),sv=val('attention.value_length_swa')
+    if(heads.length!==blocks || !heads.every(valid) ||
+       !Array.isArray(pattern) || pattern.length!==blocks ||
+       !pattern.every(x=>x===0||x===1) || !valid(sk) || !valid(sv))return
+    let sum=0
+    for(let i=0;i<blocks;i++)sum+=heads[i]*(pattern[i]?sk+sv:key+value)*2
+    if(sum>=1024 && sum<=4*2**20)return sum
+    return
+  }
+  if(!valid(heads))return
   const interval=val('full_attention_interval')
   const hybrid=['qwen35','qwen35moe','qwen4exp','qwen3next'].includes(arch)
-  const rows=hybrid&&Number.isInteger(interval)&&interval>=1&&interval<=blocks?Math.ceil(blocks/interval):blocks
-  const bytes=rows*heads*(key+value)*2
+  const trunk=blocks-(hybrid&&val('nextn_predict_layers')===1?1:0)
+  if(trunk<1)return
+  const rows=hybrid&&Number.isInteger(interval)&&interval>=1&&interval<=trunk?Math.ceil(trunk/interval):trunk
+  // Qwen4 has a separate K-only indexer. The pinned loader stores the
+  // raw and pooled key rows side by side in FP16 for each attention block.
+  const index=arch==='qwen4exp'?val('attention.indexer.key_length'):0
+  if(arch==='qwen4exp'&&!valid(index))return
+  const bytes=rows*(heads*(key+value)+2*index)*2
   if(bytes>=1024 && bytes<=4*2**20)return bytes
 }
 
 // Qwen3.5 hybrid recurrence stores convolution history and a state matrix
 // per recurrent block. Use FP32 storage as a conservative per-step bound.
 export function rollbackFootprint(get,arch) {
-  if(arch!=='qwen35')return
+  if(!['qwen35','qwen35moe','qwen4exp'].includes(arch))return
   const val=key=>get(arch+'.'+key)
-  const [blocks,interval,conv,inner,groups,state]=['block_count','full_attention_interval',
+  const [total,interval,conv,inner,groups,state]=['block_count','full_attention_interval',
     'ssm.conv_kernel','ssm.inner_size','ssm.group_count','ssm.state_size'].map(val)
+  const head=val('nextn_predict_layers')??0
+  if(![0,1].includes(head) || !Number.isSafeInteger(total))return
+  const blocks=total-head
   if(![blocks,interval,conv,inner,groups,state].every(n=>Number.isSafeInteger(n) && n>0) ||
      blocks>1024 || interval<2 || interval>blocks || blocks%interval || conv>64 ||
      inner>65536 || groups>512 || state>4096)return
@@ -33,8 +57,32 @@ export function rollbackFootprint(get,arch) {
   if(bytes>0 && bytes<=512*2**20)return bytes
 }
 
+// Compact recurrent replay uses one state matrix plus depth+1 columns of
+// convolution history, key/value vectors, gates and betas. PLE convolutions
+// on Qwen4 add another row per selected block. Only use the smaller bound
+// when all the required metadata is available and consistent.
+export function replayFootprint(get,arch) {
+  if(!rollbackFootprint(get,arch))return
+  const val=key=>get(arch+'.'+key)
+  const total=val('block_count')-(val('nextn_predict_layers')??0)
+  const count=total-total/val('full_attention_interval')
+  const [inner,groups,state,rank]=['inner_size','group_count','state_size','time_step_rank'].map(k=>val('ssm.'+k))
+  if(!Number.isSafeInteger(rank)||rank<1||rank>1024||rank*state!==inner)return
+  let columns=count*(2*inner+3*groups*state+2*rank)
+  if(arch==='qwen4exp') {
+    const layers=val('ple.layers')
+    const shape=['ple.ngram_size','hyper_connection.count','embedding_length'].map(val)
+    if(!Array.isArray(layers) || !layers.length || layers.length>total ||
+      !layers.every(n=>Number.isSafeInteger(n)&&n>=0&&n<total) ||
+      !shape.every(n=>Number.isSafeInteger(n)&&n>=1&&n<=65536))return
+    columns+=layers.length*shape.reduce((a,b)=>a*b,1)
+  }
+  const bytes=columns*4
+  if(bytes>0 && bytes<=64*2**20)return bytes
+}
+
 // The adapter owns exact geometry checks and memory planning. Only read a
-// bounded scalar prefix here. Never interpret a model field as a CLI switch.
+// bounded prefix of scalar and geometry fields. No model field is a CLI switch.
 function readHeader(bytes) {
   if (bytes.length < 24 || bytes.toString('ascii', 0, 4) !== 'GGUF' ||
       ![2, 3].includes(bytes.readUInt32LE(4))) throw Error('GGUF 文件头无效。')
@@ -60,6 +108,14 @@ function readHeader(bytes) {
         const element = bytes.readUInt32LE(take(4))
         const length = Number(bytes.readBigUInt64LE(take(8)))
         if (element === 9 || length > 4096) break
+        if (length<=1024 && (key.endsWith('.attention.head_count_kv') || key.endsWith('.ple.layers')) && [4,5].includes(element)) {
+          values.set(key,Array.from({length},()=>bytes.readUInt32LE(take(4))))
+          continue
+        }
+        if (length<=1024 && key.endsWith('.attention.sliding_window_pattern') && element===7) {
+          values.set(key,Array.from(bytes.subarray(take(length),pos)))
+          continue
+        }
         if (element === 8) {
           for (let j = 0; j < length; j++) string()
           continue
@@ -81,7 +137,8 @@ function readHeader(bytes) {
     values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
     values.get('qwen4exp.expert_count') === 256
   return { family, draft, architecture:arch, kvBytes:kvFootprint(k=>values.get(k),arch),
-    rollbackBytes:rollbackFootprint(k=>values.get(k),arch), blocks:values.get(arch+'.block_count'),
+    rollbackBytes:rollbackFootprint(k=>values.get(k),arch), replayBytes:replayFootprint(k=>values.get(k),arch),
+    blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
 }
 
@@ -183,7 +240,8 @@ export async function readModelProfile(modelPath) {
   return {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
-    architecture:info.architecture, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, blocks:info.blocks, experts:info.experts,
+    architecture:info.architecture, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, replayBytes:info.replayBytes,
+    blocks:info.blocks, experts:info.experts,
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,
     context: Math.min(info.limit || 8192, 8192),
