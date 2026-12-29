@@ -133,7 +133,7 @@ export function checkHtml(content) {
   }
 }
 export async function applyChange(
-  { workspace, runtime, directory, ask, signal, expected, restricted, access },
+  { workspace, runtime, directory, ask, signal, expected, restricted, access, beforeSave },
   path,
   content,
 ) {
@@ -173,6 +173,8 @@ export async function applyChange(
   await mkdir(dirname(file), { recursive: true })
   if (file !== (await projectPath(workspace, path, true)))
     throw Error('目录发生变化。')
+  await beforeSave?.()
+  signal.throwIfAborted()
   const id = randomUUID(),
     checkpoint = {
       id,

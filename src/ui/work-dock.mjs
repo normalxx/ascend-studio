@@ -1,5 +1,6 @@
 import {cacheLines} from '../core/cache.mjs'
 import {rankTools} from '../core/tool-search.mjs'
+import {toolLabel,failedChecks} from './tool-label.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
 
@@ -577,8 +578,8 @@ export function createDock(ui) {
         part.dataset.key=m.id+'/'+tool.id
         part.open=saved.has(part.dataset.key)
         const sum=el('summary','')
-        sum.append(icon(tool.status==='failed'?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
-          el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
+        sum.append(icon(tool.status==='failed'||failedChecks(tool)?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
+          el('strong','path',short(toolLabel(tool,english))),label([tool.checks?null:status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
         part.append(sum)
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {
           if(value==null)continue
@@ -744,7 +745,7 @@ export function createDock(ui) {
       const tasks=last?.flow?.tasks?.length ? last.flow.tasks : last?.steps??[]
       const step=tasks.find(x=>x.status==='running'||x.status==='in_progress')
       const current=approvals?t('等待你的确认','Approval needed'):
-        busy?.name??step?.title??step?.text??(last?.notice&&statusText(last.notice))??''
+        toolLabel(busy,english)??step?.title??step?.text??(last?.notice&&statusText(last.notice))??''
       const count=tasks.length?tasks.filter(x=>x.status==='completed').length+' / '+tasks.length+' · ':''
       stateBar.replaceChildren(icon(approvals?'ShieldCheck':'Workflow'),
         el('span','path',count+(short(current)||t('正在处理','Working'))),icon('ChevronRight'))

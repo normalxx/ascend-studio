@@ -52,6 +52,7 @@ export function member({ id, profile, key, active, limits, sessionId, preference
   }
 }
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
+import {testRequest} from '../core/test-cases.mjs'
 import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
 
@@ -379,7 +380,7 @@ export function openUnified(o) {
       if (e.type==='agent:tool' || main && e.type==='agent:delta' && e.delta) progress.started=true
       if (main && e.type==='agent:tool') {
         const key=e.name+'|'+(e.args??'')
-        if (e.status==='failed') failures.add(key)
+        if (e.status==='failed' && !e.discardedCandidate) failures.add(key)
         if (e.status==='completed') failures.delete(key)
       }
       if (
@@ -642,8 +643,9 @@ export function openUnified(o) {
       flow.answeredBy=primary.model
     }
     const independent=independentReview(q)
+    const checked=!independent && !restricted && effective==='build' && primary.local && !primary.account && testRequest(q)
     const team =
-      needsTeam(q) &&
+      !checked && needsTeam(q) &&
       budget >= 4 &&
       primary.context - primary.max > estimate(input) + 1650
     if (independent && (!team || new Set(pool.map(identity)).size<2)) {
@@ -742,7 +744,7 @@ export function openUnified(o) {
         delete flow.kind
         delete flow.plan
       }
-      if (!offline && !restricted && projectIntent(q, effective) && o.parallelEdits !== false) {
+      if (!checked && !offline && !restricted && projectIntent(q, effective) && o.parallelEdits !== false) {
         return await develop({
           ...o,
           pool:authorsPool,

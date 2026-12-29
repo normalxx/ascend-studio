@@ -10,6 +10,8 @@ import {
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {unknownToolName} from '../models/qwen4-chat.mjs'
+import {testRequest} from '../core/test-cases.mjs'
+import {checkedEdit} from '../core/checked-edit.mjs'
 import {editTarget,focusedEdit} from '../core/focused-edit.mjs'
 import {textOnlyRequest} from '../core/intent.mjs'
 import {refreshTools,callExtension,staleCatalog} from './mcp-catalog.mjs'
@@ -319,8 +321,8 @@ export async function openStudio(options) {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         const source=await readProject(workspace, a.path)
         if (target) inspected={path:a.path,source}
-        focus?.inspect(source)
-        return source.split('\n')
+        const checks=await focus?.inspect(source)
+        return (checks?checks+'\nOriginal file\n':'')+source.split('\n')
           .slice(
             (a.start ?? 1) - 1,
             a.end ?? Number.MAX_SAFE_INTEGER,
@@ -375,8 +377,10 @@ export async function openStudio(options) {
         }
         // The only path from a scoped request to a write is an exact, reviewed
         // patch against the inspected revision, including in full-access mode.
+        const rejected=await focus?.candidate?.(value)
+        if(rejected)return {discardedCandidate:rejected}
         focus?.lock()
-        const change = await applyChange({ ...options, signal, expected,
+        const change = await applyChange({ ...options, signal, expected, beforeSave:focus?.beforeSave,
           ...(target ? {access:'default',restricted:false} : {}) }, a.path, value)
         if (change.id) notify({ type: 'agent:change', change })
         if(focus && change.id)readBack=()=>focus.verify(change,value,()=>readProject(workspace,a.path))
@@ -432,14 +436,17 @@ export async function openStudio(options) {
     if (options.weatherOnly && !webEnabled)
       return weatherReply('请先在本对话中启用浏览器工具，再查询实时天气。',
         'Enable the browser tool in this conversation to check live weather.')
-    const single=options.localEdit && mode==='build' && !options.restricted && !options.systemPrompt &&
-      !options.weatherOnly && !target && editTarget(question)
+    const localFix=options.localEdit && mode==='build' && !options.restricted && !options.systemPrompt &&
+      !options.weatherOnly && !target
+    const checked=localFix && testRequest(question)
+    const single=localFix && (checked?.path || editTarget(question))
     const arithmetic=!single && mode!=='chat' && !options.weatherOnly && !options.systemPrompt && wantsMath(question)
     if (arithmetic) tools.push(tool('calculate',
       'Compute one decimal arithmetic expression. Use + - * / and parentheses only. No units or equals signs.',
       {expression:{type:'string',minLength:1,maxLength:240}}))
     if(single){
-      focus=focusedEdit(single,/\p{Script=Han}/u.test(question),notify)
+      const chinese=/\p{Script=Han}/u.test(question)
+      focus=checked?checkedEdit(checked,chinese,notify,{runtime,workspace,signal}):focusedEdit(single,chinese,notify)
       tools.splice(0,tools.length,...tools.filter(t=>['read_file','replace_text'].includes(t.name)))
     }else await discover()
     let instruction =
@@ -682,7 +689,7 @@ export async function openStudio(options) {
             maxTokens: info.reserved,
             maxRetries: 0,
             signal,
-            ...((options.deterministic || waitingForWeather) && protocol === 'chat'
+            ...((options.deterministic || checked || waitingForWeather) && protocol === 'chat'
               ? { temperature: 0 }
               : options.tokenizer && temperature !== undefined
                 ? { temperature }
@@ -891,11 +898,15 @@ export async function openStudio(options) {
           args: clip(JSON.stringify(t.arguments ?? {}), 4000),
         }
         notify({ ...info, status: 'running' })
-        let output,
+        let output, discardedCandidate=false,
           isError = false
         try {
           if(used.some(version=>version.aborted))throw Error(staleCatalog)
-          const value = await call(t.name, t.arguments ?? {})
+          let value = await call(t.name, t.arguments ?? {})
+          if(checked && t.name==='replace_text' && value?.discardedCandidate){
+            discardedCandidate=isError=true
+            value=value.discardedCandidate
+          }
           output = limitText(
             typeof value === 'string' ? value : JSON.stringify(value),
             Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
@@ -908,6 +919,7 @@ export async function openStudio(options) {
         else if(extensions.has(t.name))confirmed=true
         notify({
           ...info,
+          ...(discardedCandidate?{discardedCandidate}:{}),
           status: isError ? 'failed' : 'completed',
           message: output,
         })
@@ -918,6 +930,18 @@ export async function openStudio(options) {
           readBack=undefined
           try{output=await check()}
           catch(error){output=clip(error.message);isError=failedCall=true}
+        }
+        if(discardedCandidate && focus.exhausted){
+          notify({type:'agent:delta',delta:/\p{Script=Han}/u.test(question)
+            ? '\n三个候选方案都未通过本地断言，原文件保持不变。'
+            : '\nThree proposals failed local checks. The original file is unchanged.'})
+          return {status:'partial',unverifiedEdit:true}
+        }
+        if(!isError && focus?.conclusion && focus.complete){
+          const text=await focus.conclusion()
+          signal.throwIfAborted()
+          notify({type:'agent:delta',delta:'\n'+text})
+          return {status:'completed'}
         }
         if(['read_file','list_files','search_text','update_plan'].includes(t.name)) {
           const key=t.name+'\n'+info.args+'\n'+output

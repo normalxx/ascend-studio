@@ -4,6 +4,7 @@ import {githubIntent,projectCheck} from '../core/intent.mjs'
 import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
+import {toolLabel} from './tool-label.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from '../models/model-settings.mjs'
 import {
@@ -1863,7 +1864,8 @@ function renderWork(session) {
           el(
             'summary',
             '',
-            `${tool.name} · ${outcomes[tool.status] ?? tool.status}`,
+            tool.stage && tool.checks ? toolLabel(tool,english) :
+              `${toolLabel(tool,english)} · ${outcomes[tool.status] ?? tool.status}`,
           ),
         )
         if (tool.args) details.append(el('pre', '', diagnostic(tool.args)))

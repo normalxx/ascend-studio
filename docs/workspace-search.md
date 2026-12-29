@@ -101,3 +101,6 @@ approval. A separate CUDA run of the new route completed in 2.36 s (4B) and
 3.75 s (9B). Real elapsed time also depends on review speed, startup, system
 load and output length. With the local agent CLI installed, run
 `node tests/hardware/runner.mjs --gguf FILE --backend vulkan --device ID`.
+
+For a standalone JavaScript function with an existing fixture, see
+[local checks before writing](checked-edit.md).

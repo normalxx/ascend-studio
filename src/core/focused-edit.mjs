@@ -17,9 +17,10 @@ export function editTarget(text) {
     return path
 }
 
-export function focusedEdit(path,chinese,notify) {
+export function focusedEdit(path,chinese,notify,testing=false) {
   let source,writing=false,saved=false
-  const labels=chinese?['读取目标文件','应用单处修改','核对落盘内容']:['Read target file','Apply one change','Verify saved content']
+  const labels=testing?(chinese?['读取并复现问题','验证并应用修改','复测已保存的文件']:
+    ['Reproduce the issue','Verify and apply the patch','Retest the saved file']):chinese?['读取目标文件','应用单处修改','核对落盘内容']:['Read target file','Apply one change','Verify saved content']
   const progress=stage=>notify({type:'agent:plan',steps:labels.map((text,i)=>({
     text,status:i<stage?'completed':i===stage?'in_progress':'pending',
   }))})
@@ -42,6 +43,7 @@ export function focusedEdit(path,chinese,notify) {
       if(writing||value!==source)throw Error('文件已经更改，请重新读取。')
     },
     lock(){writing=true},
+    finish(){progress(3)},
     async verify(change,expected,read) {
       if(!change.id)throw Error('没有可验证的变更。')
       progress(2)
@@ -57,7 +59,7 @@ export function focusedEdit(path,chinese,notify) {
       saved=true
       const message=chinese?'已重新读取文件，内容与变更一致。':'Re-read the saved file. It matches the approved change.'
       notify({...event,status:'completed',message})
-      progress(3)
+      if(!testing)progress(3)
       return 'Saved '+path+'. '+message+' Verification complete. No more tool calls.'
     },
     get complete(){return saved},
