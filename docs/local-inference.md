@@ -10,6 +10,58 @@ and cache isolation. The worker never starts an upstream web server.
 | Windows x64 | `npm run build:graph -- vulkan` | `runtime/ascend/vulkan/ascend-graph.exe` | [Hardware results](verification.md) |
 | Apple Silicon, native arm64 | `npm run build:graph -- metal` | `runtime/ascend/metal/ascend-graph` | [Packaging and acceptance](../src/platform/macos/README.md) pending on a Mac |
 
+## Graph backends and local API
+
+Build each worker separately on the target host with Node 24, CMake 3.22 or newer,
+a C++17 compiler and the matching SDK. The build script checks the target before
+installing the worker and its two upstream license files. The GPU driver and any
+vendor runtime libraries remain host requirements. For a headless build you can
+run these scripts directly from a source checkout without installing Electron.
+
+| ID | Target and toolchain | Verification for this change |
+| --- | --- | --- |
+| `cpu` | Windows x64, Linux x64/arm64, Apple Silicon, native C++ | Windows x64 AVX2 |
+| `cuda` | Windows or Linux, CUDA toolkit with cuBLAS | Windows RTX 5060 Ti, CUDA 13.4 |
+| `vulkan` | Windows or Linux, Vulkan SDK with glslc | Windows RTX 5060 Ti and Intel integrated graphics |
+| `metal` | Apple Silicon, Xcode and Metal compiler | Protocol tests only |
+| `hip`, `sycl` | ROCm or Intel oneAPI on a supported Windows or Linux host | Experimental build targets |
+| `musa`, `cann` | Linux with a matching vendor SDK | Experimental build targets |
+| `opencl` | Windows or Linux with OpenCL headers, loader and Python | Experimental build target |
+
+An experimental target still needs a successful vendor build, driver probe and
+real generation test. Linux support here covers the engine and CLI. Desktop
+packaging on Linux is outside this release. Only a valid device returned by a
+worker is eligible for graph execution. Studio checks the loaded backend,
+adapter name, context and actual offloaded layers. Explicit device selection
+pins a graph worker. The separate native CUDA service handles MTP and the
+specialized packed runtime handles DFlash2. Choose automatic placement to allow
+those routes. CPU mode requires an installed CPU build and reports zero GPU
+layers. It comes last in automatic placement.
+
+```sh
+node scripts/build-graph.mjs cpu
+node scripts/serve.mjs --list
+node scripts/serve.mjs --model path/to/chat.gguf --backend cpu --context 8192
+```
+
+Use `--backend cuda --device CUDA0` to pin the first CUDA adapter shown by
+`--list`. For NVIDIA builds, set the standard CMake `CUDAARCHS` environment
+variable for your target before configuring a fresh build directory.
+The service prints a JSON ready event with the actual base URL, context,
+device and route. The default port is assigned by the OS. Use `--port 11440`
+for a fixed port. Graph requests go to `GET /v1/models`,
+`POST /v1/chat/completions` or `POST /v1/responses` using model `ascend-local`.
+The server binds to IPv4 loopback only. Other local processes can access it.
+Do not forward this unauthenticated listener to another machine. Ctrl+C
+stops the worker. API tool calls are proposals for the client to execute.
+
+For hardware checks set `ASCEND_BACKEND`, `ASCEND_DEVICE` and `ASCEND_GGUF`.
+Run `node tests/hardware/serve.mjs` for the service lifecycle,
+`node tests/hardware/graph.mjs` for cancellation and scoped cache checks,
+and `node tests/hardware/throughput.mjs` for three streaming requests on a
+local Qwen chat model at an 8192-token context. Compare response correctness
+and actual token counts alongside latency and throughput.
+
 ## Build and run
 
 1. Follow [source setup](../README.md) through `npm run setup`. Install CMake 3.22 or later. Windows needs the x64 MSVC C++ toolchain, a Windows SDK, Vulkan SDK including `glslc` and a Vulkan driver. Run from a developer shell. On a Mac use Xcode with the macOS SDK, native arm64 Node and the Metal toolchain.

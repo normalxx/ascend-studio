@@ -11,7 +11,7 @@ import {countPrompt} from '../../src/core/context.mjs'
 
 const path = process.argv[2] || process.env.ASCEND_GGUF
 if (!path) throw Error('Pass the path of a chat GGUF as the first argument or ASCEND_GGUF')
-const backend = process.platform === 'darwin' ? 'metal' : 'vulkan'
+const backend = process.env.ASCEND_BACKEND || (process.platform === 'darwin' ? 'metal' : 'vulkan')
 const profile = await readModelProfile(resolve(path))
 const state = await mkdtemp(join(tmpdir(),'ascend-graph-'))
 const runtime = process.env.ASCEND_GRAPH_RUNTIME || resolve(import.meta.dirname,'../../runtime')
@@ -25,12 +25,12 @@ let a,b
 try {
   const list = (await core.devices()).find(d=>d.backend===backend)?.adapters ?? []
   const device = process.env.ASCEND_DEVICE ?? list[0]?.name
-  assert.ok(device && list.some(d=>d.name===device),'No matching physical GPU')
+  assert.ok(device && list.some(d=>d.name===device),'No matching device')
   const engine = await core.start({...profile,device},backend,4096)
   assert.equal(engine.executionPath,'ascend-graph-'+backend)
   assert.equal(engine.device,device)
-  assert.ok(engine.tuning.layers>0)
-  console.log('GPU',engine.tuning)
+  assert.ok(backend==='cpu'?engine.tuning.layers===0:engine.tuning.layers>0)
+  console.log('Device',engine.tuning)
   a = await createGateway(engine,'hardware-a',log)
   b = await createGateway(engine,'hardware-b',log)
   const body = {messages:[{role:'user',content:'What is 31+48? Give the number only.'}],

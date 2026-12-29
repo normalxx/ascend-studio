@@ -3,7 +3,8 @@ import {
   accessSync, closeSync, constants, existsSync, openSync, readSync, realpathSync, statSync,
 } from 'node:fs'
 
-import {probeGraph} from '../graph.mjs'
+import {graphDevices} from '../graph.mjs'
+import {hostBackends} from '../backends.mjs'
 
 export const managedInference = true
 export const windowsIntegrations = false
@@ -14,10 +15,9 @@ export const npmRoot = runtime => join(runtime, 'node/lib/node_modules/npm')
 export const pythonPath = runtime => join(runtime, 'python/bin/python')
 export const executable = name => name
 export const modelPathKey = path => path
-export const backends = Object.freeze(['metal'])
+export const backends = hostBackends('darwin')
 export async function devices(runtime) {
-  const probe = await probeGraph(runtime,'metal')
-  return [{backend:'metal',...probe,names:probe.adapters.map(d=>d.description)}]
+  return graphDevices(runtime,backends)
 }
 export const dataDirectory = (home, app) => app.isPackaged
   ? join(app.getPath('appData'), 'Ascend Studio')

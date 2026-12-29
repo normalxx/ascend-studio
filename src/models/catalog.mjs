@@ -92,7 +92,11 @@ export function suitability(model, hw) {
     if (!Number.isFinite(hw.gpu?.capability)) return 'unknown'
     if (hw.gpu.capability < 12 || hw.gpu.capability >= 13) return 'device'
   }
-  if (!model.packed && !hw.cuda && !hw.vulkan && !hw.metal) return 'runtime'
+  if (!model.packed && !hw.cuda && !hw.vulkan && !hw.metal && !hw.graph && !hw.cpu) return 'runtime'
+  if(!model.draft && !model.packed && hw.cpu && !hw.graph && !hw.cuda && !hw.vulkan && !hw.metal){
+    const bytes=model.parts.reduce((n,p)=>n+p.size,0)+2*GiB
+    return hw.ram<bytes?'memory':hw.available<bytes?'busy':'partial'
+  }
   if (!model.draft && !model.packed && (hw.metal || hw.shared)) {
     // On unified memory, system RAM and "VRAM" are not separate budgets.
     const bytes = model.parts.reduce((n,p)=>n+p.size,0) + 4*GiB
@@ -102,7 +106,7 @@ export function suitability(model, hw) {
   if (hw.ram < model.ram * GiB) return 'memory'
   if (!hw.gpu || !Number.isFinite(hw.gpu.total) || !Number.isFinite(hw.gpu.free) ||
       hw.gpu.total<=0 || hw.gpu.free<0 || hw.gpu.free>hw.gpu.total) return 'unknown'
-  if (model.graph && hw.vulkan && hw.graphGpu && !hw.graphGpu.integrated) {
+  if (model.graph && (hw.vulkan || hw.graph) && hw.graphGpu && !hw.graphGpu.integrated) {
     const weights=model.parts.reduce((n,p)=>n+p.size,0)
     const {free,total}=hw.graphGpu
     if (!Number.isFinite(free) || !Number.isFinite(total) || total<=0 || free<0 || free>total) return 'unknown'
@@ -142,10 +146,10 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
   const ready = name => devices.some(d => d.backend === name && d.names.length)
   const [disk, cache, target, root, cudaGpu] = await Promise.all([
     statfs(directory), statfs(cacheRoot), stat(directory), stat(cacheRoot),
-    ready('cuda') || packed ? platform.cudaMemory() : null,
+    ready('cuda') || packed ? platform.cudaMemory?.() : null,
   ])
-  const adapter=devices.find(d=>d.backend==='vulkan')?.adapters?.[0]
-  const hw = {packed, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
+  const adapter=devices.find(d=>d.backend!=='cpu' && d.adapters?.length)?.adapters[0]
+  const hw = {packed,cpu:ready('cpu'),graph:!!adapter, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
     vulkan: ready('vulkan'), gpu:cudaGpu ?? adapter ?? null, disk: disk.bavail * disk.bsize,
     cache: cache.bavail * cache.bsize}
   const models = await Promise.all(catalog.filter(m=>downloadable(m)).map(async model => {

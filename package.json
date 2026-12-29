@@ -12,6 +12,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "electron .",
+    "serve": "node scripts/serve.mjs",
     "test": "node scripts/test.mjs",
     "test:unit": "node scripts/test.mjs unit",
     "test:integration": "node scripts/test.mjs integration",

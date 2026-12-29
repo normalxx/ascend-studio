@@ -47,6 +47,13 @@ npm start
 
 仓库包含桌面程序和原生推理模块源码，构建时引入固定版本的 llama.cpp。专用 CUDA、专家流式加载版 Vulkan、DFlash2 运行时及权重需另行准备。使用本机 API 可以跳过原生构建。详见[运行时说明](docs/runtime.md)。
 
+### 从源码启动本地 API
+
+先运行 `node scripts/build-graph.mjs cuda` 编译推理模块，也可把 `cuda` 换成
+`vulkan`、`metal` 或 `cpu`。用 `node scripts/serve.mjs --list` 查看实际可用的设备，
+再用 `node scripts/serve.mjs --model path/to/chat.gguf` 启动[本地服务](docs/local-inference.md)。
+终端会显示本机 API 地址，支持 Chat Completions 和 Responses。
+
 ### 客户端账户
 
 请先安装并登录对应客户端。在「模型与 API → 客户端账户」查看检测结果。支持 [Codex](https://developers.openai.com/codex/noninteractive)、供 WorkBuddy 用户接入的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference)，以及 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。部分桌面应用没有附带命令行程序。

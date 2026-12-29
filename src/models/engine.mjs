@@ -8,7 +8,7 @@ import {packBudget,ggufContext} from './vram.mjs'
 import {qwen4Device} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
 import {GraphWorker} from './graph-worker.mjs'
-import {graphPath,graphContext} from '../platform/graph.mjs'
+import {graphPath,graphContext,graphOptions} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
 import { startLocalApi } from './qwen4-http.mjs'
 import { platform } from '../platform/index.mjs'
@@ -21,6 +21,24 @@ export function verifyCore(properties, backend, family) {
       (backend === 'cuda' && (properties.execution_path === 'ascend-ggml' ||
         (family === 'qwen4' && properties.execution_path !== 'ascend-native-qwen4'))))
     throw Error('Ascend Core 未返回预期的推理路径，已停止加载。')
+}
+
+// A pinned graph device must never silently move to a different GPU.
+// Only the specialized CUDA service understands a separate MTP head.
+export function executionRoutes(device,adapter,profile,model,mode) {
+  const {backend,specialized}=device
+  const graph=!!adapter
+  const native=['cuda','vulkan'].includes(backend) && (specialized??!graph) &&
+    !(backend==='cuda' && mode==='portable')
+  if(model.mtp)return native && backend==='cuda' && !model.device ? ['native'] : []
+  if(model.device)return graph ? ['graph'] : []
+  if(!graph)return native ? ['native'] : []
+  if(!native)return ['graph']
+  // Keep streamed experts on the specialized path when the model cannot
+  // reside in host RAM. Dense GGUFs use the generic graph directly.
+  const preferGraph=!profile.experts || (backend==='vulkan' && profile.family==='qwen4' &&
+    profile.size <= totalmem()+(adapter.integrated ? 0 : adapter.free ?? 0))
+  return preferGraph ? ['graph','native'] : ['native','graph']
 }
 
 export class AscendCore {
@@ -81,6 +99,8 @@ export class AscendCore {
 
   async start(model, selected = 'auto', customContext = null, profile = null) {
     const epoch = this.generation
+    if (this.port!==undefined && (!Number.isInteger(this.port) || this.port<0 || this.port>65535))
+      throw Error('Invalid port')
     if (this.process || this.packed || this.conversion) throw Error('请先停止当前模型。')
     profile ??= await readModelProfile(model.path)
     if (epoch !== this.generation) throw Error("Startup cancelled")
@@ -98,10 +118,9 @@ export class AscendCore {
     // Ada runs the original routed quantization. An NVFP4 draft is not portable.
     if (qwen && mode && mode!=='nvfp4') {
       model={...model,mtp:undefined,directGGUF:true}
-      if (selected==='cuda' && mode==='portable') throw Error('请使用自动或 Vulkan 加载 GGUF。')
     }
     const candidates = (await this.devices()).filter(d =>
-      !(d.backend==='cuda' && mode==='portable') &&
+      !(d.backend==='cuda' && mode==='portable' && !d.adapters?.length) &&
       d.names.length && (!model.mtp || d.backend === 'cuda') &&
       (selected === 'auto' || d.backend === selected))
     if (!candidates.length)
@@ -110,31 +129,28 @@ export class AscendCore {
     // of the native CUDA / streamed MoE runtime.
     if (selected === 'auto' && !model.mtp && profile.architecture && !profile.experts &&
         profile.family === 'auto') candidates.sort((a,b) =>
+          Number(a.backend==='cpu')-Number(b.backend==='cpu') ||
           Number(!!b.adapters?.length)-Number(!!a.adapters?.length))
     const failed = []
     for (const device of candidates) {
       const {backend,adapters} = device
-      const adapter = model.device && backend !== 'cuda'
+      const adapter = model.device
         ? adapters?.find(d=>d.name===model.device) : adapters?.[0]
-      if (model.device && backend !== 'cuda' && !adapter) {
+      if (model.device && !adapter) {
         failed.push('GPU 已变更，请重新选择。')
         continue
       }
       if (epoch !== this.generation) throw Error('Startup cancelled')
-      const graph = backend==='metal' || (backend==='vulkan' && adapter)
-      // Prefer the graph on a fitting Qwen4 model for same-process KV reuse.
-      // Keep streamed experts available on smaller hosts and large quantizations.
-      const prefer = !profile.experts || (profile.family==='qwen4' &&
-        profile.size <= totalmem()+(adapter?.integrated ? 0 : adapter?.free ?? 0))
-      const routes = !graph ? ['native'] : !device.specialized ? ['graph'] :
-        prefer ? ['graph','native'] : ['native','graph']
+      const routes = executionRoutes(device,adapter,profile,model,mode)
+      if(!routes.length)failed.push(backend.toUpperCase()+' · 缺少兼容的推理运行时。')
       for (const route of routes) {
         try {
           if (route==='graph') return await this.startGraph(backend,adapter,profile,context)
           const effective=qwen && backend==='cuda'?ggufContext(gpu,context):context
-          return await this.startCoreBackend(backend,model,profile,effective,adapter)
+          return await this.startCoreBackend(backend,model,profile,effective,backend==='vulkan'?adapter:undefined)
         } catch (error) {
           await this.stopWorkers()
+          if(error.code==='EADDRINUSE')throw error
           if (epoch !== this.generation) throw error
           failed.push(backend.toUpperCase() + ' (' + route + ') ' + error.message)
           this.report({type:'diagnostic',message:failed.at(-1)})
@@ -152,7 +168,7 @@ export class AscendCore {
     await mkdir(logDir,{recursive:true})
     if (epoch !== this.generation) throw Error('Startup cancelled')
     const logFile = join(logDir,'graph-'+backend+'-'+Date.now()+'.log')
-    const worker = new GraphWorker(host,this.options(host),logFile,this.snapshots)
+    const worker = new GraphWorker(host,graphOptions(host),logFile,this.snapshots)
     return this.startWorker({worker,backend,profile,context,logFile,epoch,
       executionPath:'ascend-graph-'+backend, setup:()=>worker.start(profile,context,backend,adapter)})
   }
@@ -181,7 +197,7 @@ export class AscendCore {
     try {
       const tuning = await setup()
       if (epoch !== this.generation) throw Error('Startup cancelled')
-      api = await startLocalApi(worker)
+      api = await startLocalApi(worker,this.port)
       const job = worker.job
       if (epoch !== this.generation || job.child.exitCode != null || job.child.signalCode != null)
         throw Error('Startup cancelled')
@@ -237,7 +253,7 @@ export class AscendCore {
         signal.throwIfAborted()
       } finally { this.conversion = null }
     }
-    const port = await loopbackPort()
+    const port = this.port || await loopbackPort()
     if (epoch !== this.generation) throw Error('Startup cancelled')
     const logFile = join(logDir, `ascend-${backend}-${Date.now()}.log`)
     const log = createWriteStream(logFile)

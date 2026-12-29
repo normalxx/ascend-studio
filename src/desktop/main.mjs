@@ -157,7 +157,7 @@ async function save() {
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
 function launchProfile(model, backend) {
-  if (!platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
+  if (model?.device || !platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
     return model
   return {...model, mtp:data.qwen4Draft}
 }

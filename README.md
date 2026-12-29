@@ -49,6 +49,14 @@ For a source preview, check out its branch before running `npm ci`. Install .NET
 
 The repository includes Studio and its native graph worker source. The build uses a pinned llama.cpp revision. The specialized CUDA, streamed Vulkan and DFlash2 runtimes, model weights and credentials are separate. You can connect a local API without a native build. See [runtime notes](docs/runtime.md).
 
+### Local API from source
+
+Build a graph worker once with `node scripts/build-graph.mjs cuda` or replace
+`cuda` with `vulkan`, `metal` or `cpu`. Run `node scripts/serve.mjs --list` to
+check available devices. Start the [loopback API](docs/local-inference.md)
+with `node scripts/serve.mjs --model path/to/chat.gguf`. The printed base URL
+works with Chat Completions and Responses clients.
+
 ### CLI accounts
 
 Configure and sign in to the official client first. Studio can detect [Codex](https://developers.openai.com/codex/noninteractive), [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/reference) for WorkBuddy users and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Use **Models & API → CLI accounts** to see what is installed. Some desktop apps do not include a CLI.

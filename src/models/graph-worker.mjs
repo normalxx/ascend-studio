@@ -19,9 +19,9 @@ const errors = {
 export function validateGraph(info, backend, adapter, context) {
   if (info?.type !== 'ready' || info.protocol !== 1 || info.backend !== backend ||
       info.device?.name !== adapter.name || info.device.description !== adapter.description ||
-      !Number.isSafeInteger(info.offloaded) || info.offloaded < 1 || info.context !== context ||
+      !Number.isSafeInteger(info.offloaded) || (backend==='cpu' ? info.offloaded!==0 || adapter.name!=='CPU' : info.offloaded<1) || info.context !== context ||
       !/^[a-z0-9_-]+$/i.test(info.architecture ?? ''))
-    throw Error('GGUF worker did not confirm GPU execution')
+    throw Error(backend==='cpu'?'GGUF worker did not confirm CPU execution':'GGUF worker did not confirm GPU execution')
   return {backend, context, device:adapter.name, gpu:adapter.description,
     layers:info.offloaded, architecture:info.architecture, prefix:info.prefix === true}
 }

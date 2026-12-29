@@ -53,8 +53,8 @@ def main():
         with (detector/'model/yolox.onnx').open('rb') as weights:
             if hashlib.file_digest(weights, 'sha256').hexdigest() != 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063':
                 raise ValueError('Invalid YOLOX-S weights')
-    graph = stage / 'resources/runtime/ascend/vulkan'
-    if (graph / 'ascend-graph.exe').is_file():
+    for binary in (stage/'resources/runtime/ascend').glob('*/ascend-graph.exe'):
+        graph = binary.parent
         for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):
             notice = graph / name
             if not notice.is_file() or not notice.read_text(encoding='utf-8').strip():

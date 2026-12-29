@@ -4,6 +4,20 @@ import { basename } from 'node:path'
 import { fullModel, readPack } from './qwen4-pack.mjs'
 import { platform } from '../platform/index.mjs'
 
+// FP16 K+V bytes for the graph worker. Only trust complete, bounded scalar
+// geometry. Recurrent layers need separate fixed scratch, not one KV row per token.
+export function kvFootprint(get,arch) {
+  const val=key=>get(arch+'.'+key)
+  const blocks=val('block_count'), heads=val('attention.head_count_kv')
+  const key=val('attention.key_length'),value=val('attention.value_length')
+  if(![blocks,heads,key,value].every(n=>Number.isSafeInteger(n)&&n>0&&n<=4096))return
+  const interval=val('full_attention_interval')
+  const hybrid=['qwen35','qwen35moe','qwen4exp','qwen3next'].includes(arch)
+  const rows=hybrid&&Number.isInteger(interval)&&interval>=1&&interval<=blocks?Math.ceil(blocks/interval):blocks
+  const bytes=rows*heads*(key+value)*2
+  if(bytes>=1024 && bytes<=4*2**20)return bytes
+}
+
 // The adapter owns exact geometry checks and memory planning. Only read a
 // bounded scalar prefix here. Never interpret a model field as a CLI switch.
 function readHeader(bytes) {
@@ -51,7 +65,7 @@ function readHeader(bytes) {
   const draft = ['qwen4exp','qwen4exp-mtp'].includes(arch) && tensors > 0 && tensors < 128 &&
     values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
     values.get('qwen4exp.expert_count') === 256
-  return { family, draft, architecture:arch, blocks:values.get(arch+'.block_count'),
+  return { family, draft, architecture:arch, kvBytes:kvFootprint(k=>values.get(k),arch), blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
 }
 
@@ -153,7 +167,7 @@ export async function readModelProfile(modelPath) {
   return {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
-    architecture:info.architecture, blocks:info.blocks, experts:info.experts,
+    architecture:info.architecture, kvBytes:info.kvBytes, blocks:info.blocks, experts:info.experts,
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,
     context: Math.min(info.limit || 8192, 8192),

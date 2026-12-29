@@ -1,3 +1,4 @@
+import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
@@ -1070,11 +1071,12 @@ async function editLimits(id, local) {
   const packed = profile?.family === 'qwen4-dflash2'
   if (local && !packed) {
     for (const d of await deviceQuery) {
-      if (!d.names.length || !['vulkan','metal','cuda'].includes(d.backend)) continue
-      const label = d.backend==='metal' ? 'Metal' : d.backend==='cuda' ? 'CUDA' : 'Vulkan'
-      if (d.adapters?.length)
-        for(const gpu of d.adapters) choices[d.backend+'/'+gpu.name]=label+' · '+gpu.description
-      else choices[d.backend]=label+' · '+d.names[0]
+      if (!d.names.length || !Object.hasOwn(backendNames,d.backend)) continue
+      const label=backendNames[d.backend].label
+      if (d.specialized || !d.adapters?.length)
+        choices[d.backend]=label+' · '+(d.adapters?.length ? tr('自动') : d.names[0])
+      for(const gpu of d.adapters??[])
+        choices[d.backend+'/'+gpu.name]=label+' · '+gpu.description
     }
   }
   if (!Object.hasOwn(choices,placement)) choices[placement]=tr('设备已不可用，请重新选择')

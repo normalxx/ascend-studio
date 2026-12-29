@@ -171,7 +171,7 @@ async function handle(worker,req,res) {
   if (!res.destroyed) wire.finish(result)
 }
 
-export async function startLocalApi(worker) {
+export async function startLocalApi(worker,port=0) {
   const server = createServer((req,res) => handle(worker,req,res).catch(error=>{
     if (res.destroyed) return
     if (res.headersSent) return res.destroy()
@@ -179,7 +179,8 @@ export async function startLocalApi(worker) {
       ? error.message : 'Invalid generation request'
     json(res,{error:{message}},400)
   }))
-  server.listen(0,'127.0.0.1')
+  if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid port')
+  server.listen(port,'127.0.0.1')
   await once(server,'listening')
   return {endpoint:'http://127.0.0.1:'+server.address().port,close(){
     server.close()

@@ -10,12 +10,11 @@ import {platform} from '../src/platform/index.mjs'
 
 const root = resolve(import.meta.dirname,'..')
 const backend = process.argv[2] ?? (process.platform==='darwin'?'metal':'vulkan')
-if (!['metal','vulkan'].includes(backend) || !platform.backends.includes(backend))
-  throw Error('Choose metal on Apple silicon or vulkan on Windows x64')
+if (!platform.backends.includes(backend)) throw Error('Choose one of '+platform.backends.join(', '))
 // Nested Vulkan shader builds can exceed the Windows linker path limit.
 const shortKey=createHash('sha256').update(root).digest('hex').slice(0,12)
 const build = process.env.ASCEND_GRAPH_BUILD_DIR ? resolve(process.env.ASCEND_GRAPH_BUILD_DIR)
-  : backend==='vulkan' ? join(homedir(),'.ascend-build',shortKey) : join(root,'.test-output','graph-metal')
+  : process.platform==='win32' ? join(homedir(),'.ascend-build',shortKey,backend) : join(root,'.test-output','graph-'+backend)
 const destination = join(root,'runtime/ascend',backend)
 const cmake = (...args)=>execFileSync('cmake',args,{stdio:'inherit',cwd:root})
 const override = process.env.ASCEND_GRAPH_SOURCE

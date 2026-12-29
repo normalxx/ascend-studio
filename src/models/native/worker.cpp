@@ -36,14 +36,30 @@ static void log_line(ggml_log_level, const char * text, void *) {
     std::fputs(text, stderr);
 }
 
-static std::vector<ggml_backend_dev_t> graphics() {
+static const bool cpu_only = std::string(backend) == "cpu";
+
+static bool matches_registry(const std::string & name) {
+    const std::string id(backend);
+    if (cpu_only) return name == "CPU";
+    if (id == "metal") return name == "MTL" || name == "Metal";
+    if (id == "cuda") return name == "CUDA";
+    if (id == "hip") return name == "ROCm";
+    if (id == "sycl") return name == "SYCL";
+    if (id == "musa") return name == "MUSA";
+    if (id == "cann") return name == "CANN";
+    if (id == "opencl") return name == "OpenCL";
+    return id == "vulkan" && name == "Vulkan";
+}
+
+static std::vector<ggml_backend_dev_t> adapters() {
     std::vector<ggml_backend_dev_t> out;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto dev = ggml_backend_dev_get(i);
         const auto kind = ggml_backend_dev_type(dev);
-        if (kind != GGML_BACKEND_DEVICE_TYPE_GPU && kind != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+        if (cpu_only ? kind != GGML_BACKEND_DEVICE_TYPE_CPU :
+            (kind != GGML_BACKEND_DEVICE_TYPE_GPU && kind != GGML_BACKEND_DEVICE_TYPE_IGPU)) continue;
         const std::string name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev));
-        if (std::string(backend) == "metal" ? (name == "MTL" || name == "Metal") : name == "Vulkan")
+        if (matches_registry(name))
             out.push_back(dev);
     }
     return out;
@@ -93,7 +109,7 @@ struct Graph {
     ggml_backend_dev_t devices[2] = {nullptr, nullptr};
 
     void start(const json & init) {
-        const auto list = graphics();
+        const auto list = adapters();
         for (auto device : list) {
             if (init.at("device") == ggml_backend_dev_name(device)) devices[0] = device;
         }
@@ -101,15 +117,16 @@ struct Graph {
         context = init.at("context").get<int>();
         if (context < 2048 || context > 131072) throw std::runtime_error("context");
         auto mp = llama_model_default_params();
-        mp.devices = devices;
+        // The CPU is already a default execution device. Supply an empty GPU list.
+        mp.devices = cpu_only ? devices + 1 : devices;
         mp.split_mode = LLAMA_SPLIT_MODE_NONE;
         mp.main_gpu = 0;
         mp.n_gpu_layers = init.at("layers").get<int>();
-        if (mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
+        if (cpu_only ? mp.n_gpu_layers != 0 : mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
         auto path = init.at("path").get<std::string>();
         model.reset(llama_model_load_from_file(path.c_str(), mp));
         if (!model) throw std::runtime_error("load");
-        if (!offloaded.load()) throw std::runtime_error("offload");
+        if (cpu_only ? offloaded.load() != 0 : !offloaded.load()) throw std::runtime_error("offload");
         vocab = llama_model_get_vocab(model.get());
         char arch[96] = {};
         if (!vocab || llama_model_meta_val_str(model.get(), "general.architecture", arch, sizeof(arch)) <= 0)
@@ -121,6 +138,7 @@ struct Graph {
         auto cp = llama_context_default_params();
         cp.n_ctx = context;
         cp.n_seq_max = 1;
+        cp.offload_kqv = !cpu_only;
         cp.n_batch = 512;
         cp.n_ubatch = 256;
         cp.n_threads = cp.n_threads_batch = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 12);
@@ -343,7 +361,7 @@ struct Graph {
 static int serve(bool probe) {
     if (probe) {
         auto devices = json::array();
-        for (auto dev : graphics()) devices.push_back(describe(dev));
+        for (auto dev : adapters()) devices.push_back(describe(dev));
         emit({{"type","devices"}, {"backend",backend}, {"protocol",1}, {"devices",devices}});
         return 0;
     }
