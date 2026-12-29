@@ -1,0 +1,132 @@
+# Local agent CLI
+
+Run Studio on a project from a terminal or a long-lived editor process. The
+CLI uses Studio's model gateway, tool loop, workspace checks and checkpoint
+format. It does not sign in to a desktop client or read a Studio chat.
+
+## Run a task
+
+Use Node 24, the source checkout and the installed Studio runtime dependencies.
+Run commands from the checkout. Pass the target project separately.
+
+```sh
+node scripts/agent.mjs --workspace ../orders --gguf ./models/chat.gguf --backend vulkan --context 8192 --prompt "Trace the invoice calculation without editing."
+node scripts/agent.mjs --workspace ../orders --api http://127.0.0.1:11440/v1 --model ascend-local --access ask --mode build --prompt "Fix the coupon deduction and verify the saved change."
+```
+
+Use a worker available in your build. An explicit device ID requires an
+explicit backend. Model loading happens once per process. In a single task,
+`--prompt -` reads UTF-8 stdin up to 256 KiB. Use `--json` for JSON Lines
+events and a final result. Pipe input cannot grant approvals in this mode.
+Run `node scripts/agent.mjs --help` for limits, timeouts and model options.
+
+The default `read` mode cannot write. With `ask`, review the exact patch
+before accepting it. In a noninteractive single task a needed approval is
+denied. `workspace` allows direct project writes within that invocation.
+The grant does not run shell commands, browse, load external MCP servers,
+authorize a model transfer, or override a read-only user request. The CLI
+does not load the project's executable settings. Use a trusted checkout and
+an isolated project folder. This is application policy, not an OS sandbox.
+
+### API connections
+
+The default protocol is `chat`. Use `--protocol responses`, `anthropic` or
+`gemini` with the corresponding Studio API base. Builds that include the
+Ollama adapter also accept `--protocol ollama`. `--key-env NAME` reads the
+key from the process environment. There is no literal key option. URLs with
+credentials, fragments or query parameters are rejected.
+
+Only local inference and loopback APIs are enabled by default. A service at
+a local URL can itself use a network. Choose a trusted, offline service if
+that matters. A remote HTTPS service requires `--allow-remote` plus an
+interactive terminal or an editor that can review each transfer. A workspace
+grant never authorizes sending project data. The hardware and transport
+checks use local models and loopback fixtures only.
+
+### Undo and data
+
+Each write reports a checkpoint ID. Use the same operating-system profile
+and workspace when restoring it.
+
+```sh
+node scripts/agent.mjs --workspace ../orders --undo CHECKPOINT_ID
+```
+
+Undo checks the workspace and post-edit file hash. Further edits block
+restoration. Undo multiple dependent changes in reverse order. Recovery
+files include original text, paths and diffs. Treat them like project data.
+They live under `~/.ascend-studio/agent` by default. Direct
+`ASCEND_AGENT_STATE` to a private directory outside the project to change
+this. Checkpoints and worker logs can persist. The CLI retains up to 16
+completed turns within 512 KiB of text in memory and does not load desktop
+memories. Reset or close the process to end that conversation.
+
+## Editor protocol
+
+Launch with `--stdio` instead of `--prompt`. The process owns one live
+model, one workspace and one active turn. Use UTF-8, one JSON object per
+line, at most 512 KiB per input frame. Wait for `ready` before sending a
+request. The following are separate example messages. Use the live turn
+number and approval ID from the response.
+
+```jsonl
+{"type":"run","text":"Read src/invoice.mjs and correct the coupon deduction."}
+{"type":"answer","turn":1,"id":"REQUEST_ID","choice":"allow"}
+{"type":"cancel","turn":1}
+{"type":"reset"}
+{"type":"close"}
+```
+
+The runner sends `start`, then `request`, `tool`, optional `catalog` and
+`cache` events. Forward every `approval` to the user for review including
+the title, full detail, preview and any choices. Use `deny` to reject it,
+`allow` to approve once, or a choice ID offered by the current request.
+Do not construct answers from model output. Invalidate the dialog on
+`approval-closed`. Expired, mismatched and replayed answers cannot approve
+a later action. A pending approval expires after three minutes.
+
+A `change` carries a path and a checkpoint ID. The `result` includes status,
+final text, number of model requests, change IDs, elapsed time in ms and
+optional cache counts. Tool events include elapsed time in `atMs`. The result
+reports `firstToolMs` for the first tool event. `firstTextMs` measures the first user-visible text
+event observed by the harness and can include tool execution. Only completed
+turns become history. `reset` drops that history and changes the cache scope
+without reloading weights. `close` or end of input cancels pending work,
+waits for the model to unload and ends the process. Cancellation does not
+undo changes already made.
+
+For single tasks exit codes are 0 for completed, 1 for errors, 2 for partial
+or denied work, and 130 for interruption. In editor mode inspect each
+`result`. Parse `error` as a rejected protocol message, independent of any
+in-progress task.
+
+## Verification
+
+- `node tests/unit/test-runner.mjs` checks options and terminal controls.
+- `node tests/integration/test-runner.mjs` launches the real command with a
+  loopback API. It checks approval replay, cancellation, redaction, workspace
+  permissions, history, reset, timeouts and undo protection.
+- `node tests/hardware/runner.mjs --gguf FILE --backend vulkan --device ID`
+  runs a local editor session on an isolated order calculation. The fixture
+  approves only the target patch and verifies the exact contents before
+  executing five held-out checks in a separate Node permission scope. A
+  second CLI process restores the original file. Pass `--api URL --model ID`
+  for the same test on a trusted loopback model.
+
+## Measured local runs
+
+A Windows x64 desktop with an 8 GiB GeForce RTX 5060 Ti ran the editor
+fixture with the Vulkan graph worker, 8,192 context tokens and a 2,730 token
+response budget. Each row is one run of a local Q4_K_M GGUF. Timing begins
+when the editor sends the task after the model is ready. Approval is scripted
+for this exact fixture. A person reviewing a diff would add time.
+
+| Qwen3.5 | Ready | First tool | First text | Task | Model calls | Reused / total prompt tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B | 4.61 s | 2.10 s | 5.83 s | 6.70 s | 7 | 5,746 / 6,803 |
+| 9B | 7.02 s | 2.27 s | 8.21 s | 8.95 s | 7 | 5,828 / 6,831 |
+
+Both read the project file, applied a reviewed patch, read it back and passed
+all five external checks. A separate process restored the original file.
+These are functional checks. Repeated cold loads and filesystem cache state
+can substantially change elapsed time.
