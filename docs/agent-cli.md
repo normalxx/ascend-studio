@@ -14,6 +14,14 @@ node scripts/agent.mjs --workspace ../orders --gguf ./models/chat.gguf --backend
 node scripts/agent.mjs --workspace ../orders --api http://127.0.0.1:11440/v1 --model ascend-local --access ask --mode build --prompt "Fix the coupon deduction and verify the saved change."
 ```
 
+In a Windows distribution that includes the agent script you can also run
+the bundled Node executable from the installation directory. No global
+Node installation or PATH changes are needed.
+
+```powershell
+.\resources\runtime\node\node.exe .\resources\app\scripts\agent.mjs --help
+```
+
 Use a worker available in your build. An explicit device ID requires an
 explicit backend. Model loading happens once per process. In a single task,
 `--prompt -` reads UTF-8 stdin up to 256 KiB. Use `--json` for JSON Lines

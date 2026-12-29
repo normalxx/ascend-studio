@@ -10,8 +10,9 @@ import {AscendCore} from '../models/engine.mjs'
 import {readModelProfile} from '../models/gguf.mjs'
 import {apiRoutes,credential,normalize} from '../models/connections.mjs'
 import {modelLimits} from '../models/model-settings.mjs'
+import {cliRuntime} from '../platform/cli-runtime.mjs'
 
-const runtime=resolve(import.meta.dirname,'../../runtime')
+const runtime=cliRuntime()
 const inside=(base,path)=>{
   const part=relative(base,path)
   return !isAbsolute(part) && part!=='..' && !part.startsWith('..'+sep)
