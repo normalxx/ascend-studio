@@ -8,16 +8,53 @@ const bad=()=>{throw Error('Unsupported fixture. Use named ESM imports and direc
 
 // Use only explicit user-supplied workspace paths. A file or a reply
 // from a model cannot opt into evaluation or change the selected tests.
-export function testRequest(question) {
+function fileRequest(question) {
   if(typeof question!=='string'||question.length>1600||textOnlyRequest(question)||forbidsWrites(question))return
   if(!/修复|修正|更正|纠正|改正|修改|\b(?:fix|repair|correct|patch)\b/i.test(question) ||
     !/运行|执行|跑(?:通|一遍|一下)?|验证|复测|通过|\b(?:run|verify|pass|execute|retest)\b/i.test(question))return
   if(/[\r\n\\<>]|:\/\/|\.{2}\/|(?:^|[\s"'(])(?:[a-z]:|\/)|(?:不要|不用|无需|别|禁止|不准|不允许|避免|仅解释|演示|举例|示例|如何|怎么|帮我写提示词)|\b(?:without|not|no|example|explain|show|how|npm|shell|pnpm|yarn|bun|deno|terminal|vitest|jest)\b|命令|浏览器|联网|提交|安装|新建|重构|创建|测试框架/i.test(question))return
   const files=[...question.matchAll(/(?:^|[\s\p{Script=Han}"'\x60(,，、:：])((?:\.\/)?[\w-]+(?:[./][\w-]+)*\.[a-z]\w{0,11})(?=[\s\p{Script=Han}"'\x60),，、。.!！?？:：;；]|$)/giu)]
     .map(m=>m[1].replace(/^\.\//,''))
-  if(files.length!==2||!files.every(p=>p.length<=256 && /\.m?js$/i.test(p)))return
+  if(files.length<2||files.length>8||!files.every(p=>p.length<=256 && /\.m?js$/i.test(p)))return
+  return files
+}
+
+export function testRequest(question) {
+  const files=fileRequest(question)
+  if(files?.length!==2)return
   const path=files.find(p=>!testFile.test(p)),spec=files.find(p=>testFile.test(p))
   if(path && spec)return {path,spec}
+}
+
+// Multiple sources need an explicit list following the edit verb. Do not
+// turn a reference file ("using lib.mjs") into a writable target.
+export function projectRequest(question) {
+  const files=fileRequest(question)
+  if(!files||files.length<3||new Set(files.map(p=>p.toLowerCase())).size!==files.length)return
+  const paths=files.filter(p=>!testFile.test(p))
+  const specs=files.filter(p=>testFile.test(p))
+  if(!paths.length||!specs.length||paths.length>5||specs.length>3||
+    paths.some(p=>/(?:^|\/)(?:__tests__|tests?|specs?|node_modules|vendor|dist|build|coverage)(?:\/|$)/i.test(p)))return
+  const split=question.split(/修复|修正|更正|纠正|改正|修改|\b(?:fix|repair|correct|patch)\b/i)
+  if(split.length!==2)return
+  let rest=split[1]
+  for(const [i,path] of paths.entries()){
+    const found=rest.indexOf(path)
+    if(found<0)return
+    const joiner=rest.slice(0,found).replace(/["'\x60]|\.\//g,'').trim()
+    if(i===0?!!joiner:!/^(?:(?:,|，|、)\s*)?(?:and|和|与|以及|及)?$/i.test(joiner))return
+    rest=rest.slice(found+path.length)
+  }
+  if(/\bonly\s+(?:the\s+)?(?:first|second|one)\b|只改|只修改|仅修改|保持.{0,16}不变/i.test(question))return
+  return {paths,specs}
+}
+
+export function relativeSource(from,specifier,allowed) {
+  if(typeof specifier!=='string'||specifier.length>512||
+    !/^(?:\.\/|(?:\.\.\/)+)[\w-]+(?:[./][\w-]+)*\.m?js$/.test(specifier))bad()
+  const target=posix.join(posix.dirname(from),specifier)
+  if(!allowed.has(target))bad()
+  return target
 }
 
 // Parse the test as data. Never execute a test file, npm hook, import
@@ -41,7 +78,7 @@ function literal(n,depth=0) {
   return out
 }
 
-export function parseCases(runtime,{path,spec},text) {
+export function parseCases(runtime,{path,paths,spec},text) {
   if(Buffer.byteLength(text)>65536)bad()
   const {parseJavaScript}=require(join(runtime,'studio-tools/tools.cjs'))
   let nodes
@@ -58,11 +95,11 @@ export function parseCases(runtime,{path,spec},text) {
     const [value,want,message]=expr.arguments
     if(expr.arguments.length<2||expr.arguments.length>3||(message&&typeof literal(message)!=='string')||
       value.type!=='CallExpression'||value.optional||value.callee.type!=='Identifier')bad()
-    const name=imports.get(value.callee.name)
+    const {name,origin} = imports.get(value.callee.name)??{}
     const expected=literal(want)
     if(!name||(!/^deep/.test(fn.property.name)&&expected!==null&&typeof expected==='object'))bad()
     if(cases.length>=64||value.arguments.length>32)bad()
-    cases.push({name,args:value.arguments.map(item=>literal(item)),expected,line:node.loc.start.line})
+    cases.push({name,...(paths?{origin,spec}:{}),args:value.arguments.map(item=>literal(item)),expected,line:node.loc.start.line})
   }
   for(const node of nodes){
     if(node.type==='ImportDeclaration'){
@@ -75,10 +112,10 @@ export function parseCases(runtime,{path,spec},text) {
         if(test||node.specifiers.length!==1||!(first.type==='ImportDefaultSpecifier'||first.imported?.name==='test'))bad()
         test=first.local.name
       }else{
-        if(!/^\.\.?\//.test(id)||posix.join(posix.dirname(spec),id)!==path)bad()
+        const origin=relativeSource(spec,id,new Set(paths??[path]))
         for(const specifier of node.specifiers){
           if(specifier.type!=='ImportSpecifier'||!/^[a-zA-Z_$][\w$]{0,120}$/.test(specifier.imported.name??''))bad()
-          imports.set(specifier.local.name,specifier.imported.name)
+          imports.set(specifier.local.name,{name:specifier.imported.name,origin})
         }
       }
       continue

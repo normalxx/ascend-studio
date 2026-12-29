@@ -5,6 +5,7 @@ import {ownedProcess} from './process.mjs'
 import {readProject} from './project.mjs'
 import {maskSecrets} from './privacy.mjs'
 import {parseCases} from './test-cases.mjs'
+import {moduleInput} from './module-input.mjs'
 import {focusedEdit} from './focused-edit.mjs'
 
 // Small models often keep the same expression when an input field is
@@ -25,11 +26,16 @@ function inputFields(source,cases) {
   return fields.size?'Input fields missing from this implementation: '+[...fields].join(', ')+'.\n':''
 }
 
-class UnsupportedModule extends Error {}
+export class UnsupportedModule extends Error {}
 
 export async function evaluateCases(runtime,source,cases,signal) {
   signal.throwIfAborted()
-  const payload=JSON.stringify({source,cases})
+  let input
+  if(source instanceof Map){
+    try{input=moduleInput(runtime,source,cases)}
+    catch{throw new UnsupportedModule('Use synchronous ESM files with only relative imports inside the requested set. Every file must be reachable from the tests.')}
+  }else input={source,cases}
+  const payload=JSON.stringify(input)
   if(!cases.length||cases.length>64||Buffer.byteLength(payload)>384*1024)throw Error('Test input is too large.')
   const cwd=join(runtime,'studio-tools'),worker=join(cwd,'checks.cjs')
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(SystemRoot|windir)$/i.test(k)))
@@ -54,13 +60,17 @@ export async function evaluateCases(runtime,source,cases,signal) {
     if(!Array.isArray(results)||results.length!==cases.length||
        !results.every(r=>typeof r?.pass==='boolean' && (r.pass||typeof r.actual==='string')))
       throw Error('Local checks stopped. Only standalone synchronous functions with JSON results are supported.')
-    const failures=[]
+    const failures=[],examples=new Map()
     for(const [i,r] of results.entries())if(!r.pass){
-      const {line,name,args,expected}=cases[i]
+      const {line,name,args,expected,spec}=cases[i]
       const clip=x=>JSON.stringify(x).slice(0,150)
-      failures.push(maskSecrets('L'+line+' '+name+' args '+clip(args)+' expected '+clip(expected)+' got '+r.actual))
+      const issue=maskSecrets((spec?spec+':':'')+'L'+line+' '+name+' args '+clip(args)+' expected '+clip(expected)+' got '+r.actual)
+      failures.push(issue)
+      if(!examples.has(spec))examples.set(spec,issue)
     }
-    return {passed:cases.length-failures.length,total:cases.length,failures:failures.slice(0,3)}
+    // Keep the first example of each failing suite before filling extra slots.
+    const excerpt=[...new Set([...examples.values(),...failures])].slice(0,3)
+    return {passed:cases.length-failures.length,total:cases.length,failures:excerpt}
   }finally{
     clearTimeout(timeout)
     signal.removeEventListener('abort',stop)

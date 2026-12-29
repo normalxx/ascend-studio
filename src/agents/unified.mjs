@@ -52,7 +52,8 @@ export function member({ id, profile, key, active, limits, sessionId, preference
   }
 }
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
-import {testRequest} from '../core/test-cases.mjs'
+import {testRequest,projectRequest} from '../core/test-cases.mjs'
+import {checkedProject} from './checked-project.mjs'
 import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
 
@@ -643,7 +644,9 @@ export function openUnified(o) {
       flow.answeredBy=primary.model
     }
     const independent=independentReview(q)
-    const checked=!independent && !restricted && effective==='build' && primary.local && !primary.account && testRequest(q)
+    const localRepair=!independent && !restricted && effective==='build' && primary.local && !primary.account
+    const project=localRepair && projectRequest(q)
+    const checked=project || localRepair && testRequest(q)
     const team =
       !checked && needsTeam(q) &&
       budget >= 4 &&
@@ -727,7 +730,7 @@ export function openUnified(o) {
     flow.privateContext = memories.some((m) => !m.shared) ||
       privateAllowed && localHistory.some(m=>!m.localOnly && m.privateContext)
     flow.phase = team ? 'planning' : 'direct'
-    if (!team && needsTeam(q))
+    if (!team && !checked && needsTeam(q))
       flow.warnings.push(primary.local?'本轮由本机独立回答 · 上下文或预算不足。':'本轮由主模型独立回答 · 上下文或预算不足。')
     publish()
     try {
@@ -743,6 +746,17 @@ export function openUnified(o) {
         }
         delete flow.kind
         delete flow.plan
+      }
+      if(project){
+        flow.kind='project'
+        const result=await checkedProject({...o,question:q,flow,publish,signal,primary,notify,ask,
+          width,identity,lanes:authorsPool.filter(gate.available),
+          parallel:o.parallelEdits!==false && /并行|分工|协作|并发|多模型|\b(?:parallel|concurrently|collaborate)\b/i.test(q),
+          remaining:()=>budget-spent,
+          generate:(m,system,input,task)=>invoke(m,'develop',input,{system,task,mode:'chat',limit:1}),
+        },project)
+        flow.phase=result.status
+        return result
       }
       if (!checked && !offline && !restricted && projectIntent(q, effective) && o.parallelEdits !== false) {
         return await develop({

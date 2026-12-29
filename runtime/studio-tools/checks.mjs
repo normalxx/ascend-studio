@@ -1,5 +1,6 @@
 // Runs only in an isolated child. Never evaluate project strings in Node.
-// No host callbacks, module loader, WASI or workspace path enter the guest.
+// No filesystem loader, host functions, WASI or workspace path enter the guest.
+// A multi-module check can resolve preloaded strings only.
 import {newQuickJSWASMModuleFromVariant} from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
 import {isDeepStrictEqual} from 'node:util'
@@ -40,7 +41,7 @@ const bridge=`(()=>{
   }
 })()`
 
-async function verify({source,cases}) {
+async function verify({source,cases,modules}) {
   const engine=await newQuickJSWASMModuleFromVariant(variant.default||variant)
   const ctx=engine.newContext()
   const end=performance.now()+900
@@ -51,7 +52,16 @@ async function verify({source,cases}) {
   let call,mod
   try{
     call=ctx.evalCode(bridge)
+    if(modules){
+      if(!Array.isArray(modules)||modules.length>5)throw Error()
+      const files=new Map(modules.map((v,i)=>['part'+i,v]))
+      ctx.runtime.setModuleLoader(id=>{
+        if(!files.has(id))throw Error('Unavailable module')
+        return files.get(id)
+      })
+    }
     mod=ctx.evalCode(source,'subject.mjs',{type:'module'})
+    if(modules)ctx.runtime.removeModuleLoader()
     if(call.error||mod.error)return {error:'module'}
     for(const item of cases){
       if(performance.now()>=end)return {error:'limit'}
