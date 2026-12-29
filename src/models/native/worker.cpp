@@ -27,6 +27,23 @@
 #include <fcntl.h>
 #include <io.h>
 #endif
+// This worker owns the entire process. Configure the dispatch once,
+// before creating any inference or CPU threads.
+static int row_span=-1;
+#ifdef ASCEND_EXPERT_ROWS
+extern "C" void ascend_schedule_rows(int);
+extern "C" unsigned ascend_completed_rows();
+static void configure_rows() {
+    const auto p=std::getenv("ASCEND_GRAPH_ROWS");
+    if (std::getenv("GGML_CPU_TILED_MM_FORCE"))return;
+    if (!p || std::strcmp(p,"auto")==0)row_span=0;
+    else for(int i=16;i<=1024;i*=2)if(std::to_string(i)==p)row_span=i;
+    ascend_schedule_rows(row_span);
+}
+#else
+static unsigned ascend_completed_rows(){ return 0; }
+#endif
+
 static constexpr size_t snapshot_limit = 192 * 1024 * 1024;
 
 using json = nlohmann::json;
@@ -278,7 +295,7 @@ struct Graph {
               {"expert",{{"mode",layout},{"hostGroups",partition.host},{"deviceGroups",partition.gpu},
                   {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
                   {"cacheMiB",cache_mib.load()},{"weightsMiB",partition.weights/ExpertLayout::mib}}},
-              {"threads",cp.n_threads}, {"pool",attached?poll:-1},
+              {"rowSpan",row_span},{"threads",cp.n_threads}, {"pool",attached?poll:-1},
               {"mtpDepth",head.depth()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
@@ -453,6 +470,7 @@ struct Graph {
     }
 
     void generate(const json & req, int id, const std::vector<uint8_t> & disk) {
+        const unsigned row_start=ascend_completed_rows();
         using millis = std::chrono::duration<double,std::milli>;
         auto tokens = encode(req);
         if (req.at("type") == "count") {
@@ -600,6 +618,7 @@ struct Graph {
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
+                           {"expert_row_ops",ascend_completed_rows()-row_start},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
                            {"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
                            {"lookup_max",width},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
@@ -674,6 +693,9 @@ static int serve(bool probe) {
 }
 
 int main(int argc, char ** argv) {
+#ifdef ASCEND_EXPERT_ROWS
+    configure_rows();
+#endif
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);

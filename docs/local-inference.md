@@ -319,3 +319,25 @@ Qwen3.5 稠密模型在 CPU、独显全量加载的 CUDA 和 Vulkan 上自动评
 5. 「重启后复用本机 KV」默认关闭。启用后，符合条件的会话可保存加密快照，关闭时清理该会话的快照。前缀至少 256 个 token，单份最多 192 MiB，保留预算 2 GiB，预留可用空间 3 GiB。模型、设备、工作区、授权或提示变化都可能使快照失效。缓存损坏时重新计算。
 6. Windows 专用专家引擎的临时日志可能含本地模型路径。正常关闭最后一个进程时，Studio 清理本次创建且仍归它管理的私有日志，并把新的进程事件日志移入应用数据目录。旧文件、锁定文件和异常退出的日志可能保留。分享前请检查个人信息。
 7. 运行上面的三项硬件测试，核实设备、实际放入 GPU 的层数、生成、工具调用、取消恢复、不同会话隔离和重启后命中。读取磁盘和加载模型耗时需另计。Mac 构建与真机测试请按[独立步骤](../src/platform/macos/README.md)执行。
+
+## Small expert batches
+
+The CPU worker shares a row queue across active experts. A job owns
+complete dot products for a contiguous range of output rows. The original
+function still computes each dot and applies scales. The scheduler skips
+NUMA, fewer than two active experts or threads, more than 128 active
+experts, and batches with eight or more positions. It also defers to the
+original dispatcher when the upstream tiled implementation is forced.
+
+`ASCEND_GRAPH_ROWS=auto` starts at 256 rows per job and halves the span
+for small workloads. A power of two between 16 and 1024 sets another
+ceiling. Use `off` for the original dispatch. The graph worker reports the
+ceiling in `/props` as `rowSpan` (0 auto, -1 off). The per-request
+`timings.expert_row_ops` counts actual matrix dispatches, not tokens.
+The CMake integration checks the CPU file digest before generating a local
+build copy. An unrecognized source uses its original CPU dispatch.
+`-DASCEND_EXPERT_ROWS=OFF` also disables the adaptation at build time.
+
+多专家混合推理时，CPU 线程可以一起处理当前激活的专家。单个输出行不会拆给不同线程。
+默认按任务量调整每批行数。可用 `ASCEND_GRAPH_ROWS=off` 做同程序对照，检查
+`timings.expert_row_ops` 确认本次请求是否实际使用。见[同条件实测](gguf-verification.md)。

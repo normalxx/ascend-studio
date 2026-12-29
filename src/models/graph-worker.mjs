@@ -70,6 +70,8 @@ export async function* graphFrames(source) {
 // draft. A legacy worker may omit them but never report a partial triplet.
 export function verifyDraftTimings(t,info,eligible) {
   const int=n=>Number.isSafeInteger(n)&&n>=0
+  if(t.expert_row_ops!=null&&(!int(t.expert_row_ops)||t.expert_row_ops>0xffffffff||
+      (t.expert_row_ops&&!(info.rowSpan>=0))))throw Error('Invalid expert dispatch counter')
   const max=eligible?info.lookahead??0:0
   const width=t.lookup_max??0
   if(!int(width)||width>max)throw Error('Invalid lookup budget')
@@ -152,6 +154,10 @@ export class GraphWorker {
       if (ready.lookahead != null) {
         if (![0,lookahead].includes(ready.lookahead)) throw Error('Invalid worker rollback budget')
         this.info.lookahead=ready.lookahead
+      }
+      if(ready.rowSpan!=null){
+        if(![-1,0,16,32,64,128,256,512,1024].includes(ready.rowSpan))throw Error('Invalid CPU row limit')
+        this.info.rowSpan=ready.rowSpan
       }
       if(ready.threads!=null){
         if(!Number.isInteger(ready.threads)||ready.threads<1||ready.threads>32||![-1,pool].includes(ready.pool))

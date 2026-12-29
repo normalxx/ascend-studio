@@ -91,4 +91,8 @@ for(const changed of [{predicted_n:6},{lookup_max:9},{lookup_trials:0},{mtp_acce
   assert.throws(()=>verifyDraftTimings({...telemetry,...changed},info,true))
 assert.throws(()=>verifyDraftTimings(telemetry,{lookahead:8},true))
 assert.throws(()=>verifyDraftTimings(telemetry,info,false))
+verifyDraftTimings({predicted_n:1,expert_row_ops:120},{rowSpan:0},false)
+verifyDraftTimings({predicted_n:1,expert_row_ops:0},{rowSpan:-1},false)
+for(const [span,n] of [[0,-1],[0,2**32],[0,0.5],[-1,1],[undefined,1]])
+  assert.throws(()=>verifyDraftTimings({predicted_n:1,expert_row_ops:n},{rowSpan:span},false))
 console.log('PASS sliding-window KV geometry, bounded MoE placement and draft counters')

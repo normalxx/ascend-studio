@@ -97,6 +97,37 @@ gave the same answers at 22.58 tokens/s. The five-group configuration above
 was faster than the four-group draft configuration on that task. Embedded
 MTP stays opt-in.
 
+### CPU expert scheduling follow-up
+
+The first embedded-head results above predate the row queue. We then
+changed only CPU dispatch, retaining complete row reductions. These runs
+used the same machine, original GGUF, 8,192 context, resident cap, GPU
+sampler, nine threads and warm-up protocol. The development build targeted
+SM 120 and its SHA-256 was
+`2f02bd6ef01a415fce5d5928f45d47c2148065bc5c9a0bd1d53e83f9bd818e3e`.
+
+To isolate scheduling, run the same worker with `--rows-pair` and the
+flags below. `--mtp` requires `ASCEND_GRAPH_MTP=2`. Remove this variable
+for the other rows. The test disables and enables the row queue in opposite
+orders and requires zero and positive dispatch counters respectively.
+Each row has identical input lengths, output hashes and expert placements
+across both modes. Times below include input processing.
+
+| 35B model | Extra flags | Output total | Standard tok/s | Shared queue tok/s | Scheduled matrix operations |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen4 | `--mtp` | 826 | 30.70 | 33.83 | 38,232 |
+| Qwen4 | `--mtp`, rotation 1 | 826 | 32.01 | 33.94 | 38,232 |
+| Qwen4 | `--mtp --moe` | 794 | 32.88 | 33.15 | 4,320 |
+| Qwen4 | `--moe --ordinary` | 864 | 27.53 | 28.26 | 89,880 |
+| Qwen3.6 | `--moe --ordinary` | 860 | 31.73 | 31.98 | 80,586 |
+| Qwen3.6 | `--moe` | 794 | 34.97 | 35.24 | 7,722 |
+
+The ordinary runs without a draft used 33, 31 and 34 input tokens.
+Outputs were 112, 223 and 97 for Qwen4, and 116, 155 and 159 for Qwen3.6.
+Use `ASCEND_COMPARE_ROTATION=1` to change the starting order. Small differences
+are within plausible run-to-run variation. Repetitive edits benefit mostly
+from verified continuation. Do not compare across rows with different output.
+
 ### Prompt limits and switching clients
 
 Run `node tests/hardware/context-window.mjs <file.gguf>` with

@@ -18,7 +18,9 @@ import {prompts as repeated,expected,holdout,revisions} from './lookup-fixture.m
 import {chatPrompt} from '../../src/models/qwen4-chat.mjs'
 
 const file=resolve(process.argv[2] || process.env.ASCEND_GGUF)
-const reference=resolve(process.env.ASCEND_STOCK_SERVER)
+const rowsPair=process.argv.slice(3).includes('--rows-pair')
+const rowsValue=process.env.ASCEND_GRAPH_ROWS||'auto'
+const reference=rowsPair?undefined:resolve(process.env.ASCEND_STOCK_SERVER)
 const profile=await readModelProfile(file)
 const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
 const ctx=8192, threads=Math.min(12,Math.max(1,Math.floor(cpus().length/2)))
@@ -32,7 +34,11 @@ if(flags.includes('--mtp')){
   assert.equal(profile.architecture,'qwen4exp')
 }else assert.ok(!Number(process.env.ASCEND_GRAPH_MTP),'Use --mtp for draft comparisons')
 const experts=!!mtp||flags.includes('--moe')
-const transfer=flags.includes('--moe')||revised||flags.includes('--holdout')
+if(rowsPair){
+  assert.ok(experts&&!flags.includes('--mtp-pair'),'Use --rows-pair with --moe or --mtp')
+  assert.match(rowsValue,/^(auto|16|32|64|128|256|512|1024)$/)
+}
+const transfer=!flags.includes('--ordinary')&&(flags.includes('--moe')||revised||flags.includes('--holdout'))
 const tasks=experts?[revisions[1],holdout[1]]:revised?revisions:holdout
 let placement
 if(experts){
@@ -102,7 +108,8 @@ async function stock(mode) {
     throw Error('Reference server startup timed out')
   }catch(e){await close();throw e}
 }
-async function ascend() {
+async function ascend(dispatch='ascend') {
+  if(rowsPair)process.env.ASCEND_GRAPH_ROWS=dispatch==='standard-rows'?'off':rowsValue
   const core=new AscendCore(runtime,dir,()=>{})
   try {
     const engine=await core.start({...profile,device},'cuda',ctx)
@@ -114,11 +121,13 @@ async function ascend() {
       if(placement)assert.deepEqual(plan,placement,'Free memory changed the placement')
       else placement=plan
     }
+    if(rowsPair)assert.equal(engine.tuning.rowSpan,
+      dispatch==='standard-rows'?-1:rowsValue==='auto'?0:Number(rowsValue))
     return {endpoint:engine.endpoint,layers:engine.tuning.layers,close:()=>core.close()}
   }catch(e){await core.close();throw e}
 }
 async function sample({endpoint,layers},mode,content,index) {
-  const own=mode==='ascend'
+  const own=mode==='ascend'||mode==='standard-rows'
   const messages=[{role:'user',content}]
   const prompt=chatPrompt({messages}).text
   const body={temperature:0,seed:123,stream:true,...(own ?
@@ -145,6 +154,10 @@ async function sample({endpoint,layers},mode,content,index) {
   assert.equal(t.cache_n??0,0)
   if(own){
     assert.equal(t.backend_sampled_n,t.predicted_n)
+    if(rowsPair&&index>=0){
+      if(mode==='standard-rows')assert.equal(t.expert_row_ops,0)
+      else assert.ok(t.expert_row_ops>0,'Expected CPU expert row dispatch')
+    }
     if(mtp && index>=0){
       assert.equal(t.mtp_failures,0)
       assert.ok(t.mtp_offered>0 && t.mtp_accepted<=t.mtp_offered)
@@ -157,7 +170,7 @@ async function sample({endpoint,layers},mode,content,index) {
   else if(records && index>=0)assert.deepEqual(JSON.parse(text),expected)
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
     first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,placement,
-    offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
+    expertRowOps:t.expert_row_ops,offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
     ...(mtp && own ? {mtp,mtpOffered:t.mtp_offered,mtpAccepted:t.mtp_accepted,deviceRows:t.mtp_device_rows}:{}),
     depth:own?t.lookup_max:mode==='draft-mtp'?mtp:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
@@ -176,13 +189,13 @@ try{
   // only equally configured MTP runs, never a plain-decode baseline.
   const pair=flags.includes('--mtp-pair')
   if(pair)assert.ok(mtp,'Use --mtp-pair together with --mtp')
-  const modes=pair?['draft-mtp','ascend']:
+  const modes=rowsPair?['standard-rows','ascend']:pair?['draft-mtp','ascend']:
     [mtp?'draft-mtp':records?'ngram':'reference','ascend','reference-device']
   assert.ok(Number.isInteger(offset) && offset>=0 && offset<modes.length)
   const forward=[...modes.slice(offset),...modes.slice(0,offset)]
   const sequence=[...forward,...forward.slice().reverse()]
   for(const name of sequence){
-    const server=name==='ascend'?await ascend():await stock(name)
+    const server=rowsPair||name==='ascend'?await ascend(name):await stock(name)
     try {
       await sample(server,name,'What is 31 + 48? Give the number only.',-1)
       for(const [index,content] of prompts.entries())results.push(await sample(server,name,content,index))
