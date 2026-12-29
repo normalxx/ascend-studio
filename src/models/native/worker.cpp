@@ -2,6 +2,9 @@
 #include "llama.h"
 #include "continuation.hpp"
 #include "expert-reader.hpp"
+#include "cpu-team.hpp"
+#include "embedded-head.hpp"
+#include "prefix-bank.hpp"
 #ifdef ASCEND_GRAPH_OPENCL
 #include "opencl-memory.hpp"
 #endif
@@ -124,13 +127,17 @@ struct Graph {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
     // The context borrows this chain. Destroy the context before its sampler.
+    CpuTeam team;
     Sampler greedy{nullptr, llama_sampler_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
+    EmbeddedHead head{stopped};
     const llama_vocab * vocab = nullptr;
     int context = 0;
     int lookahead = 0;
     bool qwen = false, gemma4 = false, reusable = false, hybrid = false;
     std::vector<uint8_t> snapshot;
+    PrefixBank bank;
+    int cache_point = 0;
     int checkpoint = 0;
     std::string scope;
     std::vector<llama_token> previous;
@@ -173,6 +180,7 @@ struct Graph {
         if (cpu_only ? mp.n_gpu_layers != 0 : mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
         auto path = init.at("path").get<std::string>();
         std::string layout = "layers";
+        int offered_head=0;
         if (!cpu_only && mp.n_gpu_layers>0 && init.contains("expert")) {
             const auto & request=init.at("expert");
             const auto budget=request.at("budgetMiB").get<int64_t>();
@@ -180,8 +188,22 @@ struct Graph {
             ggml_backend_dev_memory(devices[0],&free_bytes,&total_bytes);
             if (budget>0 && budget<int64_t(free_bytes/ExpertLayout::mib)) {
                 const auto mode=request.at("mode").get<std::string>();
-                partition=read_expert_plan(path,request.at("shards").get<int>(),
-                                           uint64_t(budget)*ExpertLayout::mib,mode);
+                const int shards=request.at("shards").get<int>();
+                if (init.contains("head") && std::strcmp(backend,"cuda")==0 && mode=="resident") {
+                    const auto & offer=init.at("head");
+                    const int depth=offer.value("depth",0);
+                    const int extra=offer.value("overheadMiB",0);
+                    if (depth>=1 && depth<=4 && depth<=init.value("lookahead",0) &&
+                        extra>=256 && extra<budget && context<=32768) {
+                        partition=read_expert_plan(path,shards,uint64_t(budget-extra)*ExpertLayout::mib,mode,true);
+                        if (partition) {
+                            mp.load_mtp=true;
+                            offered_head=depth;
+                        }
+                    }
+                }
+                if (!partition)
+                    partition=read_expert_plan(path,shards,uint64_t(budget)*ExpertLayout::mib,mode);
                 if (partition) {
                     layout=mode;
                     overrides[0]={partition.pattern.c_str(),ggml_backend_cpu_buffer_type()};
@@ -218,7 +240,10 @@ struct Graph {
         cp.offload_kqv = !cpu_only;
         cp.n_batch = 512;
         cp.n_ubatch = 256;
-        cp.n_threads = cp.n_threads_batch = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 12);
+        const int cores=std::max(1,int(std::thread::hardware_concurrency()));
+        const int requested=init.value("threads",0);
+        cp.n_threads=cp.n_threads_batch=requested>=1 && requested<=std::min(32,cores) ?
+            requested : std::clamp(cores/2,1,12);
         cp.abort_callback = [](void *) -> bool { return stopped.load(); };
         const int depth = init.value("lookahead",0);
         if (depth >= 2 && depth <= ContinuationIndex::maximum &&
@@ -241,6 +266,10 @@ struct Graph {
         }
         if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
         if (partition.cache && !cache_mib.load()) throw std::runtime_error("offload");
+        if (offered_head && (std::strcmp(arch,"qwen4exp")!=0 || lookahead<offered_head ||
+            !head.start(model.get(),cp,offered_head))) throw std::runtime_error("allocate");
+        const int poll=init.value("pool",-1);
+        const bool attached=poll>=0 && team.start(ctx.get(),cp.n_threads,poll);
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
         reusable = llama_get_memory(ctx.get()) && (hybrid ||
             (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
@@ -249,7 +278,8 @@ struct Graph {
               {"expert",{{"mode",layout},{"hostGroups",partition.host},{"deviceGroups",partition.gpu},
                   {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
                   {"cacheMiB",cache_mib.load()},{"weightsMiB",partition.weights/ExpertLayout::mib}}},
-              {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
+              {"threads",cp.n_threads}, {"pool",attached?poll:-1},
+              {"mtpDepth",head.depth()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
     // Tokenize template delimiters as control tokens. User content, including
@@ -357,6 +387,8 @@ struct Graph {
     }
 
     void clear() {
+        head.clear();
+        cache_point = 0;
         checkpoint = 0;
         snapshot.clear();
         scope.clear();
@@ -366,7 +398,7 @@ struct Graph {
 
     // Snapshot the exact sequence before its final prompt token, including the
     // attention cache and recurrent/indexer state. Never trust a partial prefix.
-    int restore_disk(const std::vector<uint8_t> & data, const std::vector<llama_token> & prompt) {
+    int restore_prefix(const std::vector<uint8_t> & data, const std::vector<llama_token> & prompt) {
         uint32_t n = 0;
         if (data.size() <= sizeof(n)) return 0;
         std::memcpy(&n, data.data(), sizeof(n));
@@ -383,15 +415,38 @@ struct Graph {
         return 0;
     }
 
-    void send_checkpoint(int id, const std::vector<llama_token> & prompt, uint32_t n) {
-        // Only the parent sees the binary frame. It owns storage, encryption and quotas.
-        const size_t offset = sizeof(n) + n*sizeof(llama_token);
+    size_t prefix_size(uint32_t n) {
+        const size_t offset = sizeof(n)+size_t(n)*sizeof(llama_token);
+        if (!n || offset>=snapshot_limit) return 0;
         const size_t bytes = llama_state_seq_get_size(ctx.get(),0);
-        if (!bytes || bytes > snapshot_limit-offset) return;
-        std::vector<uint8_t> data(offset+bytes);
+        if (!bytes || bytes>snapshot_limit-offset) return 0;
+        return offset+bytes;
+    }
+
+    bool save_prefix(std::vector<uint8_t> & data,const std::vector<llama_token> & prompt,uint32_t n) {
+        const size_t offset = sizeof(n)+size_t(n)*sizeof(llama_token);
+        if (n>prompt.size() || data.size()<=offset || stopped ||
+            llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0)!=int(n)-1) return false;
+        const size_t bytes = data.size()-offset;
         std::memcpy(data.data(), &n, sizeof(n));
         std::memcpy(data.data()+sizeof(n), prompt.data(), offset-sizeof(n));
-        if (llama_state_seq_get_data(ctx.get(),data.data()+offset,bytes,0) != bytes) return;
+        return llama_state_seq_get_data(ctx.get(),data.data()+offset,bytes,0)==bytes;
+    }
+
+    void park(size_t in_flight) {
+        const int n=cache_point;
+        if (n<256 || n>=int(previous.size()) || stopped) return;
+        if (hybrid && (checkpoint!=n || restore_recurrent(n)!=n)) return;
+        if (!llama_memory_seq_rm(llama_get_memory(ctx.get()),0,n,-1)) return;
+        bank.put(scope,prefix_size(n),in_flight,[&](auto & bytes){
+            return save_prefix(bytes,previous,n);
+        });
+    }
+
+    void send_checkpoint(int id, const std::vector<llama_token> & prompt, uint32_t n) {
+        // Only the parent sees the binary frame. It owns storage, encryption and quotas.
+        std::vector<uint8_t> data(prefix_size(n));
+        if (!save_prefix(data,prompt,n)) return;
         emit({{"type","checkpoint"},{"id",id},{"size",data.size()}});
         std::cout.write(reinterpret_cast<const char *>(data.data()),std::streamsize(data.size()));
         std::cout.flush();
@@ -404,13 +459,28 @@ struct Graph {
             emit({{"type","count"}, {"id",id}, {"tokens",tokens.size()}});
             return;
         }
-        const int limit = req.at("max").get<int>();
         const int count = int(tokens.size());
-        if (limit < 1 || limit > context-count) throw std::runtime_error("context");
+        // A generation budget is a ceiling. Preserve every input token and
+        // report length if generation consumes the remaining window.
+        const int limit = std::min(req.at("max").get<int>(),context-count);
+        if (limit < 1) throw std::runtime_error("context");
         const auto begin = clock_type::now();
+        CpuTeam::Idle idle{team};
         const float temp = req.at("temperature").get<float>();
         select_sampling(temp <= 0);
         const auto next = req.value("scope", std::string());
+        // Studio sessions and anonymous calls never enter the client bank.
+        // The parent only sends nonzero capacity for explicit loopback keys.
+        const int mib = reusable && next.rfind("client-",0)==0
+            ? std::clamp(req.value("client_mib",0),0,256) : 0;
+        bank.set_limit(size_t(mib)*1024*1024);
+        std::vector<uint8_t> parked;
+        if (mib && scope!=next) {
+            parked=bank.take(next);
+            if (scope.rfind("client-",0)==0) {
+                try {park(parked.size());} catch (const std::exception &) {}
+            }
+        }
         int keep = 0;
         if (reusable && !next.empty() && scope == next) {
             // The last input token has to be decoded again to obtain its logits.
@@ -420,20 +490,30 @@ struct Graph {
         }
         if (!keep) clear();
         const int restored = reusable && !next.empty() && !keep && !disk.empty()
-            ? restore_disk(disk,tokens) : 0;
-        keep += restored;
+            ? restore_prefix(disk,tokens) : 0;
+        const int memory_hit = !keep && !restored && !parked.empty()
+            ? restore_prefix(parked,tokens) : 0;
+        std::vector<uint8_t>().swap(parked);
+        keep += restored+memory_hit;
+        const int width = temp <= 0 && req.value("allow_lookup",false) ? lookahead : 0;
+        // Prefix checkpoints on disk contain the target state only.
+        head.begin(ctx.get(),keep,width>0 && !restored && !memory_hit && limit>1);
         const auto threshold = req.value("checkpoint_min",0);
         const bool saving = reusable && !next.empty() && threshold>0 && count>threshold;
         auto decode = [&](llama_token * data, int size) {
             if (stopped) throw std::runtime_error("cancel");
             if (llama_decode(ctx.get(), llama_batch_get_one(data, size)) != 0)
                 throw std::runtime_error(stopped ? "cancel" : "decode");
+            head.commit(ctx.get(),data,size);
         };
         const int boundary = (saving || (hybrid && reusable && !next.empty() && count>1)) ? count-1 : count;
         for (int pos = keep; pos < boundary; pos += 512)
             decode(tokens.data()+pos, std::min(512, boundary-pos));
         if (boundary < count) {
-            if (hybrid && (keep < boundary || checkpoint != boundary)) save_recurrent(boundary);
+            if (hybrid && (keep < boundary || checkpoint != boundary)) {
+                save_recurrent(boundary);
+                head.save();
+            }
             if (saving && !stopped && (keep < boundary || (!restored && !req.value("persisted",false)))) {
                 try { send_checkpoint(id,tokens,boundary); } catch (const std::exception &) {}
             }
@@ -452,7 +532,6 @@ struct Graph {
         llama_synchronize(ctx.get());
         const auto filled = clock_type::now();
         int generated = 0, device_samples = 0;
-        const int width = temp <= 0 && req.value("allow_lookup",false) ? lookahead : 0;
         ContinuationIndex draft;
         auto pick = [&](int i) {
             auto token = greedy ? llama_get_sampled_token_ith(ctx.get(), i) : LLAMA_TOKEN_NULL;
@@ -476,7 +555,10 @@ struct Graph {
             // Reserve one final token so every accepted guess has a successor.
             std::array<llama_token,ContinuationIndex::maximum+1> feed{};
             feed[0] = prediction.first;
-            const int n = width ? draft.propose(tokens,std::min(width,limit-generated-1),feed.data()+1) : 0;
+            const int room=std::min(width,limit-generated-1);
+            const int matches=width?draft.propose(tokens,room,feed.data()+1):0;
+            if (matches || room<=0) head.flush(ctx.get());
+            const int n=matches?matches:head.propose(prediction.first,room,feed.data()+1,vocab);
             if (!n) {
                 decode(feed.data(),1);
                 prediction = pick(-1);
@@ -495,7 +577,9 @@ struct Graph {
                 tokens.push_back(prediction.first);
                 ++kept;
             }
-            draft.observe(n,kept,int(tokens.size()));
+            if (matches) draft.observe(n,kept,int(tokens.size()));
+            else head.accepted+=kept;
+            head.commit(ctx.get(),feed.data(),kept+1,!matches);
             if (kept < n && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,int(tokens.size()),-1)) {
                 // Never continue using state containing a rejected token.
                 ++draft.resets;
@@ -507,13 +591,17 @@ struct Graph {
         }
         if (stopped) throw std::runtime_error("cancel");
         if (reusable && !next.empty()) {
+            head.flush(ctx.get());
+            cache_point=mib ? count-1 : 0;
             scope = next;
             previous = std::move(tokens);
         } else clear();
         const double pre = millis(filled-begin).count();
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
-              {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"predicted_n",generated},{"backend_sampled_n",device_samples},
+              {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
+                           {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
+                           {"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
                            {"lookup_max",width},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
                            {"lookup_offered",draft.proposed},{"lookup_accepted",draft.accepted},
                            {"prompt_ms",pre},{"predicted_ms",gen},
@@ -533,8 +621,9 @@ static int serve(bool probe) {
     if (!std::getline(std::cin,line)) return 1;
     auto init=json::parse(line);
     auto owner=std::make_unique<Graph>();
-    try {
+    for (;;) try {
         owner->start(init);
+        break;
     } catch (const std::runtime_error & error) {
         // Release the entire failed placement before one ordinary layer
         // attempt. Preserve the selected backend, adapter and context.
@@ -543,11 +632,14 @@ static int serve(bool probe) {
         owner.reset();
         offloaded=0;
         cache_mib=0;
-        init.erase("expert");
-        init.erase("lookahead");
-        std::fputs("Expert placement unavailable, retrying ordinary layers\n",stderr);
+        if (init.erase("head")) {
+            std::fputs("Embedded MTP unavailable, retrying target only\n",stderr);
+        } else {
+            init.erase("expert");
+            init.erase("lookahead");
+            std::fputs("Expert placement unavailable, retrying ordinary layers\n",stderr);
+        }
         owner=std::make_unique<Graph>();
-        owner->start(init);
     }
     auto & graph=*owner;
     std::thread task;

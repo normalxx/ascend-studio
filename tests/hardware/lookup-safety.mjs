@@ -19,6 +19,24 @@ try{
   const engine=await core.start({...profile,device},backend,8192)
   const depth=engine.tuning.lookahead
   assert.ok(depth>=2 && depth<=8,'Choose a supported model and leave room for verification')
+  const mtp=Number(process.env.ASCEND_GRAPH_MTP||0)
+  if(mtp){
+    assert.equal(engine.tuning.mtpDepth,mtp)
+    assert.equal(engine.mtp,true)
+  }
+  const checkMtp=(t,enabled=true)=>{
+    if(!mtp)return
+    assert.equal(t.mtp_failures,0)
+    if(!enabled){
+      assert.equal(t.mtp_offered,0)
+      assert.equal(t.mtp_device_rows,false)
+    }else{
+      if(t.predicted_n>2)assert.ok(t.mtp_rounds>0 && t.mtp_offered>0)
+      assert.ok(t.mtp_accepted>=0 && t.mtp_accepted<=t.mtp_offered)
+      assert.ok(t.mtp_offered<=t.mtp_rounds*mtp)
+      assert.equal(t.lookup_resets,0)
+    }
+  }
   const request=(body,session=1,route='chat/completions',signal=AbortSignal.timeout(90000))=>
     fetch(engine.endpoint+'/v1/'+route,{method:'POST',signal,headers:{
       'content-type':'application/json','x-ascend-cache-scope':scope(session)},
@@ -27,6 +45,7 @@ try{
     const r=await request({messages:[{role:'user',content}],max_tokens:124,...extra},session)
     const data=await r.json()
     assert.ok(r.ok,data.error?.message)
+    checkMtp(data.timings,!extra.tools && !extra.temperature)
     return data
   }
   const original=await chat(prompts[2])
@@ -37,10 +56,18 @@ try{
   const repeated=await chat(prompts[2])
   assert.equal(repeated.timings.cache_n,original.timings.prompt_n-1)
   assert.equal(repeated.choices[0].message.content,original.choices[0].message.content)
+  if(mtp){
+    assert.ok(original.timings.mtp_accepted>0)
+    assert.ok(repeated.timings.mtp_accepted>0)
+    assert.equal(original.timings.mtp_device_rows,repeated.timings.mtp_device_rows)
+    console.log('MTP cold and warm',mtp,original.timings.mtp_accepted,original.timings.mtp_offered,
+      repeated.timings.cache_n,repeated.timings.prompt_n)
+  }
   const asResponse=await request({input:prompts[2],max_output_tokens:123},2,'responses')
   const r=await asResponse.json()
   assert.ok(asResponse.ok,r.error?.message)
   assert.equal(r.status,'incomplete')
+  checkMtp(r.timings)
   assert.equal(r.incomplete_details.reason,'max_output_tokens')
   assert.equal(r.usage.output_tokens,123)
   assert.equal(r.timings.cache_n,0)
@@ -79,7 +106,7 @@ try{
   const fresh=await chat(prompts[0],{},4)
   assert.equal(fresh.timings.cache_n,0)
   assert.match(fresh.choices[0].message.content,/\b79\b/)
-  console.log('PASS',backend,depth,'length, cache, Responses, stochastic, tools, cancellation and next request')
+  console.log('PASS',backend,depth,'mtp',mtp,'length, cache, Responses, stochastic, tools, cancellation and next request')
 }finally{
   await core.close()
   await rm(state,{recursive:true,force:true,maxRetries:3})

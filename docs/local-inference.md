@@ -33,7 +33,7 @@ real generation test. Linux support here covers the engine and CLI. Desktop
 packaging on Linux is outside this release. Only a valid device returned by a
 worker is eligible for graph execution. Studio checks the loaded backend,
 adapter name, context and actual offloaded layers. Explicit device selection
-pins a graph worker. The separate native CUDA service handles MTP and the
+pins a graph worker. The native CUDA service handles separate MTP files. The
 specialized packed runtime handles DFlash2. Choose automatic placement to allow
 those routes. CPU mode requires an installed CPU build and reports zero GPU
 layers. It comes last in automatic placement.
@@ -185,11 +185,36 @@ files on disk.
 
 The Qwen4 main model can use split GGUF files. The upstream loader supports
 the pre-tokenizer and fused tensor layout. All shards must be
-present and compatible. This path runs the main model only. NVFP4 expert
+present and compatible. The main model works without a draft. NVFP4 expert
 conversion, separate MTP drafts and DFlash2 require the matching [Windows
 CUDA components](qwen4.md). An expert file and a prompt checkpoint serve
 different purposes. A generic GGUF may still have an unsupported architecture,
 quantization or conversation template.
+
+### Qwen4 built-in draft on the graph worker
+
+Set `ASCEND_GRAPH_MTP=2` to try two speculative tokens (range 1–4).
+Use the CUDA graph worker, for example `--backend cuda --device CUDA0`.
+This is optional and separate from the **Import MTP** control. It reads
+the extra block already in a Qwen4 35B GGUF. There is no conversion, new
+model file or download. It requires the compatible 41-block layout, one
+next-token block, partial resident expert placement, sufficient lookahead
+and memory, and context at most 32,768. Check `mtpDepth` in `/props`
+before interpreting the timing fields. Unsupported layouts run without
+the draft. Failed initialization can retry with the target alone.
+
+The target verifies each suggestion. Verified continuation has priority,
+then the draft head. The draft is disabled on sampling, tool turns and
+the first request after restoring a parked or on-disk state. Watch
+`mtp_rounds`, `mtp_offered`, `mtp_accepted`, `mtp_fused`, `mtp_device_rows`
+and `mtp_failures` to distinguish actual drafting from model availability.
+The head consumes memory that could otherwise hold experts. See the
+[matched tests](gguf-verification.md) before choosing a depth.
+
+The CPU backend and split graphs reuse a CPU thread team where available.
+`ASCEND_GRAPH_POOL=off` disables it. Values 0–100 select the poll setting.
+`ASCEND_GRAPH_THREADS` requests up to 32 threads within the host limit.
+Compare with the defaults on the target device, especially on laptops.
 
 ## Prompt reuse
 
@@ -216,6 +241,33 @@ states can be skipped. Disable the option to clear the chat's saved records.
 Account for the time and space of saving large checkpoints before enabling
 them on a slow drive. The turn details distinguish in-memory reuse from
 restored tokens and provider usage.
+
+### Loopback API keys and request limits
+
+The API serves one generation at a time. Up to eight calls can wait per
+worker. A full queue returns HTTP 429 and `local_busy`. Cancelling a waiter
+releases its slot immediately. An active cancellation drains the worker
+before the next response. The graph worker preserves the entire input and
+limits only generation to the remaining space. A full context is an error.
+When generation reaches that limit, inspect `finish_reason: "length"` in
+Chat or `status: "incomplete"` in Responses.
+
+If `/props` advertises `prompt_cache_key: "memory-v1"`, either endpoint
+accepts an optional opaque `prompt_cache_key` of up to 256 UTF-8 bytes.
+Use distinct random keys per conversation, tool set and trust boundary.
+Treat the loopback endpoint as accessible to other software on this machine.
+Keys select a cache, never authorize a request. Studio derives a service-local
+identifier and still checks the actual prefix. Reuse can skip prompt work,
+not generation. Anonymous requests do not opt in.
+
+For alternating clients the service can park up to four inactive prefixes
+of at least 256 tokens. On a new generation it drops entries parked for
+ten minutes. The bank uses at most a quarter of the memory available beyond
+3 GiB of free RAM, capped at 256 MiB. Set `ASCEND_GRAPH_PREFIX_MIB=0` to
+disable this bank, or select a lower MiB ceiling. `timings.memory_n` counts
+tokens restored from the bank, `disk_n` counts disk restores and `cache_n`
+includes all reused tokens. Client keys never enable the desktop disk cache.
+Restarting the service clears the bank.
 
 ## Windows diagnostics
 
@@ -263,7 +315,7 @@ Qwen3.5 稠密模型在 CPU、独显全量加载的 CUDA 和 Vulkan 上自动评
 1. 按[源码说明](../README.zh-CN.md)安装依赖。需要 CMake 3.22 或更新版。Windows 使用 MSVC x64、Windows SDK、含 `glslc` 的 Vulkan SDK 和可用驱动。Apple 芯片 Mac 需要原生 arm64 工具链、Xcode 与 Metal 编译环境。
 2. 按表中命令构建，在生成的程序后加 `--probe` 确认设备。构建会校验固定版本的 llama.cpp 压缩包。离线可用 `ASCEND_GRAPH_ARCHIVE` 指定相同压缩包。Windows 路径过长可通过 `ASCEND_GRAPH_BUILD_DIR` 选择较短路径。
 3. 启动 Studio，在模型空间导入任一 GGUF 分片或下载主模型。选择后端和 GPU，在对话里加载。请保留整组分片。独显可以只放部分层，核显和 Metal 统一内存不能重复计入。显存不足时先缩短上下文或更换较小的模型。
-4. Vulkan 与 Metal 直接使用主模型。专用 CUDA 的 `.ascend` 专家权重、MTP、DFlash2 与会话 KV 各自独立。通用后端无需先转换为 NVFP4。具体模型架构、量化和模板仍要逐一验证。
+4. Vulkan 与 Metal 直接使用主模型。专用 CUDA 的 `.ascend` 专家权重、MTP、DFlash2 与会话 KV 各自独立。通用后端无需先转换为 NVFP4。若 Qwen4 原始分片含完整草稿层，通用 CUDA 可用 `ASCEND_GRAPH_MTP=2` 试用两步预测。此选项默认关闭，不需要另选草稿文件。具体模型架构、量化和模板仍要逐一验证。
 5. 「重启后复用本机 KV」默认关闭。启用后，符合条件的会话可保存加密快照，关闭时清理该会话的快照。前缀至少 256 个 token，单份最多 192 MiB，保留预算 2 GiB，预留可用空间 3 GiB。模型、设备、工作区、授权或提示变化都可能使快照失效。缓存损坏时重新计算。
 6. Windows 专用专家引擎的临时日志可能含本地模型路径。正常关闭最后一个进程时，Studio 清理本次创建且仍归它管理的私有日志，并把新的进程事件日志移入应用数据目录。旧文件、锁定文件和异常退出的日志可能保留。分享前请检查个人信息。
 7. 运行上面的三项硬件测试，核实设备、实际放入 GPU 的层数、生成、工具调用、取消恢复、不同会话隔离和重启后命中。读取磁盘和加载模型耗时需另计。Mac 构建与真机测试请按[独立步骤](../src/platform/macos/README.md)执行。

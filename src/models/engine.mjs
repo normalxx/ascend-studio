@@ -245,7 +245,7 @@ export class AscendCore {
       this.active = {endpoint:api.endpoint, pid, backend, device:tuning.device,
         identity:profile.identity, model:profile.label, context, profile, logFile,
         kvRoot:join(this.state,'ssd-kv',profile.identity),
-        executionPath, mtp:false, kvCapability:false, tuning}
+        executionPath, mtp:!!tuning.mtpDepth, kvCapability:false, tuning}
       if (worker.disk) Object.defineProperty(this.active,'enableSnapshots',{value:worker.disk.grant})
       this.report({type:'engine:ready',...this.active})
       return this.active

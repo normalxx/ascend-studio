@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import {verifyDraftTimings} from '../../src/models/graph-worker.mjs'
 import {planLookahead} from '../../src/platform/graph.mjs'
 import {kvFootprint,rollbackFootprint,replayFootprint} from '../../src/models/gguf.mjs'
-import {expertPlan,verifyExpertPlan} from '../../src/models/moe-placement.mjs'
+import {expertPlan,verifyExpertPlan,planEmbedded} from '../../src/models/moe-placement.mjs'
 
 const layers={
   'block_count':30,
@@ -72,4 +73,22 @@ for(const change of [{hostGroups:0},{hostGroups:513},{mode:'host'},{deviceGroups
   assert.throws(()=>verifyExpertPlan(req,{...report,...change}))
 assert.throws(()=>verifyExpertPlan(null,report))
 assert.equal(verifyExpertPlan(req,{mode:'layers'}),undefined)
-console.log('PASS sliding-window KV geometry and bounded MoE placement')
+const main={architecture:'qwen4exp',family:'qwen4',blocks:41,nextn:1}
+const head=(data={},mode='resident',budgetMiB=4608,env='3',width=8,backend='cuda',context=8192)=>
+  planEmbedded({...main,...data},{mode,budgetMiB},backend,context,width,env)
+assert.deepEqual(head(),{depth:3,overheadMiB:288})
+for(const args of [[{family:'auto'}],[{nextn:0}],[{draft:true}],[{blocks:40}],[{},'cache'],
+  [{},'resident',3000],[{},'resident',4500,'0'],[{},'resident',4500,'5'],
+  [{},'resident',4500,'2',0],[{},'resident',4500,'2',3,'vulkan'],[{},'resident',4500,'2',3,'cuda',65536]])
+  assert.equal(head(...args),undefined)
+const telemetry={predicted_n:9,lookup_max:8,lookup_trials:1,lookup_offered:4,lookup_accepted:3,
+  mtp_offered:6,mtp_accepted:3,mtp_device_rows:true,mtp_rounds:3,mtp_failures:0}
+const info={lookahead:8,mtpDepth:2}
+verifyDraftTimings(telemetry,info,true)
+verifyDraftTimings({predicted_n:1},{},false)
+for(const changed of [{predicted_n:6},{lookup_max:9},{lookup_trials:0},{mtp_accepted:7},
+  {mtp_rounds:1},{mtp_device_rows:1},{mtp_failures:-1},{mtp_offered:undefined},{lookup_accepted:-1}])
+  assert.throws(()=>verifyDraftTimings({...telemetry,...changed},info,true))
+assert.throws(()=>verifyDraftTimings(telemetry,{lookahead:8},true))
+assert.throws(()=>verifyDraftTimings(telemetry,info,false))
+console.log('PASS sliding-window KV geometry, bounded MoE placement and draft counters')

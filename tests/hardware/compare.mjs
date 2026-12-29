@@ -26,8 +26,13 @@ const device=process.env.ASCEND_DEVICE || 'CUDA0'
 assert.match(device,/^CUDA[0-9]+$/)
 const flags=process.argv.slice(3)
 const revised=flags.includes('--revisions')
-const experts=flags.includes('--moe')
-const transfer=experts||revised||flags.includes('--holdout')
+const mtp=flags.includes('--mtp')?Number(process.env.ASCEND_GRAPH_MTP):0
+if(flags.includes('--mtp')){
+  assert.ok([1,2,3,4].includes(mtp),'Set ASCEND_GRAPH_MTP to a depth from 1 to 4')
+  assert.equal(profile.architecture,'qwen4exp')
+}else assert.ok(!Number(process.env.ASCEND_GRAPH_MTP),'Use --mtp for draft comparisons')
+const experts=!!mtp||flags.includes('--moe')
+const transfer=flags.includes('--moe')||revised||flags.includes('--holdout')
 const tasks=experts?[revisions[1],holdout[1]]:revised?revisions:holdout
 let placement
 if(experts){
@@ -61,6 +66,8 @@ async function stock(mode) {
       ['--cpu-moe','--moe-cache-mib',String(placement.requestedCacheMiB),'--moe-cache-cpu-share','0']:
       ['--n-cpu-moe',String(placement.hostGroups)])]:[]),
     ...(mode!=='reference' ? ['--backend-sampling']:[]),
+    ...(mode==='draft-mtp'?['--spec-type','draft-mtp','--spec-draft-n-max',String(mtp),
+      '--spec-draft-n-ubatch','64','--spec-draft-backend-sampling']:[]),
     ...(mode==='ngram' ? ['--spec-type','ngram-simple','--spec-ngram-simple-size-n','4',
       '--spec-ngram-simple-size-m',process.env.ASCEND_COMPARE_DEPTH||'8','--spec-ngram-simple-min-hits','1']:[])]
   const child=spawn(reference,args,{stdio:['ignore','pipe','pipe'],windowsHide:true})
@@ -102,6 +109,7 @@ async function ascend() {
     assert.equal(engine.executionPath,'ascend-graph-cuda')
     if(experts){
       const plan=engine.tuning.experts
+      if(mtp)assert.equal(engine.tuning.mtpDepth,mtp,'Embedded head unavailable')
       assert.ok(plan && ['cache','resident'].includes(plan.mode),'Expected partial expert placement')
       if(placement)assert.deepEqual(plan,placement,'Free memory changed the placement')
       else placement=plan
@@ -137,14 +145,21 @@ async function sample({endpoint,layers},mode,content,index) {
   assert.equal(t.cache_n??0,0)
   if(own){
     assert.equal(t.backend_sampled_n,t.predicted_n)
+    if(mtp && index>=0){
+      assert.equal(t.mtp_failures,0)
+      assert.ok(t.mtp_offered>0 && t.mtp_accepted<=t.mtp_offered)
+      assert.equal(t.lookup_resets,0)
+    }
     if(records && index>=0)assert.ok((revised || t.lookup_accepted>0) && !t.lookup_resets)
   }
+  if(mode==='draft-mtp'&&index>=0)assert.ok(t.draft_n>0 && t.draft_n_accepted<=t.draft_n,'Stock MTP inactive')
   if(transfer && index>=0)assert.ok(tasks[index].validate(text),'Incorrect transformation')
   else if(records && index>=0)assert.deepEqual(JSON.parse(text),expected)
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
     first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,placement,
     offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
-    depth:own?t.lookup_max:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
+    ...(mtp && own ? {mtp,mtpOffered:t.mtp_offered,mtpAccepted:t.mtp_accepted,deviceRows:t.mtp_device_rows}:{}),
+    depth:own?t.lookup_max:mode==='draft-mtp'?mtp:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
   return row
 }
@@ -156,8 +171,14 @@ try{
     console.log('Measured placement',JSON.stringify(placement))
   }
   const offset=Number(process.env.ASCEND_COMPARE_ROTATION || 0)
-  assert.ok([0,1,2].includes(offset))
-  const modes=[records?'ngram':'reference','ascend','reference-device']
+  // MTP verification changes the target's batch geometry. Keep the
+  // three-way hash gate by default. A separate, explicit pair compares
+  // only equally configured MTP runs, never a plain-decode baseline.
+  const pair=flags.includes('--mtp-pair')
+  if(pair)assert.ok(mtp,'Use --mtp-pair together with --mtp')
+  const modes=pair?['draft-mtp','ascend']:
+    [mtp?'draft-mtp':records?'ngram':'reference','ascend','reference-device']
+  assert.ok(Number.isInteger(offset) && offset>=0 && offset<modes.length)
   const forward=[...modes.slice(offset),...modes.slice(0,offset)]
   const sequence=[...forward,...forward.slice().reverse()]
   for(const name of sequence){

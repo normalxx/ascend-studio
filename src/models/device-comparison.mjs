@@ -19,7 +19,8 @@ async function fingerprint(runtime,profile,context,backend,adapter) {
   const depth=planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD)
   const {size,mtimeMs}=await stat(graphPath(runtime,backend))
   return digest(['devices-v1',profile.identity,context,backend,adapter.name,adapter.description,
-    adapter.total,layers,depth,size,mtimeMs,process.env.ASCEND_GRAPH_SAMPLING])
+    adapter.total,layers,depth,size,mtimeMs,process.env.ASCEND_GRAPH_SAMPLING,
+    process.env.ASCEND_GRAPH_THREADS,process.env.ASCEND_GRAPH_POOL])
 }
 
 // Preserve automatic fallback. A recommendation never pins the loading path,

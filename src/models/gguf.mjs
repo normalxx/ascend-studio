@@ -136,7 +136,7 @@ function readHeader(bytes) {
   const draft = ['qwen4exp','qwen4exp-mtp'].includes(arch) && tensors > 0 && tensors < 128 &&
     values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
     values.get('qwen4exp.expert_count') === 256
-  return { family, draft, architecture:arch, kvBytes:kvFootprint(k=>values.get(k),arch),
+  return { family, draft, architecture:arch, nextn:values.get(arch+'.nextn_predict_layers'), kvBytes:kvFootprint(k=>values.get(k),arch),
     rollbackBytes:rollbackFootprint(k=>values.get(k),arch), replayBytes:replayFootprint(k=>values.get(k),arch),
     blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
@@ -240,7 +240,7 @@ export async function readModelProfile(modelPath) {
   return {
     path, label: modelGroup(path).label, shards: count,
     size: totalBytes,
-    architecture:info.architecture, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, replayBytes:info.replayBytes,
+    architecture:info.architecture, nextn:info.nextn, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, replayBytes:info.replayBytes,
     blocks:info.blocks, experts:info.experts,
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,

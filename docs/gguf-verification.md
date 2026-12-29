@@ -1,7 +1,7 @@
 # Local inference checks with llama.cpp 1.2.0
 
 These are single-user results on Windows x64, Core Ultra 7 251HX, 32 GiB
-RAM and an RTX 5060 Ti with 8 GiB. The first two tables use CUDA, SM 120,
+RAM and an RTX 5060 Ti with 8 GiB. The main comparisons use CUDA, SM 120,
 MSVC Release and the same GGUF in both programs. An independent stock
 server was built with no source modifications.
 
@@ -10,7 +10,7 @@ server was built with no source modifications.
 - Reference server SHA-256
   `404e2a37027ffb98b2beec5713d9949b930cfc119320ee979678fbec8d42ff79`.
 - Studio worker used here SHA-256
-  `176b503d10b14461abc66458639deb83c14c39ae94fa2873ac4e63740b5ee445`.
+  `0e853d53edef111f5af6ca77ce13bf9dacb275af09be35048f9b1f4510562f84`.
 
 ### Matched generation
 
@@ -34,14 +34,14 @@ continuation window of eight. It only emits tokens selected by the target.
 
 | Qwen3.5 Q4_K_M | Flag | Input→output per prompt | Stock device | Stock host or ngram | Studio |
 | --- | --- | --- | ---: | ---: | ---: |
-| 4B | none | 33→124, 31→112, 34→204 | 118.71 | 112.32 | 117.63 |
-| 9B | none | 33→158, 31→80, 34→147 | 72.65 | 70.21 | 73.01 |
-| 4B | `--revisions` | 405→368, 186→141 | 116.81 | 183.25 | 437.67 |
-| 9B | `--revisions` | 405→368, 186→141 | 71.68 | 136.73 | 291.67 |
-| 4B | `--records` | 639→588 | 116.81 | 174.29 | 598.94 |
-| 9B | `--records` | 639→588 | 71.85 | 131.62 | 390.94 |
-| 4B | `--holdout` | 413→372, 303→256 | 116.60 | 185.65 | 494.98 |
-| 9B | `--holdout` | 413→372, 303→256 | 71.72 | 139.60 | 324.24 |
+| 4B | none | 33→124, 31→112, 34→204 | 118.54 | 112.29 | 117.90 |
+| 9B | none | 33→158, 31→80, 34→147 | 72.84 | 70.23 | 73.02 |
+| 4B | `--revisions` | 405→368, 186→141 | 116.23 | 185.72 | 443.55 |
+| 9B | `--revisions` | 405→368, 186→141 | 71.66 | 137.77 | 291.61 |
+| 4B | `--records` | 639→588 | 116.67 | 173.94 | 599.97 |
+| 9B | `--records` | 639→588 | 71.86 | 130.79 | 390.18 |
+| 4B | `--holdout` | 413→372, 303→256 | 116.63 | 184.79 | 496.43 |
+| 9B | `--holdout` | 413→372, 303→256 | 71.78 | 139.36 | 324.57 |
 
 On these short general prompts the rates are close. A fast result on
 repetitive records does not predict the speed of writing new code.
@@ -54,12 +54,15 @@ Qwen4. The fixture combines a JavaScript rename with Chinese inventory
 data. Each mode produces 794 visible tokens in four responses. The program
 measures placement before the timed runs, passes the equivalent host expert
 count or cache request to the reference and rejects placement drift.
-The cache runs use CPU share zero.
+Set `ASCEND_GRAPH_EXPERTS=resident`. The main comparisons use the persistent
+CPU team (poll 50). Cache results below are earlier controls with CPU share
+zero, before enabling that team (worker SHA-256
+`176b503d10b14461abc66458639deb83c14c39ae94fa2873ac4e63740b5ee445`).
 
 | GGUF | Placement | Input→output per prompt | Stock device | Stock ngram | Studio |
 | --- | --- | --- | ---: | ---: | ---: |
-| Qwen4 35B | resident 5/40 | 186→141, 303→256 | 22.15 | 25.47 | 29.22 |
-| Qwen3.6 35B | resident 7/40 | 186→141, 303→256 | 25.70 | 26.82 | 30.73 |
+| Qwen4 35B | resident 5/40 | 186→141, 303→256 | 23.19 | 25.66 | 33.47 |
+| Qwen3.6 35B | resident 7/40 | 186→141, 303→256 | 25.64 | 26.76 | 34.90 |
 | Qwen4 35B | cache 3,137 MiB | 186→141, 303→256 | 19.44 | 18.37 | 25.58 |
 | Qwen3.6 35B | cache 3,661 MiB | 186→141, 303→256 | 20.98 | 18.76 | 24.70 |
 
@@ -71,6 +74,41 @@ MiB resulted in 3,137 and 3,661 MiB of actual cache. Static placement won
 these two paired workloads. On an earlier five-token window with static
 placement, Qwen4 reached 25.68 against 27.55 with ngram, and Qwen3.6 reached
 28.84 against 28.85. That iteration used the larger recurrent reserve.
+
+### Qwen4 embedded head, two draft tokens
+
+Use the two original GGUF shards, `ASCEND_GRAPH_MTP=2`, resident mode and
+the same 5,632 MiB cap, context, sampler and nine threads as above. Reserving
+room for the head leaves four expert groups on device and 36 on CPU in both
+servers. Studio first tries verified continuation and uses the embedded head
+when there is no match. Both servers ran the same order in reverse on a
+second load. Each row compares equal prompt and output hashes.
+
+| compare.mjs flags | Input→output | Visible total | Stock draft-mtp | Studio |
+| --- | --- | ---: | ---: | ---: |
+| `--mtp --mtp-pair` | 33→110, 31→206, 34→97 | 826 | **31.96** | 30.92 |
+| `--mtp --moe` | 186→141, 303→256 | 794 | 28.71 | **32.56** |
+
+The general run lost about 3.3%. Median first token was 944 ms in Studio
+versus 844 ms in stock. A separate plain decode run gave different text
+on two of three general prompts. That run is excluded. Changing batch
+geometry can change greedy output. On the editing run, stock plain decode
+gave the same answers at 22.58 tokens/s. The five-group configuration above
+was faster than the four-group draft configuration on that task. Embedded
+MTP stays opt-in.
+
+### Prompt limits and switching clients
+
+Run `node tests/hardware/context-window.mjs <file.gguf>` with
+`ASCEND_BACKEND` and `ASCEND_DEVICE` for each target. Windows checks passed
+on Qwen3.5 4B with CPU, CUDA, both Vulkan adapters and Intel OpenCL, and
+on Qwen3.5 9B with CUDA. At 2,048 context a 2,047-token input produced
+one token and advertised truncation. Full or oversized inputs failed
+before generation. A subsequent request reused 2,046 prompt tokens.
+Switching between two named clients reused 551 of 552 tokens per client,
+with the changed final question producing the new answer. An anonymous
+call cleared the parked prefixes. A zero bank budget prevented cross-switch
+hits. These are memory hits while the service is running.
 
 ### Smoke checks and limits
 
@@ -101,7 +139,9 @@ revision on selected workloads. It does not establish a general speed lead.
 
 ### 中文摘要
 
-两张对照表统计 HTTP 请求到流式结束的总耗时，包含输入处理，排除首次加载。
+前三张对照表统计 HTTP 请求到流式结束的总耗时，包含输入处理，排除首次加载。
 把一段已有内容改名、改字段时可以复用候选片段，仍由主模型验证每个 token。
 普通问答的差距小得多。显存不足时优先把共享计算和部分专家组放入独显，
-保留原有逐层卸载作为回退。第三张表只测解码，不能和前两张表直接比较。
+保留原有逐层卸载作为回退。第四张表只测解码，不能和前三张表直接比较。
+Qwen4 使用原始分片内的两步草稿头时，普通问答慢约 3.3%，编辑任务快约 13.4%。
+保留默认关闭，按模型和任务单独测试。

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chatPrompt, parseToolCalls } from './qwen4-chat.mjs'
 
@@ -139,7 +139,19 @@ function output(res, responses, stream, tools) {
   return {onText,finish}
 }
 
-async function handle(worker,req,res) {
+// The public key selects an ephemeral in-memory namespace only. It cannot
+// name a Studio session or ask for a disk checkpoint. Do not log the key.
+function cacheScope(worker,body,req,salt) {
+  const internal=req.headers['x-ascend-cache-scope']
+  if(typeof internal==='string'&&/^agent-[a-f0-9]{28}$/.test(internal))return internal
+  if(body.prompt_cache_key==null || worker.info?.prefix!==true)return
+  const key=body.prompt_cache_key
+  if(typeof key!=='string'||!key.trim()||Buffer.byteLength(key)>256||/[\x00-\x1f\x7f]/.test(key))
+    throw Error('Invalid prompt cache key')
+  return 'client-'+createHmac('sha256',salt).update(key).digest('hex').slice(0,32)
+}
+
+async function handle(worker,req,res,salt) {
   const route = req.url.split('?')[0]
   if (req.headers.origin || !req.headers.host?.startsWith('127.0.0.1:'))
     return json(res,{error:{message:'Local clients only'}},403)
@@ -147,7 +159,9 @@ async function handle(worker,req,res) {
     if (route==='/health') return json(res,{status:'ok'})
     if (route==='/props') return json(res,{...worker.info,n_ctx_seq:worker.context,
       execution_path:worker.executionPath ?? 'qwen4-dflash2',capabilities:{text_generation:true,kv_store:false,
-        prompt_cache:worker.info?.prefix === true, encrypted_snapshots:worker.info?.snapshots === true}})
+        prompt_cache:worker.info?.prefix === true,
+        ...(worker.info?.prefix===true ? {prompt_cache_key:'memory-v1'} : {}),
+        encrypted_snapshots:worker.info?.snapshots === true}})
     if (route==='/v1/models') return json(res,{object:'list',data:[{id:'ascend-local',object:'model'}]})
   }
   if (req.method==='POST' && route==='/apply-template' && worker.count) {
@@ -163,7 +177,8 @@ async function handle(worker,req,res) {
   const body = await readBody(req)
   const prompt = worker.prompt ? worker.prompt(body) : chatPrompt(body)
   const wire = output(res,route==='/v1/responses',body.stream===true,prompt.tools)
-  const request = {prompt, scope:req.headers['x-ascend-cache-scope'], temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
+  const request = {prompt, scope:cacheScope(worker,body,req,salt),
+    temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
     top_k:body.top_k ?? 20, seed:body.seed,
     max:body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? Math.min(2048,worker.context-1)}
   const result = await worker.generate(request,{signal:controller.signal,
@@ -172,9 +187,14 @@ async function handle(worker,req,res) {
 }
 
 export async function startLocalApi(worker,port=0) {
-  const server = createServer((req,res) => handle(worker,req,res).catch(error=>{
+  const salt=randomBytes(32)
+  const server = createServer((req,res) => handle(worker,req,res,salt).catch(error=>{
     if (res.destroyed) return
     if (res.headersSent) return res.destroy()
+    if(error.code==='ASCEND_BUSY'){
+      res.setHeader('retry-after','1')
+      return json(res,{error:{message:'Local inference queue full',code:'local_busy'}},429)
+    }
     const message = /^(Invalid |Empty prompt|Context length|Qwen4 )/.test(error.message)
       ? error.message : 'Invalid generation request'
     json(res,{error:{message}},400)

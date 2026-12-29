@@ -1,9 +1,11 @@
+import {freemem} from 'node:os'
+import {InferenceQueue} from './inference-queue.mjs'
 import {snapshotLimit} from './graph-cache.mjs'
 import {createWriteStream} from 'node:fs'
 import {StringDecoder} from 'node:string_decoder'
 import {ownedProcess} from '../core/process.mjs'
 import {planLayers,planLookahead,replayReserve} from '../platform/graph.mjs'
-import {expertPlan,verifyExpertPlan} from './moe-placement.mjs'
+import {expertPlan,verifyExpertPlan,planEmbedded} from './moe-placement.mjs'
 import {chatPrompt} from './qwen4-chat.mjs'
 
 const errors = {
@@ -64,13 +66,43 @@ export async function* graphFrames(source) {
   if (header || partial.length) throw Error('Incomplete GGUF frame')
 }
 
+// Counters are evidence of work performed, not permission to execute a
+// draft. A legacy worker may omit them but never report a partial triplet.
+export function verifyDraftTimings(t,info,eligible) {
+  const int=n=>Number.isSafeInteger(n)&&n>=0
+  const max=eligible?info.lookahead??0:0
+  const width=t.lookup_max??0
+  if(!int(width)||width>max)throw Error('Invalid lookup budget')
+  let accepted=0
+  for(const [prefix,depth,steps] of [['lookup',width,'trials'],['mtp',Math.min(width,info.mtpDepth??0),'rounds']]){
+    const offered=t[prefix+'_offered'],used=t[prefix+'_accepted'],rounds=t[prefix+'_'+steps]
+    if([offered,used,rounds].every(n=>n===undefined))continue
+    if(![offered,used,rounds].every(int)||used>offered||rounds>t.predicted_n||
+        offered>depth*rounds||(!depth&&(offered||rounds))||
+        (prefix==='mtp'&&rounds>offered))throw Error('Invalid draft timings')
+    accepted+=used
+  }
+  if(accepted>Math.max(0,t.predicted_n-1)||
+      (t.mtp_failures!=null&&(!int(t.mtp_failures)||t.mtp_failures>1))||
+      (t.mtp_device_rows!=null&&(typeof t.mtp_device_rows!=='boolean'||(t.mtp_device_rows&&!info.mtpDepth))))
+    throw Error('Invalid draft results')
+}
+
+// Allow a quarter of free physical RAM over a 3 GiB reserve. The limit
+// covers serialized inactive prefixes and the entry being restored together.
+export function clientCacheMiB(free=freemem(),value=process.env.ASCEND_GRAPH_PREFIX_MIB) {
+  if(!Number.isSafeInteger(free)||free<=3*2**30)return 0
+  const cap=/^(?:0|[1-9]\d{0,2})$/.test(value)?Number(value):256
+  return Math.min(256,cap,Math.floor((free/2**20-3072)/4))
+}
+
 export class GraphWorker {
   constructor(file, options, logFile, snapshots) {
     this.snapshots = snapshots
     this.file = file
     this.options = options
     this.logFile = logFile
-    this.queue = Promise.resolve()
+    this.queue = new InferenceQueue()
     this.serial = 0
   }
 
@@ -94,6 +126,11 @@ export class GraphWorker {
     const expert=expertPlan(profile,adapter,context,backend,layers)
     const lookahead = planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD,expert)
     if (expert && lookahead) expert.budgetMiB-=Math.ceil(replayReserve(profile,lookahead)/2**20)
+    const raw=process.env.ASCEND_GRAPH_POOL
+    const pool=raw==='off'?-1:/^(?:0|[1-9]\d?|100)$/.test(raw)?Number(raw):
+      backend==='cpu'||layers>0?50:-1
+    const threads=/^[1-9]\d?$/.test(process.env.ASCEND_GRAPH_THREADS)?Number(process.env.ASCEND_GRAPH_THREADS):0
+    const head=planEmbedded(profile,expert,backend,context,lookahead)
     this.context = context
     this.executionPath = 'ascend-graph-'+backend
     if (this.closing) throw Error('Startup cancelled')
@@ -106,7 +143,7 @@ export class GraphWorker {
     this.lines = graphFrames(job.child.stdout)
     const timer = setTimeout(()=>job.child.kill(),600000)
     try {
-      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead,expert})
+      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead,expert,head,pool,threads})
       const ready = await this.next()
       if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
       this.info = validateGraph(ready,backend,adapter,context)
@@ -115,6 +152,18 @@ export class GraphWorker {
       if (ready.lookahead != null) {
         if (![0,lookahead].includes(ready.lookahead)) throw Error('Invalid worker rollback budget')
         this.info.lookahead=ready.lookahead
+      }
+      if(ready.threads!=null){
+        if(!Number.isInteger(ready.threads)||ready.threads<1||ready.threads>32||![-1,pool].includes(ready.pool))
+          throw Error('Invalid CPU thread budget')
+        this.info.threads=ready.threads
+        this.info.pool=ready.pool
+      }
+      if(ready.mtpDepth!=null && ready.mtpDepth!==0){
+        if(!head || actual?.mode!=='resident' || ready.mtpDepth!==head.depth ||
+            !(this.info.lookahead>=head.depth) || this.info.architecture!=='qwen4exp')
+          throw Error('Invalid embedded head response')
+        this.info.mtpDepth=ready.mtpDepth
       }
       if (ready.snapshot_v1===true && this.info.prefix && this.snapshots) {
         this.disk=this.snapshots.worker(this.file,profile,this.info)
@@ -136,22 +185,23 @@ export class GraphWorker {
   }
 
   generate({prompt,max,temperature=0,top_p=0.95,top_k=20,seed,scope,allowLookup=true}, options) {
-    if (!Number.isSafeInteger(max) || max < 1 || max >= this.context ||
+    if (!Number.isSafeInteger(max) || max < 1 || max > 131072 ||
         !Number.isFinite(temperature) || temperature < 0 || temperature > 2 ||
         !Number.isFinite(top_p) || top_p < 0 || top_p > 1 ||
         !Number.isSafeInteger(top_k) || top_k < 0 || top_k > 1000000 ||
         (seed != null && (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff)))
       throw Error('Invalid generation parameters')
-    return this.request({type:'generate',max,temperature,top_p,top_k,seed:seed ?? undefined,
+    return this.request({type:'generate',max:Math.min(max,this.context-1),temperature,top_p,top_k,seed:seed ?? undefined,
       allow_lookup:allowLookup&&!prompt.tools?.length,
-      scope:/^agent-[a-f0-9]{28}$/.test(scope) ? scope : ''},prompt,options)
+      scope:typeof scope==='string' && /^(?:agent-[a-f0-9]{28}|client-[a-f0-9]{32})$/.test(scope) ? scope : ''},prompt,options)
   }
 
   request(params,prompt,{signal,onText}={}) {
-    const run = this.queue.then(async()=>{
+    return this.queue.run(signal,async()=>{
       signal?.throwIfAborted()
       const cold=this.scope!==params.scope
-      const disk=params.scope && this.disk ? await this.disk.begin(params.scope,cold) : undefined
+      const client=params.scope?.startsWith('client-') ? clientCacheMiB() : 0
+      const disk=params.scope?.startsWith('agent-') && this.disk ? await this.disk.begin(params.scope,cold) : undefined
       signal?.throwIfAborted()
       const id = ++this.serial
       const decoder = new StringDecoder('utf8')
@@ -164,7 +214,7 @@ export class GraphWorker {
       signal?.addEventListener('abort',cancel,{once:true})
       try {
         const {text:input,plain,turns} = prompt
-        this.send({...params,id,...(turns ? {turns} : {text:input,plain}),
+        this.send({...params,id,...(client?{client_mib:client}:{}),...(turns ? {turns} : {text:input,plain}),
           ...(disk ? {restore_bytes:disk.bytes?.length ?? 0,checkpoint_min:disk.min,
             persisted:!cold && this.persisted} : {})})
         if (disk?.bytes) {
@@ -205,10 +255,14 @@ export class GraphWorker {
               t?.predicted_n !== pieces || !Number.isSafeInteger(t.prompt_n) ||
               !Number.isSafeInteger(t.cache_n) || t.cache_n < 0 || t.cache_n >= t.prompt_n ||
               t.prompt_n+pieces > this.context) throw Error('Incomplete GGUF output')
+          verifyDraftTimings(t,this.info,params.allow_lookup && params.temperature===0)
           complete = true
           signal?.throwIfAborted()
           const end = decoder.end()
           if (end) onText?.(end)
+          const hit=t.memory_n??0
+          if(!Number.isSafeInteger(hit)||hit<0||(hit&&(!cold||!client||hit!==t.cache_n||t.disk_n)))
+            throw Error('Invalid GGUF memory cache count')
           const restored=t.disk_n ?? 0
           if (!Number.isSafeInteger(restored) || restored<0 || restored>t.cache_n ||
               (restored && disk?.read!=='candidate')) throw Error('Invalid GGUF cache count')
@@ -235,12 +289,11 @@ export class GraphWorker {
         if (this.committing) {await this.committing;this.committing=null}
       }
     })
-    this.queue = run.catch(()=>{})
-    return run
   }
 
   async close() {
     this.closing = true
+    this.queue.close()
     if (this.job) await this.job.close()
     await this.committing
   }

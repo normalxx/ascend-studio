@@ -62,6 +62,12 @@ try{
     const next=[devices[0],{...devices[1],adapters:[{...gpu,...change}]}]
     assert.equal((await rank(next))[0].backend,'cpu')
   }
+  for(const name of ['ASCEND_GRAPH_THREADS','ASCEND_GRAPH_POOL']){
+    const saved=process.env[name]
+    process.env[name]=saved==='4'?'3':'4'
+    try{assert.equal((await rank())[0].backend,'cpu')}
+    finally{if(saved===undefined)delete process.env[name];else process.env[name]=saved}
+  }
   await writeFile(graphPath(state,'cuda'),'new binary')
   assert.equal((await rank())[0].backend,'cpu')
   for(mode of ['bad','diff','bad-values']){

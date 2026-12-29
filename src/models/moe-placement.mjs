@@ -39,3 +39,16 @@ export function verifyExpertPlan(request,reply) {
     throw Error('Inconsistent expert placement')
   return {mode,hostGroups,deviceGroups,cacheMiB,requestedCacheMiB,weightsMiB}
 }
+
+// By default, preserve the measured static layout. A compatible Qwen4
+// GGUF may include an optional next-token block (not a separate file).
+// Charge head state and scratch here. Native sizing adds its actual tensors.
+export function planEmbedded(profile,placement,backend,context,width,option=process.env.ASCEND_GRAPH_MTP) {
+  if(backend!=='cuda' || placement?.mode!=='resident' || !/^[1-4]$/.test(option) ||
+    profile.architecture!=='qwen4exp' || profile.family!=='qwen4' || profile.draft ||
+    profile.nextn!==1 || profile.blocks!==41 || width<2 || !integer(context) || context>32768)return
+  const depth=Math.min(Number(option),width)
+  const overheadMiB=256+Math.ceil(context*4096/MiB)
+  if(!integer(placement.budgetMiB) || placement.budgetMiB-overheadMiB<3584)return
+  return {depth,overheadMiB}
+}
