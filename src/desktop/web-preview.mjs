@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { previewResponse } from './preview.mjs'
 import { diagnostic } from '../core/privacy.mjs'
+import {visibleChange} from '../core/visible-change.mjs'
 
 // A fixed, isolated-world observer. Never evaluate prompts, selectors, or test code from a model.
 function observe() {
@@ -302,7 +303,7 @@ async function playSnake({ read, key, check, pause, trace }) {
     '重开后按下方向键没有移动，检查计时器与状态重置',
   )
 }
-async function exercise({ read, key, click, check, pause, trace }, plan) {
+async function exercise({ read, key, click, check, pause, trace }, plan, strict) {
   await pause(160)
   let s = await read()
   check('内容可见', s.visual, '页面没有可见内容，检查 CSS、脚本与绘制')
@@ -312,12 +313,12 @@ async function exercise({ read, key, click, check, pause, trace }, plan) {
       ? [{ click: s.buttons[0].label }]
       : []
   for (const step of actions) {
-    const before = shape(s)
+    const prior=s, before=shape(s)
     if (step.key) await key(step.key)
     else {
-      const b =
-        s.buttons.find((b) => b.label === step.click) ??
-        s.buttons.find((b) => b.label.includes(step.click))
+      const exact=s.buttons.filter(b=>b.label===step.click)
+      const candidates=exact.length||step.exact?exact:s.buttons.filter(b=>b.label.includes(step.click))
+      const b=strict&&candidates.length!==1?null:candidates[0]
       check(
         '定位控件',
         !!b,
@@ -333,11 +334,17 @@ async function exercise({ read, key, click, check, pause, trace }, plan) {
     }
     await pause(330)
     s = await read()
-    const changed = shape(s) !== before
-    trace.push({ action: step.key || step.click, changed })
+    for(let attempt=0;strict && attempt<4 && !visibleChange(prior,s,step);++attempt){
+      await pause(200)
+      s=await read()
+    }
+    const changed = strict ? visibleChange(prior,s,step) : shape(s) !== before
+    trace.push({ action: step.key || step.click, changed,
+      ...(strict&&!changed&&step.expect?{expected:step.expect,step:trace.length+1}:{}),
+    })
     check(
       step.key ? '按键 ' + step.key : '点击 ' + step.click,
-      step.expect
+      strict ? changed : step.expect
         ? s.text.includes(step.expect) || s.values.includes(step.expect)
         : !step.change || changed,
       step.expect ? '未看到预期文本 ' + step.expect : '操作没有产生可见变化',
@@ -354,7 +361,7 @@ async function exercise({ read, key, click, check, pause, trace }, plan) {
 }
 export async function testPreview(
   source,
-  { signal, snake = false, plan = [] } = {},
+  { signal, snake = false, plan = [], requireChange = false } = {},
 ) {
   signal?.throwIfAborted()
   const checks = [],
@@ -486,7 +493,7 @@ export async function testPreview(
     check('打开离线预览', used && w.getURL() === url, '预览未成功打开')
     const api = { read, key, click, pause, check, trace }
     if (snake) await playSnake(api)
-    else await exercise(api, plan)
+    else await exercise(api, plan, requireChange)
     check('脚本运行无异常', !errors.length, '检测到脚本异常')
   }
   try {

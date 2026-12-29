@@ -1,6 +1,7 @@
 import { protocol, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { readProject } from '../core/project.mjs'
+import {component,compileComponent} from '../core/react-compiler.mjs'
 const scheme = 'ascend-preview'
 protocol.registerSchemesAsPrivileged([
   { scheme, privileges: { standard: true, secure: true } },
@@ -106,9 +107,9 @@ export function setupPreview(window) {
 }
 export async function preparePreview(
   { id, changeId, messageId, code },
-  getSession,
+  getSession,runtime,
 ) {
-  let source
+  let source,compiled=false
   {
     const s = getSession(id)
     const item = s.messages.find(
@@ -117,12 +118,21 @@ export async function preparePreview(
     if (!item) throw Error('原会话中没有这条消息。')
     if (changeId) {
       const c = item.changes?.find((c) => c.id === changeId && !c.undone)
-      if (!c || !/\.(?:html?|xhtml)$/i.test(c.path))
-        throw Error('此网页已撤销或不可用。')
-      try {
-        source = await readProject(s.workspace, c.path)
-      } catch {
-        throw Error('无法读取工作区中的网页，请检查文件是否存在。')
+      const react=item.flow?.kind==='react' && item.flow.pages?.some(p=>p.kind==='react'&&p.saved)
+      if(react && c && [component,'index.html'].includes(c.path)){
+        const app=item.changes.find(row=>row.path===component&&!row.undone)
+        if(!app || !runtime)throw Error('React component unavailable.')
+        const text=await readProject(s.workspace,component)
+        source=(await compileComponent(runtime,text)).html
+        compiled=true
+      }else{
+        if (!c || !/\.(?:html?|xhtml)$/i.test(c.path))
+          throw Error('此网页已撤销或不可用。')
+        try {
+          source = await readProject(s.workspace, c.path)
+        } catch {
+          throw Error('无法读取工作区中的网页，请检查文件是否存在。')
+        }
       }
     } else {
       if (
@@ -136,7 +146,7 @@ export async function preparePreview(
       source = code
     }
   }
-  if (Buffer.byteLength(source) > 262144)
+  if (Buffer.byteLength(source) > (compiled?524288:262144))
     throw Error('单个预览文件最多支持 256 KiB。')
   const url = scheme + '://offline/' + randomUUID() + '/index.html'
   pending = { url, source, expires: Date.now() + 30000 }

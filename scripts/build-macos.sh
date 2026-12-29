@@ -65,6 +65,8 @@ for module in browser dsh semantic; do
     "runtime/$module/node_modules" "$rt/$module/"
 done
 cp runtime/semantic/{encode.mjs,SHA256SUMS} "$rt/semantic/"
+mkdir -p "$rt/web-tools"
+cp -R runtime/web-tools/bundle "$rt/web-tools/"
 cp runtime/studio-tools/tools.cjs* "$rt/studio-tools/"
 cp runtime/node/bin/node "$rt/node/bin/"
 if [[ "${ASCEND_API_ONLY:-0}" != 1 ]]; then
