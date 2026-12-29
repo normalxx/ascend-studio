@@ -1183,6 +1183,7 @@ const actions = {
     operation = 'settings'
     try {
       const profile = local ? await readModelProfile(row.path) : null
+      if(effort==='provider' && (local || row.protocol!=='ollama' || !row.local))throw Error('不支持的推理强度。')
       const settings = modelLimits({context,max,autoContinue,effort},local,profile?.limit)
       if (local) {
         const choice = placement ?? row.placement ?? 'auto'

@@ -1092,8 +1092,12 @@ async function editLimits(id, local) {
   const output=$('output-limit')
   output.value=values?.explicitMax ? values.max : ''
   $('auto-continue').checked=values?.autoContinue!==false
-  $('think-effort').value=values?.effort ?? 'off'
-  $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
+  const daemon=!local && row.local && row.protocol==='ollama'
+  const efforts=daemon?{off:tr('关闭或最低'),provider:tr('跟随模型默认设置')}:
+    {off:tr('关闭思考'),low:tr('低'),high:tr('高'),max:tr('最高')}
+  opts($('think-effort'),efforts)
+  $('think-effort').value=Object.hasOwn(efforts,values?.effort)?values.effort:'off'
+  $('effort-field').hidden=!daemon && (local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com')
   $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384,32768,65536,98304].map(value=>{
     const b=button(value ? value/1024+'K' : tr('自动'),()=>{
       output.value=value

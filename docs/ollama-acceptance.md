@@ -18,3 +18,17 @@ Ollama 0.40.26, private loopback service with cloud disabled, Qwen3.5 Q4_K_M, 8,
 | 9B | 3,358 ms | 3,191 ms | 87 ms | 728 ms | 8,288 ms |
 
 Both models discovered their local tag, answered a text probe, returned the expected structured tool request, read the module, fixed the quantity calculation, passed the four checks and restored the original. The measurements are individual observations on this host. Startup, weights, drivers, cache state and hardware all affect latency. No external inference account was used.
+
+### Thinking and output limits
+
+For a local Ollama model, **Model settings → Reasoning effort** offers **Off
+or minimum** and **Model default**. The default request prefers `think: false`.
+For a model advertising named levels only, Studio selects an advertised
+`none`, `minimal` or `low` when available. **Model default** omits the field.
+A model may still require some reasoning. The connection probe uses the
+short-response setting regardless of your saved preference. See the
+[Ollama thinking API](https://docs.ollama.com/capabilities/thinking).
+
+Hidden thinking and tool generation can share a generation budget. If a
+response ends at the limit without a complete tool batch, Studio does not
+execute the partial call or append ordinary prose to its arguments.

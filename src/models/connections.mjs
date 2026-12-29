@@ -216,6 +216,7 @@ async function confirmLocal(row, key, signal) {
     throw Error('此 Ollama 模型在云端运行，请使用云端连接或选择本地权重。')
   if (!info || info.error || !(info.details || info.model_info))
     throw Error('无法确认 Ollama 模型信息，请检查本地服务。')
+  return info.thinking?.values
 }
 export async function check(row, key, tools = false, outside) {
   const start = Date.now()
@@ -322,8 +323,8 @@ export async function apiRelay(row, key, report = () => {}, meter, {firstMs=9000
         meter?.()
         report({ type: 'agent:request', count })
         dispatchCheck?.(signal)
-        await confirmLocal(row,key,signal)
-        const outgoing = row.protocol === 'ollama' ? toOllama(body,row) : body
+        const levels=await confirmLocal(row,key,signal)
+        const outgoing = row.protocol === 'ollama' ? toOllama(body,row,levels) : body
         const target = row.protocol === 'ollama' ? apiRoutes.ollama : route
         // Permission can change while a local daemon reports the selected model.
         signal.throwIfAborted()

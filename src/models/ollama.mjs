@@ -60,7 +60,19 @@ function history(messages) {
   return out
 }
 
-export function toOllama(body, row) {
+// A daemon's default can spend the entire output budget thinking before
+// emitting a tool call. Respect an explicit request and the provider option.
+// Named-only models may expose a minimum level instead of a boolean switch.
+function thinkingSetting(body,row,values) {
+  if(typeof body.think==='boolean')return body.think
+  if(!row.local || row.effort==='provider')return
+  if(Array.isArray(values) && !values.includes(false)){
+    for(const level of ['none','minimal','low'])if(values.includes(level))return level
+  }
+  return false
+}
+
+export function toOllama(body, row, levels) {
   const options = {num_ctx:row.context,num_predict:Math.min(body.max_tokens ?? row.max,row.max)}
   for (const key of ['temperature','top_p','top_k','seed','frequency_penalty','presence_penalty'])
     if (Number.isFinite(body[key])) options[key] = body[key]
@@ -70,7 +82,8 @@ export function toOllama(body, row) {
   if (body.tools?.length && body.tool_choice !== 'none') request.tools = body.tools
   if (body.response_format?.type === 'json_object') request.format = 'json'
   if (body.response_format?.type === 'json_schema') request.format = body.response_format.json_schema?.schema
-  if (typeof body.think === 'boolean') request.think = body.think
+  const think=thinkingSetting(body,row,levels)
+  if(think!==undefined)request.think=think
   return request
 }
 

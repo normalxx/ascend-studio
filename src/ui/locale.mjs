@@ -717,6 +717,8 @@ const labels = {
   "单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。": "Both values are in tokens. Input, tools and output share the context window. The limit shrinks to fit the remaining space.",
   "推理强度": "Reasoning effort",
   "关闭思考": "Off",
+  "关闭或最低": "Off or minimum",
+  "跟随模型默认设置": "Model default",
   "低": "Low",
   "高": "High",
   "最高": "Max",

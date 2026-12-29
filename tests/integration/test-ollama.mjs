@@ -35,6 +35,7 @@ const server = createServer(async(req,res)=>{
     assert.equal(req.url,'/api/chat')
     contact++
     assert.equal(body.model,'local:4b')
+    assert.equal(body.think,false)
     assert.equal(body.options.num_ctx,8192)
     assert.ok(body.options.num_predict>0 && body.options.num_predict<=512)
     assert.equal(body.max_tokens,undefined)
