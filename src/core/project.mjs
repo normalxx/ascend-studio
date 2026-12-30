@@ -199,6 +199,7 @@ export async function applyChange(
   if (!patch || patch.length > 48000) throw Error('差异过大，请拆分变更。')
   if (
     access!=='full' && !(await ask({
+      fileReview:{operation:before===null?'create':'edit',path},
       title: (before === null ? '创建 ' : '修改 ') + path,
       detail: patch,
     }))

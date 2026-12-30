@@ -1153,6 +1153,56 @@ h1 {
   font-family: Consolas, monospace;
   font-size: 13px;
 }
+.compose:has(.review-card) #live-strip {display:none}
+#workspace:has(.review-card) {overflow:clip}
+#workspace .compose:has(.review-card) {
+  max-height:calc(100vh - 146px);
+  overflow:auto;
+  min-width:0;
+}
+#pending-approvals:has(.review-card) {max-height:max(212px,33vh)}
+@media(max-height:580px) {
+  .compose:has(.review-card) #prompt {height:46px}
+  .compose:has(.review-card) #followups {max-height:68px}
+  #workspace:has(.review-card) .work-head {margin-top:4px;padding-bottom:4px}
+}
+@media(max-width:820px) {
+  #workspace:has(.review-card) .compose {padding-inline:12px}
+  #workspace:has(.review-card) .work-head {padding-inline:12px}
+  .review-card .review-scope {gap:1px 5px}
+}
+.review-card {
+  --review-bg:color-mix(in srgb,var(--surface) 96%,var(--accent));
+  background:var(--review-bg);
+  border-color:color-mix(in srgb,var(--line) 68%,var(--accent));
+  border-radius:14px;
+  padding:10px 14px;
+  margin-bottom:6px;
+}
+.review-heading,.review-scope {display:flex;align-items:center;gap:8px}
+.review-heading svg {width:17px;height:17px;flex:none;color:var(--accent)}
+.review-heading h2 {min-width:0;flex:1;color:var(--text);font-size:14px;overflow-wrap:anywhere}
+.review-waiting,.review-scope,.review-position {font-size:12px;color:var(--muted);font-weight:400}
+.review-waiting:empty {display:none}
+.review-waiting:not(:empty) {margin-inline-start:8px}
+.review-position {font-variant-numeric:tabular-nums;white-space:nowrap}
+.review-scope {flex-wrap:wrap;gap:2px 10px;justify-content:space-between;line-height:1.5}
+.review-details {margin-block:5px}
+.review-details summary {width:fit-content;font-size:13px;color:var(--accent);cursor:pointer}
+.review-details summary b {margin-inline-start:8px;font-variant-numeric:tabular-nums}
+.review-details .added {color:var(--em)}
+.review-details .removed {color:var(--bad)}
+.review-details pre {
+  max-height:clamp(48px,calc(32vh - 146px),178px);
+  padding:6px 8px;margin:4px 0 0;color:var(--text);
+  background:var(--surface);border:1px solid var(--line);border-radius:8px;
+  overscroll-behavior:contain;
+}
+.review-card .actions {justify-content:flex-end;margin-top:6px;position:sticky;bottom:0;background:var(--review-bg)}
+.review-card .actions button {padding:6px 14px;min-height:32px}
+.review-stopped {font-size:13px;color:var(--muted);margin-block:6px}
+.tool[data-status="declined"] summary,.tool[data-status="interrupted"] summary {color:var(--muted)}
+
 .message {
   line-height: 1.8;
   font-size: 15px;
