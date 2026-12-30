@@ -8,6 +8,7 @@ import {
   tooLarge,
 } from '../core/context.mjs'
 import { join } from 'node:path'
+import {extensionOutput,directoryOutput,toolOutput} from './tool-output.mjs'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import { validArguments, validReadRange } from '../tools/arguments.mjs'
@@ -325,7 +326,7 @@ export async function openStudio(options) {
       case 'verify_project':
         return options.verify(a.task)
       case 'list_files':
-        return browse(workspace, a.path || '.')
+        return directoryOutput(await browse(workspace, a.path || '.', 501))
       case 'read_file':
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         return (await readProject(workspace, a.path))
@@ -388,11 +389,7 @@ export async function openStudio(options) {
         // A server can change tools while the approval is open. Re-read the
         // definition before dispatch, including annotations and permissions.
         const result = await runPanelTool(client,{...settings,signal},t.name,a,t)
-        const body =
-          result.content?.map((v) => v.text ?? '[' + v.type + ']').join('\n') ||
-          JSON.stringify(result.structuredContent ?? {})
-        if (result.isError) throw Error(clip(body))
-        return body
+        return extensionOutput(result)
       }
     }
   }
@@ -834,10 +831,8 @@ export async function openStudio(options) {
           isError = false
         try {
           const value = await call(t.name, t.arguments ?? {})
-          output = limitText(
-            typeof value === 'string' ? value : JSON.stringify(value),
-            Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
-          )
+          output = toolOutput(value,
+            Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),info)
         } catch (e) {
           output = clip(e.message)
           isError = true
@@ -845,7 +840,7 @@ export async function openStudio(options) {
         notify({
           ...info,
           status: isError ? 'failed' : 'completed',
-          message: output,
+          message: info.message ?? output,
         })
         if (waitingForWeather && isError) {
           signal.throwIfAborted()

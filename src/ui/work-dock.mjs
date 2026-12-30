@@ -1,4 +1,5 @@
 import {cacheLines} from '../core/cache.mjs'
+import {outcome,outputHint,quoteState,revealStep,stepTitle,recoveryFolder} from './tool-history.mjs'
 import {rankTools} from '../core/tool-search.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
@@ -255,6 +256,7 @@ export function createDock(ui) {
   const show=(key,path,mode,changeId)=>{
     if(key) {
       select(key)
+      if(key==='activity' && path?.turn)revealStep(content,path)
       const target=latest.find(it=>it.c.path===path || (changeId && it.versions.some(v=>v.c.id===changeId)))
       if(key==='results' && target)void inspect(path,target,mode,null,changeId)
     }
@@ -502,16 +504,30 @@ export function createDock(ui) {
         part.open=saved.has(part.dataset.key)
         const sum=el('summary','')
         sum.append(icon(tool.status==='failed'?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
-          el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
+          el('strong','path',stepTitle(tool,english)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
+        sum.title=short(tool.name)
         part.append(sum)
+        const recover=recoveryFolder(tool)
+        if(recover!=null)part.append(action('FolderOpen',t('浏览所在目录','Browse folder'),()=>{
+          dir=recover
+          select('files')
+        }))
+        if(outcome(tool)==='excerpt') {
+          part.dataset.outcome='excerpt'
+          sum.append(label(t('节选','Excerpt')))
+          part.append(el('p','excerpt-hint',outputHint(tool,english)))
+        }
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {
           if(value==null)continue
           let pretty=value
           try { pretty=JSON.stringify(JSON.parse(value),null,2) } catch {}
           const body=short(pretty)
           part.append(label(key),el('pre','desk-tool-output',body))
-          if(key===t('结果','Output'))part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
-            insert(short(tool.name)+'\n'+body.slice(0,16000))
+          if(key!==t('结果','Output'))continue
+          const quote=quoteState(tool,body)
+          if(quote==='oversize')part.append(label(t('结果过长，无法完整加入草稿。','Too long to add to the draft in full.')))
+          if(quote==='ready')part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
+            insert(short(tool.name)+'\n'+body)
             if(innerWidth<1200)close()
           }))
         }
