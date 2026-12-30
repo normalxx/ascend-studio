@@ -13,7 +13,7 @@ const time=ms=>ms<1000 ? ms+' ms' : (ms/1000).toFixed(1)+' s'
 const short=value=>diagnostic(typeof value==='string'?value:JSON.stringify(value??''))
 const status={
   running:t('进行中','Running'), inProgress:t('进行中','Running'), pending:t('待执行','Pending'),
-  waiting:t('等待中','Waiting'), completed:t('完成','Done'), failed:t('失败','Failed'),
+  declined:t('未获批准','Not approved'), waiting:t('等待中','Waiting'), completed:t('完成','Done'), failed:t('失败','Failed'),
   partial:t('部分完成','Partial'), paused:t('待续写','Paused'), interrupted:t('已停止','Stopped'), skipped:t('跳过','Skipped')
 }
 export function deliveries(s) {
@@ -501,7 +501,7 @@ export function createDock(ui) {
         part.dataset.key=m.id+'/'+tool.id
         part.open=saved.has(part.dataset.key)
         const sum=el('summary','')
-        sum.append(icon(tool.status==='failed'?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
+        sum.append(icon(['failed','declined','interrupted'].includes(tool.status)?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
           el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
         part.append(sum)
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {

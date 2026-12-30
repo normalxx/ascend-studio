@@ -1,3 +1,4 @@
+import {interruptTools} from '../agents/tool-batch.mjs'
 import {openChrome} from '../platform/chrome.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
@@ -208,7 +209,9 @@ function ask(session, request) {
       broadcast({ type: 'approval:closed', id })
       resolve(yes)
     }
-    const timer = setTimeout(() => finish(false), 180_000)
+    const lifetime=180_000
+    request={...request,expiresAt:Date.now()+lifetime}
+    const timer = setTimeout(() => finish(false), lifetime)
     approvals.set(id, {
       finish,
       request: { ...request, sessionId: session.id },
@@ -1510,6 +1513,7 @@ const actions = {
       }
       for (const pending of approvals.values())
         if (pending.request.sessionId === session.id) pending.finish(false)
+      interruptTools(message)
       message.duration = Date.now() - message.created
       await Promise.allSettled([run.client?.close()])
       if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
@@ -1735,6 +1739,7 @@ async function startDesktop() {
   for (const s of data.sessions)
     for (const m of s.messages)
       if (m.state === 'running') {
+        interruptTools(m,null)
         m.state = 'interrupted'
         if (m.flow) {
           m.flow.phase = 'interrupted'

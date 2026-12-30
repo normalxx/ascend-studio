@@ -503,6 +503,10 @@ export function openUnified(o) {
         )
       const result = await client.run(input)
       signal.throwIfAborted()
+      if (main && result.declined) {
+        failures.add('declined')
+        return text.trim()
+      }
       if (result.status !== 'completed') throw Error(result.error || '任务中断')
       if (!main && !text.trim()) throw Error('未返回可用结果')
       return text.trim()

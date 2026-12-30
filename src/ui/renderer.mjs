@@ -1,6 +1,7 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
+import {reviewHeader,reviewActions,declinedNote} from './tool-review.mjs'
 import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
@@ -84,6 +85,7 @@ const outcomes = {
   partial: tr('部分完成'),
   failed: tr('失败'),
   interrupted: tr('已停止'),
+  declined: english?'Not approved':'未获批准',
   paused: tr('待续写'),
   inProgress: tr('执行中'),
 }
@@ -1857,8 +1859,9 @@ function renderWork(session) {
       article.append(body)
       for (const tool of message.tools ?? []) {
         const details = el('details', 'tool')
-        details.dataset.key = tool.id
-        details.open = open.has(tool.id)
+        details.dataset.key = message.id+'/'+tool.id
+        details.dataset.status=tool.status
+        details.open = open.has(details.dataset.key)
         details.append(
           el(
             'summary',
@@ -1885,8 +1888,11 @@ function renderWork(session) {
         article.append(el('div','muted',tr('已到单次输出上限，已保留正文。')))
       if (message.error)
         article.append(el('div', 'error', diagnostic(statusText(message.error))))
-      if (message.state==='partial')
-        article.append(el('div','muted',tr('部分完成 · 仍有项目未核实，队列已暂停')))
+      if (message.state==='partial') {
+        const denied=message.tools?.findLast(tool=>tool.status==='declined')
+        article.append(el('div',denied?'review-stopped':'muted',
+          denied?declinedNote(denied):tr('部分完成 · 仍有项目未核实，队列已暂停')))
+      }
       if (message.state === 'interrupted')
         article.append(el('div', 'muted', tr('任务已停止')))
       enrich(article, message, session)
@@ -1913,19 +1919,36 @@ function renderWork(session) {
   const activeApprovals = state.approvals.filter(
     (row) => row.sessionId === selected,
   )
-  const approvalKey = activeApprovals.map((row) => row.id).join(',')
-  if (shownApprovals === approvalKey) return
+  const approvalKey = activeApprovals[0]?.id??''
+  const waiting=activeApprovals.length-1
+  const updateWaiting=()=>{
+    const badge=$('pending-approvals').querySelector('.review-waiting')
+    if (badge) badge.textContent=waiting>0?(english?waiting+' more pending':'另有 '+waiting+' 项待确认'):''
+  }
+  // Keep entered answers and the current diff position as other requests arrive.
+  if (shownApprovals === approvalKey) return updateWaiting()
   shownApprovals = approvalKey
+  if (approvalKey && matchMedia('(max-width:1199px)').matches && !$('work-dock').hidden)
+    dock.close()
   $('pending-approvals').replaceChildren(
-    ...activeApprovals.map((row) => {
+    ...activeApprovals.slice(0,1).map((row) => {
       const card = el('section', 'approval')
       const form = el('form')
-      form.append(
+      const decide=reviewActions(form,row,invoke)
+      card.setAttribute('aria-labelledby','approval-heading')
+      if (row.batch || row.fileReview) {
+        card.classList.add('review-card')
+        form.append(...reviewHeader(row,{el,icon,coloredPatch}))
+      } else form.append(
         el('h2', '', maskSecrets(statusText(row.title))),
         row.detail?.startsWith?.('Index: ')
           ? coloredPatch(maskSecrets(row.detail))
           : el('pre', '', maskSecrets(statusText(row.detail ?? ''))),
       )
+      const heading=form.querySelector('h2')
+      heading.id='approval-heading'
+      heading.setAttribute('aria-live','polite')
+      if (!form.querySelector('.review-waiting')) heading.append(el('span','review-waiting'))
       if (row.preview) {
         const preview=el('details','transfer-preview')
         preview.open=!!row.reviewed
@@ -1936,7 +1959,7 @@ function renderWork(session) {
         if (edits?.length) {
           const controls=el('div','actions')
           for (const choice of edits) controls.append(button(tr(choice.label),
-            ()=>invoke('approve',{id:row.id,allow:true,choice:choice.id})))
+            ()=>decide({allow:true,choice:choice.id})))
           preview.append(controls)
         }
         form.append(preview)
@@ -1995,10 +2018,10 @@ function renderWork(session) {
       }
       const actions = el('div', 'actions')
       actions.append(
-        button(tr('拒绝'), () => invoke('approve', { id: row.id, allow: false })),
+        button(row.batch?(english?'Deny and stop':'拒绝并停止'):tr('拒绝'), () => decide({allow:false})),
       )
       for (const choice of row.choices ?? []) if (!choice.id.startsWith('omit-')) actions.append(
-        button(tr(choice.label),()=>invoke('approve',{id:row.id,allow:true,choice:choice.id})))
+        button(tr(choice.label),()=>decide({allow:true,choice:choice.id})))
       const confirm = el(
         'button',
         'primary',
@@ -2008,6 +2031,7 @@ function renderWork(session) {
       actions.append(confirm)
       form.onsubmit = (event) => {
         event.preventDefault()
+        if (event.submitter!==confirm) return
         const content = Object.fromEntries(
           fields.flatMap(([name, field]) => {
             const input = form.elements.namedItem(name)
@@ -2021,8 +2045,7 @@ function renderWork(session) {
             ]
           }),
         )
-        void invoke('approve', {
-          id: row.id,
+        void decide({
           allow: true,
           content: questions.length
             ? { answers: questions.map((read) => read()) }
@@ -2036,6 +2059,9 @@ function renderWork(session) {
       return card
     }),
   )
+  $('pending-approvals').scrollTop=0
+  if (approvalKey) $('compose').scrollTop=0
+  updateWaiting()
 }
 
 const preview = $('preview-dialog')

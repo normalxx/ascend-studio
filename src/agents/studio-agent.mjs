@@ -1,3 +1,4 @@
+import {prepareCalls,toolReview} from './tool-batch.mjs'
 import {
   estimate,
   fitHistory,
@@ -304,7 +305,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a) {
+  async function call(name, a, review) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -372,7 +373,7 @@ export async function openStudio(options) {
             '. Read the saved file again before further edits.'
           )
         }
-        const change = await applyChange({ ...options, signal }, a.path, value)
+        const change = await applyChange({ ...options, ask:review.ask, signal }, a.path, value)
         if (change.id) notify({ type: 'agent:change', change })
         return change.unchanged ? 'Unchanged' : 'Saved ' + a.path
       }
@@ -381,7 +382,7 @@ export async function openStudio(options) {
         const detail = JSON.stringify(a, null, 2)
         if (detail.length > 32000) throw Error('参数过长，无法完整审批。')
         if (
-          !(await ask({ title: 'MCP · ' + row.name + ' / ' + t.name, detail }))
+          !(await review.ask({ title: 'MCP · ' + row.name + ' / ' + t.name, detail }))
         )
           throw Error('用户拒绝了此工具。')
         signal.throwIfAborted()
@@ -814,18 +815,17 @@ export async function openStudio(options) {
       }
       // Validate the full batch before the first tool event or filesystem access.
       // Structured APIs bypass the text adapter entirely.
-      if (requested.length+calls>48 || new Set(requested.filter(t=>t.id).map(t=>t.id)).size!==requested.filter(t=>t.id).length ||
+      if (!prepareCalls(requested,calls) ||
           requested.some(t => !validArguments(tools.find(x => x.name === t.name), t.arguments)))
         throw Error('工具调用或参数无效，本批次未执行。')
       if (result.content.some((p) => p.type === 'text' && p.text))
         notify({ type: 'agent:delta', delta: '\n\n' })
-      for (const t of requested) {
+      for (const [index,t] of requested.entries()) {
         signal.throwIfAborted()
-        if (++calls > 48) throw Error('本轮已执行 48 次工具调用，已暂停。')
-        const id = t.id || 'tool_' + calls
+        const review=toolReview(ask,signal,index+1,requested.length)
         const info = {
           type: 'agent:tool',
-          id,
+          id: 'step_' + (++calls),
           name: t.name,
           args: clip(JSON.stringify(t.arguments ?? {}), 4000),
         }
@@ -833,12 +833,23 @@ export async function openStudio(options) {
         let output,
           isError = false
         try {
-          const value = await call(t.name, t.arguments ?? {})
+          const value = await call(t.name, t.arguments ?? {}, review)
           output = limitText(
             typeof value === 'string' ? value : JSON.stringify(value),
             Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
           )
         } catch (e) {
+          if (signal.aborted) {
+            notify({...info,status:'interrupted'})
+            signal.throwIfAborted()
+          }
+          if (review.declined) {
+            // A denial ends this turn. Do not feed the failure to a model that
+            // could immediately request the same operation or read later files.
+            const skipped=requested.length-index-1
+            notify({...info,status:'declined',skipped})
+            return {status:'partial',declined:true}
+          }
           output = clip(e.message)
           isError = true
         }
@@ -857,7 +868,7 @@ export async function openStudio(options) {
         trail.push({
           ...msg('toolResult', [{ type: 'text', text: output }]),
           toolName: t.name,
-          toolCallId: id,
+          toolCallId: t.id,
           isError,
         })
       }
