@@ -1,6 +1,9 @@
 import {inspectImage} from '../models/image-input.mjs'
 import {currentPageImage} from '../core/image-intent.mjs'
-import {pickPicture,takePicture} from './picture.mjs'
+import {pickPicture,takePicture,pictureChunk} from './picture.mjs'
+import {photoOptions,resolvePhoto,remotePhotoRun} from './remote-picture.mjs'
+import {photoAvailable,photoModel,photoRun} from '../models/photo-reader.mjs'
+import {photoTarget} from '../core/photo-target.mjs'
 import {openChrome} from '../platform/chrome.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
@@ -68,6 +71,12 @@ const runtime =
   process.env.ASCEND_RUNTIME_ROOT ??
   join(app.isPackaged ? process.resourcesPath : projectRoot, 'runtime')
 const encoder = createEncoder(runtime)
+const photoDir=join(runtime,'vision')
+const localPhotoModel=photoAvailable(photoDir)?photoModel:null
+function pictureEngine(s){
+  return photoTarget(s,s.provider==='local'?localSlots(s).local:null,localPhotoModel,
+    !localPhotoModel&&photoOptions(s,data.connections,runtime).length>0)
+}
 const home = app.isPackaged ? dirname(process.execPath) : projectRoot
 const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
@@ -141,6 +150,7 @@ function snapshot() {
     clients: clients(runtime),
     engine: engine.active,
     helper: helperEngine.active,
+    localPhotoModel,
     loading: operation !== null,
     running: activeRun?.session.id ?? null,
     canSwitch:!!activeRun?.client?.canSwitch?.(),
@@ -427,6 +437,11 @@ async function openRun(session, question, target, english) {
     if (run === activeRun) updateSession(session, run.message, event)
   }
   const request = (r) => (run.cancelled ? false : ask(session, r))
+  if(run.externalPhoto)return remotePhotoRun({
+    image:run.image,question,notify,ask:request,runtime,directory:statePath,storage:safeStorage,english,
+    resolve:()=>resolvePhoto(session,data.connections,runtime,run.externalPhoto,question),
+  })
+  if(run.photoReader)return photoRun({dir:photoDir,image:run.image,question,notify})
   if (target?.kind==='script') return projectCheckRun({question,runtime,workspace:session.workspace,
     notify,ask:request,access:run.access,offline:session.offline,policy:session.policy})
   if (target) {
@@ -1089,9 +1104,14 @@ const actions = {
     )
     return true
   },
+  pictureChunk({id,token,close}){
+    const s=getSession(id)
+    return pictureChunk(id,pictureEngine(s),token,close)
+  },
   checkPicture({id,picture}){
     const s=getSession(id)
-    return inspectImage(takePicture(s.provider==='local'&&localSlots(s).local,picture))
+    const spec=inspectImage(takePicture(pictureEngine(s),picture))
+    return {...spec,choices:photoOptions(s,data.connections,runtime)}
   },
   async attachment({ id, skill }) {
     const s = getSession(id)
@@ -1102,7 +1122,7 @@ const actions = {
     })
     if (picked.canceled) return null
     if(!skill&&picked.filePaths.some(path=>/\.(?:png|jpe?g)$/i.test(path)))
-      return pickPicture(s.provider==='local'&&localSlots(s).local,picked.filePaths)
+      return pickPicture(pictureEngine(s),picked.filePaths,id)
     const content = []
     for (const file of picked.filePaths) {
       if (skill && basename(file).toLowerCase() !== 'skill.md')
@@ -1455,7 +1475,7 @@ const actions = {
     await save()
     return true
   },
-  async run({ id, text, english=false, picture }, queuedId) {
+  async run({ id, text, english=false, files, picture }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
@@ -1464,14 +1484,20 @@ const actions = {
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
-    const image=picture===undefined?undefined:takePicture(
-      session.provider==='local'&&localSlots(session).local,picture,queuedId)
+    const worker=picture!==undefined&&pictureEngine(session)
+    const image=picture===undefined?undefined:takePicture(worker,picture,queuedId)
+    const externalPhoto=image&&picture.reader
+    if(image&&worker.requiresExternal&&!externalPhoto)throw Error('请选择图片分析模型。')
+    if(externalPhoto&&files?.length)throw Error('请分开发送图片和文本附件。')
+    const targetPhoto=externalPhoto&&resolvePhoto(session,data.connections,runtime,externalPhoto,text)
+    const photoReader=image&&!externalPhoto&&worker.photoReader
+    if(photoReader&&text.length>7000)throw Error('请简短描述图片问题，分开发送较长的文本附件。')
     const visual=!!image || (session.provider==='local' && currentPageImage(text))
     if (!queuedId && session.queue?.length) session.queuePaused=true
     const remember = !visual && memoryCommand(text)
     const target=!visual && !remember && session.policy!=='chat' &&
       (projectCheck(text)?{kind:'script'}:githubIntent(text,session.github))
-    const needModel=!remember && !target
+    const needModel=!remember && !target && !photoReader && !externalPhoto
     if (needModel && session.provider==='disconnected') throw Error('请先选择模型。')
     if (
       needModel &&
@@ -1562,7 +1588,9 @@ const actions = {
       session.messages.at(-2).localOnly=true
       Object.assign(message,{localOnly:true,privateContext:true})
     }
-    const run = {session,message,image,visual,access:queuedId && session.access==='full'?'default':session.access}
+    if(photoReader)Object.assign(message,{model:photoReader,providerId:'local'})
+    if(targetPhoto)Object.assign(message,{model:targetPhoto.label,providerId:targetPhoto.row.id})
+    const run = {session,message,image,visual,photoReader,externalPhoto,access:queuedId && session.access==='full'?'default':session.access}
     if (session.access==='full') session.access='default'
     activeRun = run
     try {

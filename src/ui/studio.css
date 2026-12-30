@@ -2171,7 +2171,14 @@ body {
   border-radius: 13px;
   font-size: 12px;
 }
-#picture-thumbnail { width: 50px; height: 36px; border-radius: 8px; object-fit: contain; }
+#picture-thumbnail { width: 58px; height: 48px; border-radius: 8px; object-fit: contain; }
+.picture-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.picture-mode { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.picture-mode span { white-space: nowrap; }
+#picture-reader { align-self: start; min-width: 0; width: auto; max-width: min(100%,340px);
+  padding: 3px 6px; font-size: 13px; font-weight: 600; min-height: 26px; border-radius: 7px; }
+#picture-label { overflow-wrap: anywhere; }
+#picture-label[data-external] { color: var(--accent); font-weight: 600; }
 #picture-remove { width: 28px; height: 28px; min-height: 0; font-size: 18px; padding: 0; }
 #chat-form:focus-within {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));

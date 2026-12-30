@@ -55,14 +55,35 @@ Changing a file in place may require importing it again.
 
 ## Ask about a picture in Studio
 
-Load the local model and projector, then use the paperclip or paste an image
-into the composer. A thumbnail shows which image is attached. Ask the question
-in the same turn. Remove the thumbnail to return to text, or wait for this turn
-to finish before sending another image. Changing chat or reloading the model
-drops the pending image. A picture cannot be queued, sent to a connected API,
-or used with tools. Only the typed question and reply, plus ordinary tool and
-usage metadata, enter the local transcript. They are excluded from future
-model history and automatic memory. The original file remains where you put it.
+Pick or paste one still PNG or JPEG. The desktop composer accepts source
+images without a fixed file size or pixel cutoff, subject to decoder and
+memory capacity. It prepares a copy on this device for the image input
+limits above. The thumbnail shows the original and prepared dimensions when
+they differ. Fine details can be lost. The original file stays unchanged.
+
+Choose **Analyze with** beside the thumbnail. A loaded native projector
+takes precedence locally. Windows builds can also include an optional
+Qwen3-VL-2B CPU reader. For that setup place a trusted CPU llama.cpp
+`llama-server.exe`, `Qwen3VL-2B-Instruct-Q4_K_M.gguf` and
+`mmproj-Qwen3VL-2B-Instruct-F16.gguf` together in `runtime/vision`
+(`resources/runtime/vision` in a packaged app). Studio starts a fresh
+loopback worker for each picture. The repository includes no weights.
+
+![Choosing Codex CLI for a large image](en/picture-reader.png)
+
+You can select an installed [Codex CLI](https://developers.openai.com/codex/cli/reference/)
+or a saved image-capable API connection without loading a local model.
+With no local reader, explicitly choose a destination before sending.
+Offline and local-only chats disable external destinations. Studio asks for
+confirmation every time before sending a prepared image and question to a
+client or API. Codex uses a temporary copy in an isolated working directory
+that Studio cleans up after the call. The provider's retention policy applies.
+
+Leave the question empty for a description and transcription. Image turns
+cannot be queued or combined with tool execution. The local transcript
+contains the question, reply and ordinary activity metadata. Image bytes
+stay out of chat history and these turns are excluded from future prompts
+and automatic memory. Changing chat or reloading the model clears the draft.
 
 For a page already open in this chat's **isolated Studio browser**, enable its
 browser tools and ask “Read the current page screenshot. What color is the
@@ -145,8 +166,15 @@ accuracy or reliability on arbitrary websites.
 主模型和视觉权重要匹配。在「模型空间 → 视觉权重」分别下载，再到「模型参数 → 图片输入」选择。也可直接导入本地文件，选择「仅文字」即可关闭。服务可通过 `--projector` 指定权重。每次只能提交
 一张本地编码的 PNG 或 JPEG，图片不会触发工具调用。查看 `/props` 确认
 视觉能力，查看 `timings.image_n` 确认本次实际处理的图片 token 数。
-在输入框点击回形针或粘贴一张图片，输入问题后发送。缩略图只供当前会话的本轮本地推理使用，
-切换会话或重载模型会清除附件。对话记录保留文字和调用信息，不保存附件字节。
+桌面版支持用回形针或粘贴添加一张静态 PNG 或 JPEG。原图没有固定的大小和像素上限，
+仍受解码器和可用内存影响。程序在本机生成符合模型输入要求的副本，缩放时显示原图和副本尺寸。
+在缩略图旁的「图片分析」中选择本机模型、Codex CLI 或已配置且支持图片的 API。
+未加载本机视觉模型时也可手动选择外部服务。发送前需逐次确认，离线和仅本机模式禁止外发。
+外发内容限本轮图片副本和问题，服务商的数据留存规则适用。Codex CLI 会使用临时图片文件，
+程序在调用结束后清理。切换会话或重载模型会清除附件。对话记录保留文字和调用信息，不保存附件字节。
+
+![在图片旁选择本轮识别模型](zh/picture-reader.png)
+
 已在本会话内置浏览器打开页面后，可输入「识别当前网页截图，顶栏是什么颜色？」。
 默认权限会先询问，浏览器会在本会话的输出目录留下截图。没有画面或只能读到页面文字时会说明限制。
 显存不足时可以由 CPU 编码图片。点阵小字有识别错误，关键数据请对照原文。

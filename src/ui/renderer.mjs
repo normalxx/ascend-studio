@@ -1,4 +1,5 @@
 import {imageComposer} from './composer-image.mjs'
+import {photoTarget} from '../core/photo-target.mjs'
 import {deviceTest} from './device-comparison.mjs'
 import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
@@ -1011,14 +1012,16 @@ const boundModel = (s) =>
 const isLoaded = id => !!id && !!((state.engine && state.selectedModel === id) ||
   (state.helper && state.helperId === id))
 const localReady = session => isLoaded(boundModel(session)?.id)
+function pictureWorker(s){
+  const local=s?.provider==='local'&&localReady(s)?
+    (boundModel(s).id===state.helperId?state.helper:state.engine):null
+  return photoTarget(s,local,state.localPhotoModel,!s?.offline&&s?.location!=='local'&&
+    (!!state.connections.length||!!connection('account-cloud')))
+}
 const pictures=imageComposer({$,tr,toast,
   refresh:()=>{$('send').disabled=!canSend(current())},
   validate:(id,picture)=>root.invoke('checkPicture',{id,picture}),
-  pid:s=>{
-    if(s?.provider!=='local'||!localReady(s))return
-    const worker=boundModel(s).id===state.helperId?state.helper:state.engine
-    return worker?.tuning?.vision?worker.pid:undefined
-  },
+  worker:pictureWorker,
 })
 const partnerFor = (s) =>
   s?.provider === 'local' &&
@@ -1841,6 +1844,7 @@ function coloredPatch(text) {
   return pre
 }
 function canSend(session) {
+  if(pictures.attached)return !!session&&!state.loading&&pictures.ready(session,state.running)
   const remember =
     /^(?:\/remember\s+|(?:请)?(?:帮我)?记住(?:这条|这个)?(?:项目)?(?:偏好|约定)?[：:，,\s]+|remember[ :]+)/i.test(
       $('prompt').value.trim(),
@@ -2940,7 +2944,8 @@ $('prompt').oninput = () => {
 }
 $('chat-form').onsubmit = async (e) => {
   e.preventDefault()
-  const text = $('prompt').value.trim(),
+  const text = $('prompt').value.trim() || (pictures.attached ?
+    (english?'Describe this image and transcribe the legible text.':'请描述这张图片，并提取其中清晰可见的文字。'):''),
     id = selected
   if (!text || $('send').disabled || !canSend(current())) return
   const picture=pictures.take(current())

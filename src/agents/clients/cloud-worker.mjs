@@ -1,7 +1,8 @@
 import { platform } from '../../platform/index.mjs'
 import { dirname, join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import {inspectImage} from '../../models/image-input.mjs'
 import { ownedProcess,stopTree } from '../../core/process.mjs'
 import { runtimeEnv } from './adapters.mjs'
 
@@ -152,6 +153,7 @@ function failedClient(id,text) {
 }
 export async function cloudText({
   runtime,
+  image,
   id='account-cloud',
   directory,
   signal,
@@ -162,12 +164,15 @@ export async function cloudText({
   firstMs=180000,idleMs=90000,totalMs=900000,
 }) {
   signal.throwIfAborted()
+  if(image&&id!=='account-cloud')throw Error('该客户端不支持图片。')
+  const photo=image?inspectImage(image):null
   const program = clientProgram(runtime,id)
   if (!program) throw Error(clientNames[id] + ' · 未找到命令行客户端，请先安装并登录。')
   const health=checkFor(id,program)
   if (health?.status==='incompatible') throw failedClient(id,'unknown option')
   const [file,...prefix] = program
-  const payload = 'Text generation only. No tools, external access, or file operations. Use only the provided material. Return the requested content directly.\n' +
+  const payload = (photo?'Answer using the attached image. ':'Text generation only. ')+
+    'No tools, external access, or file operations. Use only the provided material. Return the requested content directly.\n' +
     system + '\n\n' + input
   await beforeSend?.(payload,signal)
   signal.throwIfAborted()
@@ -205,9 +210,14 @@ export async function cloudText({
     'multi_agent',
   ])
     if (id==='account-cloud') args.push('--disable', f)
-  if(id==='account-cloud') args.push('-')
   let job
   try {
+    if(photo){
+      const name='attachment.'+photo.kind
+      await writeFile(join(cwd,name),image,{flag:'wx',mode:0o600})
+      args.push('--image',name,'--')
+    }
+    if(id==='account-cloud') args.push('-')
     signal.throwIfAborted()
     job = ownedProcess(file, [...prefix,...args], {
       cwd,env,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe'],

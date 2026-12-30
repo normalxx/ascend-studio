@@ -172,7 +172,10 @@
           <form id="chat-form">
             <div id="pending-picture" hidden>
               <img id="picture-thumbnail" alt="">
-              <span id="picture-label" role="status"></span>
+              <div class="picture-info">
+                <label class="picture-mode"><span>图片分析</span><select id="picture-reader" aria-label="图片分析模型"></select></label>
+                <span id="picture-label" role="status"></span>
+              </div>
               <button type="button" id="picture-remove" aria-label="移除图片" title="移除图片">×</button>
             </div>
             <label class="visually-hidden" for="prompt">输入任务</label
