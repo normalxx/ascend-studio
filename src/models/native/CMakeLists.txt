@@ -69,6 +69,7 @@ endif()
 # recurrent replay. Use its public API without rewriting the checkout.
 add_executable(ascend-graph worker.cpp)
 include(expert-rows.cmake)
+include(direct-replay.cmake)
 if(ASCEND_BACKEND STREQUAL "opencl")
   find_package(OpenCL REQUIRED)
   target_link_libraries(ascend-graph PRIVATE OpenCL::OpenCL)

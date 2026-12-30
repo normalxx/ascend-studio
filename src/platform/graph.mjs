@@ -109,12 +109,14 @@ export function planLayers(profile, adapter, context, backend) {
   return layers
 }
 
+const compactReplay=profile=>Number.isSafeInteger(profile.replayBytes) &&
+  profile.replayBytes>0 && profile.replayBytes<profile.rollbackBytes
+
 // Reserve one extra column for the selected token, plus per-step
 // scheduling and logits headroom. Fall back to a full-state bound.
 export function replayReserve(profile,depth) {
   if(!depth)return 0
-  const compact=Number.isSafeInteger(profile.replayBytes)&&profile.replayBytes>0&&profile.replayBytes<profile.rollbackBytes
-  return depth*4*2**20+(compact?(depth+1)*profile.replayBytes:depth*profile.rollbackBytes)
+  return depth*4*2**20+(compactReplay(profile)?(depth+1)*profile.replayBytes:depth*profile.rollbackBytes)
 }
 
 // Keep the requested context and layer placement ahead of speculation.
@@ -125,12 +127,17 @@ export function planLookahead(profile,adapter,context,backend,layers,setting,pla
   if (backend!=='cpu' && ((layers!==-1 && !placement) || adapter?.integrated)) return 0
   if ((!routed && profile.architecture!=='qwen35') || !Number.isSafeInteger(profile.rollbackBytes) ||
       profile.rollbackBytes<=0 || ![profile.kvBytes,profile.size,adapter?.free].every(n=>Number.isSafeInteger(n) && n>0)) return 0
-  const target=auto ? (['cuda','vulkan'].includes(backend)?8:backend==='cpu'?3:0) :
-    (/^[2-8]$/.test(setting) ? Number(setting) : 0)
+  const gpu=['cuda','vulkan'].includes(backend)
+  const dense=gpu && layers===-1 && !routed && !placement
+  // Costed on dense CUDA with compact recurrent replay. Other device
+  // families retain their shorter automatic budgets until measured.
+  const wide=dense && backend==='cuda' && compactReplay(profile)
+  const explicit=/^[2-8]$/.test(setting) || (dense && /^(?:12|16|24|32)$/.test(setting))
+  const target=auto ? (wide?32:gpu?8:backend==='cpu'?3:0) : explicit?Number(setting):0
   if (!target) return 0
   // Keep at least 90% of the pre-planned MoE budget for the shared
   // tensors and experts. Charge the replay reservation before placement.
   const slack=placement ? Math.floor(placement.budgetMiB*0.1)*2**20 :
     graphRoom(adapter.free,context,profile.kvBytes)-profile.size-192*2**20
-  return [target,7,5,3].find(n=>n<=target && replayReserve(profile,n)<=slack)??0
+  return [target,24,16,12,8,7,5,3].find(n=>n<=target && replayReserve(profile,n)<=slack)??0
 }

@@ -5,6 +5,11 @@
 #include "cpu-team.hpp"
 #include "embedded-head.hpp"
 #include "prefix-bank.hpp"
+#ifdef ASCEND_DIRECT_REPLAY
+extern "C" bool ascend_uses_direct_graph();
+#else
+static bool ascend_uses_direct_graph(){return false;}
+#endif
 #ifdef ASCEND_GRAPH_OPENCL
 #include "opencl-memory.hpp"
 #endif
@@ -621,9 +626,10 @@ struct Graph {
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
                            {"expert_row_ops",ascend_completed_rows()-row_start},
+                           {"direct_replay_graph",ascend_uses_direct_graph()},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
                            {"mtp_widths",head.used},{"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
-                           {"lookup_max",width},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
+                           {"lookup_max",width},{"lookup_peak",draft.longest},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
                            {"lookup_offered",draft.proposed},{"lookup_accepted",draft.accepted},
                            {"prompt_ms",pre},{"predicted_ms",gen},
                            {"prompt_per_second",pre > 0 ? 1000*(count-keep)/pre : 0.0},

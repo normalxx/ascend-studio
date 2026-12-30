@@ -21,6 +21,7 @@ static int roll(Tokens ids, const Tokens & target, int width, int budget, bool d
         assert(n>=0 && n!=1 && n<=std::max(room,0) && n<=draft.maximum);
         assert(out.front()==marker && out.at(n+1)==marker);
         assert(!draft.resets || n==0);
+        if(n>8)assert(draft.following && draft.accepted>=6 && draft.trials>=2);
         if (!n) continue;
         for (int k=1; k<=n; ++k)
             assert(std::find(ids.begin(),ids.end(),out[k])!=ids.end());
@@ -49,6 +50,13 @@ int main() {
         out.insert(out.end(),{50,51,52,53,88,89,90,55,56,57,k,58,59,60,61});
     }
     assert(roll(p,out,8,int(out.size()))>int(out.size())/2);
+    for(int n:{12,16,24,32})assert(roll(p,out,n,int(out.size()))>int(out.size())/2);
+    Tokens unique, copy;
+    for (int i=0; i<360; ++i) unique.push_back(100+i);
+    copy=unique;
+    assert(roll(unique,copy,32,int(copy.size())) > roll(unique,copy,8,int(copy.size())));
+    Tokens novel(140,24), intro(3,29);
+    assert(roll(intro,novel,32,int(novel.size()))==roll(intro,novel,8,int(novel.size())));
     assert(roll(p,out,1,int(out.size()))==0);
     std::mt19937 random(4831);
     for (int pass=0; pass<280; ++pass) {
@@ -67,6 +75,7 @@ int main() {
         dst.insert(dst.end(),32,20);
         const int budget=pass%3==0?int(random()%dst.size()):int(dst.size());
         roll(src,dst,2+pass%7,budget,pass%4==0);
+        roll(src,dst,2+pass%31,budget,pass%4==0);
     }
     std::puts("PASS continuation bounds, rejected proposals, edits and exact output");
 }

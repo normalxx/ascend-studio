@@ -9,7 +9,9 @@
 // state or user data survives a request.
 struct ContinuationIndex {
     static constexpr int window = 4;
-    static constexpr int maximum = 8;
+    static constexpr int maximum = 32;
+    // Widen exact continuation without learning larger uncertain edits.
+    static constexpr int edit_limit = 8;
     std::vector<int> last;
     std::vector<int> older;
     int prompt = 0;
@@ -25,6 +27,7 @@ struct ContinuationIndex {
     int misses = 0;
     int skip = 0;
     int resets = 0;
+    int longest = 0;
 
     // A replacement may use a different number of tokens. Remember only
     // verified offsets, never persist the tokens or copy a previous answer.
@@ -54,15 +57,15 @@ struct ContinuationIndex {
             std::equal(ids.begin()+output,ids.end(),ids.begin()+patch->output))
             return gap<patch->insert?-1:source+patch->remove;
         // Resynchronize after a bounded insertion, removal or substitution.
-        if (gap>=3 && gap<=maximum+3) {
-            for (int n=0; n<=maximum && source+n+3<=prompt; ++n) {
+        if (gap>=3 && gap<=edit_limit+3) {
+            for (int n=0; n<=edit_limit && source+n+3<=prompt; ++n) {
                 if (!std::equal(ids.end()-3,ids.end(),ids.begin()+source+n)) continue;
                 if (n && gap>3 && source>0 && ids[output-1]==ids[source-1])
                     edits[seen++ % edits.size()] = {source,output,n,gap-3};
                 return source+n+3;
             }
         }
-        if (gap<maximum+3) return -1;
+        if (gap<edit_limit+3) return -1;
         source=0;
         return 0;
     }
@@ -118,7 +121,11 @@ struct ContinuationIndex {
         candidate=end-at;
         // Each offered token maps to the next source position. A zero
         // denotes a partial edit, which must be realigned before reuse.
-        const int limit=std::min({room,candidate,maximum});
+        // A suffix seen only in the answer (e.g. boilerplate in new
+        // code) is not evidence of a long source edit. Begin with a
+        // short proposal. Widen only for a verified, aligned source run.
+        const int span=following && at<prompt && accepted>=6 ? maximum : 8;
+        const int limit=std::min({room,candidate,span});
         int count=0, pos=at;
         next[0]=at;
         while (count<limit && pos<end) {
@@ -135,6 +142,7 @@ struct ContinuationIndex {
             pos+=edit->remove;
         }
         if (count<2) return 0;
+        longest=std::max(longest,count);
         proposed += count;
         ++trials;
         return count;

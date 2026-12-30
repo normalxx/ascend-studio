@@ -102,19 +102,35 @@ change in floating-point batch shape, check output parity
 for new models and drivers.
 
 This path needs a compatible Qwen hybrid architecture, known state geometry,
-greedy generation and no tools. The maximum width is three on CPU or eight on
-a discrete CUDA or Vulkan device with full GPU layers. Expert tensors may
-still reside on the host. The planner accounts for current free
-memory, prompt capacity, model size, allocator reserve and bytes per recurrent
-state. It reduces the width or selects ordinary decoding if memory is tight.
-Failed context allocation retries without rollback rows. This needs no extra
-draft weights and is independent of MTP, DFlash2 and saved prompt checkpoints.
+greedy generation and no tools. The default upper bound is three on CPU and
+eight on a discrete CUDA or Vulkan device with full GPU layers. Expert tensors
+may still reside on the host. Fully resident dense Qwen3.5 on CUDA can use 32
+when the model has known compact recurrent replay geometry. Even then the
+worker starts narrow. It widens only while following an aligned prompt span
+after at least six confirmed tokens. New replacements stay bounded at eight.
+Use the confirmed and offered counters to assess each workload.
+
+The planner accounts for current free memory, prompt capacity, model size,
+allocator reserve and bytes per recurrent state. It reduces the width or
+selects ordinary decoding if memory is tight. Failed context allocation
+retries without rollback rows. This needs no extra draft weights and is
+independent of MTP, DFlash2 and saved prompt checkpoints.
 
 Use `ASCEND_GRAPH_LOOKAHEAD=0` at worker startup for the baseline. An integer
-from 2 to 8 sets a requested upper bound subject to the same capacity checks.
-The timing fields `lookup_max`, `lookup_trials`, `lookup_offered`,
-`lookup_accepted` and `lookup_resets` describe the current reply. A maximum
-of eight does not imply that any token was proposed or accepted.
+from 2 to 8 requests a cap. Fully resident dense CUDA and Vulkan also accept
+12, 16, 24 and 32, subject to the same capacity checks. `timings.lookup_max`
+reports the eligible budget and `lookup_peak` the largest actual proposal.
+`lookup_trials`, `lookup_offered`, `lookup_accepted` and `lookup_resets`
+describe the current reply.
+
+For the pinned CUDA sources the single-slot Qwen3.5 graph can also read
+pending recurrent state directly when committing a scalar step. This avoids
+copying the only available row and storing a step that cannot be rolled back.
+Multi-token verification retains the regular state path. The build checks
+four upstream file digests before applying the optimization to build-local
+copies. Set `ASCEND_GRAPH_REPLAY=copy` before loading for an A/B check.
+`direct_replay_graph` says whether the worker has constructed this graph.
+It does not count kernel launches. See [matched runs](gguf-verification.md).
 
 ### Integrated Intel graphics
 

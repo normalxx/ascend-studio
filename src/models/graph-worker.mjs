@@ -72,9 +72,18 @@ export function verifyDraftTimings(t,info,eligible) {
   const int=n=>Number.isSafeInteger(n)&&n>=0
   if(t.expert_row_ops!=null&&(!int(t.expert_row_ops)||t.expert_row_ops>0xffffffff||
       (t.expert_row_ops&&!(info.rowSpan>=0))))throw Error('Invalid expert dispatch counter')
+  if(t.direct_replay_graph!=null&&(typeof t.direct_replay_graph!=='boolean'||
+    (t.direct_replay_graph&&(info.backend!=='cuda'||info.architecture!=='qwen35'||!info.lookahead))))
+    throw Error('Invalid recurrent graph')
   const max=eligible?info.lookahead??0:0
   const width=t.lookup_max??0
   if(!int(width)||width>max)throw Error('Invalid lookup budget')
+  if(t.lookup_peak!==undefined&&(!int(t.lookup_peak)||t.lookup_peak>width||t.lookup_peak===1||
+    !int(t.lookup_offered)||t.lookup_peak>t.lookup_offered||
+    !int(t.lookup_trials)||t.lookup_peak*t.lookup_trials<t.lookup_offered||
+    t.lookup_trials*2>t.lookup_offered||
+    (t.lookup_peak>8&&(t.lookup_trials<2||!(t.lookup_accepted>=6)))))
+    throw Error('Invalid continuation span')
   const widths=t.mtp_widths
   if((info.adaptive || widths!==undefined) && (!Array.isArray(widths)||widths.length!==4||
     !widths.every((n,i)=>int(n)&&(!n||i<(info.mtpDepth??0)))||

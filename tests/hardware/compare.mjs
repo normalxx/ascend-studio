@@ -21,7 +21,10 @@ const file=resolve(process.argv[2] || process.env.ASCEND_GGUF)
 const rowsPair=process.argv.slice(3).includes('--rows-pair')
 const rowsValue=process.env.ASCEND_GRAPH_ROWS||'auto'
 const adaptivePair=process.argv.slice(3).includes('--adaptive-pair')
-const internal=adaptivePair||rowsPair
+const spanPair=process.argv.slice(3).includes('--span-pair')
+const span=process.env.ASCEND_GRAPH_LOOKAHEAD
+const replayPair=process.argv.slice(3).includes('--replay-pair')
+const internal=adaptivePair||rowsPair||spanPair||replayPair
 const reference=internal?undefined:resolve(process.env.ASCEND_STOCK_SERVER)
 const profile=await readModelProfile(file)
 const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
@@ -40,6 +43,11 @@ const experts=!!mtp||flags.includes('--moe')
 if(rowsPair){
   assert.ok(experts&&!flags.includes('--mtp-pair'),'Use --rows-pair with --moe or --mtp')
   assert.match(rowsValue,/^(auto|16|32|64|128|256|512|1024)$/)
+}
+if(replayPair)assert.ok(!adaptivePair&&!rowsPair&&!experts&&!spanPair&&profile.architecture==='qwen35')
+if(spanPair){
+  assert.ok(!adaptivePair&&!rowsPair&&!experts&&profile.architecture==='qwen35')
+  assert.match(span,/^(12|16|24|32)$/)
 }
 const transfer=!flags.includes('--ordinary')&&(flags.includes('--moe')||revised||flags.includes('--holdout'))
 const tasks=experts?[revisions[1],holdout[1]]:revised?revisions:holdout
@@ -112,12 +120,16 @@ async function stock(mode) {
   }catch(e){await close();throw e}
 }
 async function ascend(dispatch='ascend') {
+  if(replayPair)process.env.ASCEND_GRAPH_REPLAY=dispatch==='copy'?'copy':'direct'
+  if(spanPair)process.env.ASCEND_GRAPH_LOOKAHEAD=dispatch==='span8'?'8':span
   if(adaptivePair)process.env.ASCEND_GRAPH_MTP=dispatch==='fixed'?'2':'adaptive'
   if(rowsPair)process.env.ASCEND_GRAPH_ROWS=dispatch==='standard-rows'?'off':rowsValue
   const core=new AscendCore(runtime,dir,()=>{})
   try {
     const engine=await core.start({...profile,device},'cuda',ctx)
     assert.equal(engine.executionPath,'ascend-graph-cuda')
+    if(replayPair)assert.ok(engine.tuning.lookahead>0)
+    if(spanPair)assert.equal(engine.tuning.lookahead,dispatch==='span8'?8:Number(span))
     if(experts){
       const plan=engine.tuning.experts
       if(mtp)assert.equal(engine.tuning.mtpDepth,dispatch==='fixed'?2:mtp,'Embedded head unavailable')
@@ -159,6 +171,7 @@ async function sample({endpoint,layers},mode,content,index) {
   assert.equal(t.cache_n??0,0)
   if(own){
     assert.equal(t.backend_sampled_n,t.predicted_n)
+    if(replayPair&&index>=0)assert.equal(t.direct_replay_graph,mode==='ascend')
     if(rowsPair&&index>=0){
       if(mode==='standard-rows')assert.equal(t.expert_row_ops,0)
       else assert.ok(t.expert_row_ops>0,'Expected CPU expert row dispatch')
@@ -175,7 +188,7 @@ async function sample({endpoint,layers},mode,content,index) {
   else if(records && index>=0)assert.deepEqual(JSON.parse(text),expected)
   const row={mode,index,layers,promptHash:hash(prompt),hash:hash(text),input:t.prompt_n,output:t.predicted_n,
     first_ms:first,wall_ms:wall,reported_tps:t.predicted_per_second,placement,
-    expertRowOps:t.expert_row_ops,offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
+    direct:t.direct_replay_graph,peak:t.lookup_peak,expertRowOps:t.expert_row_ops,offered:t.lookup_offered??t.draft_n,accepted:t.lookup_accepted??t.draft_n_accepted,
     ...(mtp && own ? {mtp:mode==='fixed'?2:mtp,widths:t.mtp_widths,mtpOffered:t.mtp_offered,mtpAccepted:t.mtp_accepted,deviceRows:t.mtp_device_rows}:{}),
     depth:own?t.lookup_max:mode==='draft-mtp'?mtp:mode==='ngram'?Number(process.env.ASCEND_COMPARE_DEPTH||8):0}
   if(index>=0)console.log(JSON.stringify(row))
@@ -194,7 +207,7 @@ try{
   // only equally configured MTP runs, never a plain-decode baseline.
   const pair=flags.includes('--mtp-pair')
   if(pair)assert.ok(mtp,'Use --mtp-pair together with --mtp')
-  const modes=adaptivePair?['fixed','ascend']:rowsPair?['standard-rows','ascend']:pair?['draft-mtp','ascend']:
+  const modes=replayPair?['copy','ascend']:spanPair?['span8','ascend']:adaptivePair?['fixed','ascend']:rowsPair?['standard-rows','ascend']:pair?['draft-mtp','ascend']:
     [mtp?'draft-mtp':records?'ngram':'reference','ascend','reference-device']
   assert.ok(Number.isInteger(offset) && offset>=0 && offset<modes.length)
   const forward=[...modes.slice(offset),...modes.slice(0,offset)]

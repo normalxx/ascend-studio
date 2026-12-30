@@ -18,7 +18,7 @@ const scope=i=>'agent-'+createHash('sha256').update('fixture'+i).digest('hex').s
 try{
   const engine=await core.start({...profile,device},backend,8192)
   const depth=engine.tuning.lookahead
-  assert.ok(depth>=2 && depth<=8,'Choose a supported model and leave room for verification')
+  assert.ok(depth>=2 && depth<=32,'Choose a supported model and leave room for verification')
   const adapt=process.env.ASCEND_GRAPH_MTP==='adaptive'
   const mtp=adapt?4:Number(process.env.ASCEND_GRAPH_MTP||0)
   assert.ok(Number.isInteger(mtp)&&mtp>=0&&mtp<=4)
@@ -60,6 +60,8 @@ try{
   assert.equal(original.usage.completion_tokens,124)
   assert.ok(original.timings.lookup_accepted>0)
   assert.equal(original.timings.lookup_resets,0)
+  assert.ok(original.timings.lookup_peak<=depth)
+  if(depth>8)assert.ok(original.timings.lookup_peak>8)
   const repeated=await chat(prompts[2])
   assert.equal(repeated.timings.cache_n,original.timings.prompt_n-1)
   assert.equal(repeated.choices[0].message.content,original.choices[0].message.content)
@@ -93,6 +95,7 @@ try{
   for(const opts of [{temperature:0.4,seed:7},{tools:[tool]}]) {
     const result=await chat(prompts[2],{...opts,max_tokens:58},3)
     assert.equal(result.timings.lookup_max,0)
+    assert.equal(result.timings.lookup_peak,0)
     assert.equal(result.timings.lookup_offered,0)
     assert.ok(!result.choices[0].message.tool_calls)
   }

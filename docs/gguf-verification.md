@@ -46,6 +46,45 @@ continuation window of eight. It only emits tokens selected by the target.
 On these short general prompts the rates are close. A fast result on
 repetitive records does not predict the speed of writing new code.
 
+### Wider verified edits and direct scalar replay
+
+We repeated the matched streaming test above with the multi-architecture
+CUDA worker SHA-256
+`4ccc180f3aecb5ed98ac012d3bc1f8b884280e721a6e16dfdc0673b5a997bac7`.
+Context, prompt and output lengths, matching rules, and timing boundaries
+are unchanged. This time both sides can propose **32** tokens. Set
+`ASCEND_COMPARE_DEPTH=32` for stock ngram-simple. Use
+`ASCEND_GRAPH_LOOKAHEAD=auto` for Studio. Each row includes forward and
+reverse runs. The rotation column selects the first mode with
+`ASCEND_COMPARE_ROTATION`. Ordinary rows compare host sampling and device
+sampling without stock speculation. Other rows compare device sampling
+with and without stock ngram-simple. All answers matched in these runs.
+
+| Dense model | Case | Rotation | Stock device | Stock host or ngram | Studio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4B | ordinary | 2 | 119.26 | 112.23 | 119.02 |
+| 4B | ordinary | 1 | 118.39 | 112.16 | 119.10 |
+| 9B | ordinary | 0 | 72.62 | 70.23 | 73.59 |
+| 9B | ordinary | 2 | 72.71 | 70.29 | 73.56 |
+| 4B | revisions | 0 | 116.25 | 297.27 | 551.23 |
+| 9B | revisions | 1 | 71.65 | 215.05 | 376.47 |
+| 4B | records | 2 | 116.88 | 228.42 | 824.43 |
+| 9B | records | 1 | 71.84 | 170.79 | 564.04 |
+| 4B | holdout | 0 | 116.75 | 219.02 | 630.67 |
+| 9B | holdout | 2 | 71.77 | 163.18 | 428.56 |
+
+Most of the advantage appears when output overlaps strongly with the
+input. In a width-only A/B run (`--span-pair` with
+`ASCEND_GRAPH_LOOKAHEAD=32` and the copy path), 4B revisions improved
+from 445.26 to 556.52 and 9B from 292.37 to 374.97. Ordinary work fell
+slightly from 117.87 to 116.68 and 72.99 to 72.56. In a separate
+`--replay-pair` on the worker above, direct scalar state reads recovered
+ordinary throughput from 116.80 to 119.18 and 72.57 to 73.60. The stock
+device sampler remains competitive on ordinary generation. First content
+also often arrived earlier on stock, for example 68 ms vs 75 ms median
+for 4B revisions. These rates include prefill and should not be used as
+unconditional decode rates.
+
 ### Partially offloaded mixture of experts
 
 Use `--moe`, `ASCEND_GRAPH_EXPERT_MIB=5632`, `ASCEND_GRAPH_LOOKAHEAD=8`
