@@ -1,4 +1,4 @@
-import {deflateSync,crc32} from 'node:zlib'
+import {png} from '../fixtures/vision-card.mjs'
 import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -22,15 +22,6 @@ for(const q of ['How do I screenshot this page?','翻译“当前浏览器截图
   'read this tab screenshot\nsend it to someone','\x60Read this page screenshot\x60','天气预报用英语怎么说？'])
   assert.equal(currentPageImage(q),false,q)
 
-const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b}
-const chunk=(kind,data=Buffer.alloc(0))=>{
-  const bytes=Buffer.concat([Buffer.from(kind),data])
-  return Buffer.concat([u32(data.length),bytes,u32(crc32(bytes))])
-}
-const png=(width=64,height=32,extra=[])=>Buffer.concat([
-  Buffer.from('89504e470d0a1a0a','hex'),
-  chunk('IHDR',Buffer.concat([u32(width),u32(height),Buffer.from([8,2,0,0,0])])),
-  ...extra,chunk('IDAT',deflateSync(Buffer.alloc((64*3+1)*32))),chunk('IEND')])
 const bytes=png()
 
 const root=await mkdtemp(join(tmpdir(),'ascend-pixel-'))

@@ -1117,12 +1117,12 @@ async function editLimits(id, local) {
   projectors(profile?.projectors??[],visionId)
   editingLimits={id,local,active,initial,placement,visionId}
   $('limits-model').textContent=diagnostic(row.label)
+  $('continuation-help').textContent=local||row.local ? tr('有正文且预算充足时最多续写两次。简短模式不自动续写。') : tr('有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。')
   $('window-size').max=maxWindow(local,profile?.limit)
   $('window-size').value=active?.context ?? values?.context ?? initial
   const output=$('output-limit')
   output.value=values?.explicitMax ? values.max : ''
   $('auto-continue').checked=values?.autoContinue!==false
-  $('continuation-help').textContent=local||row.local ? tr('有正文且预算充足时最多续写两次。简短模式不自动续写。') : tr('有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。')
   $('think-effort').value=values?.effort ?? 'off'
   $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
   $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384,32768,65536,98304].map(value=>{

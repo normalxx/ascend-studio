@@ -1896,10 +1896,10 @@ async function startDesktop() {
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
-      comparison?.task,
       downloads.pause(),
       browsers.close(),
       draftChange,
+      comparison?.task,
       run?.client?.close(),
       helperEngine.close(),
       oauthClient?.close(),

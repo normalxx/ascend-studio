@@ -1,7 +1,7 @@
-import {imagePart,inlineImage} from './image-input.mjs'
 import { md } from '../ui/markdown.mjs'
 import { validArguments } from '../tools/arguments.mjs'
 import { randomUUID } from 'node:crypto'
+import {imagePart,inlineImage} from './image-input.mjs'
 
 function textOf(value) {
   if (value == null) return ''
