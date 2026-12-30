@@ -38,7 +38,7 @@ const server=createServer(async(req,res)=>{
 await once(server,'listening')
 const base='http://127.0.0.1:'+server.address().port
 try{
-  app=await _electron.launch({executablePath:createRequire(import.meta.url)('electron'),args:[resolve('.')],env,timeout:45000})
+  app=await _electron.launch({executablePath:resolve(process.argv[2]??createRequire(import.meta.url)('electron')),args:process.argv[2]?[]:[resolve('.')],env,timeout:45000})
   const w=await app.firstWindow(),$=s=>w.locator(s)
   w.setDefaultTimeout(14000)
   w.on('pageerror',err=>errors.push(err.message))

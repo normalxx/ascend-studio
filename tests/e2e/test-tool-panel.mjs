@@ -11,8 +11,8 @@ const server={name:'orders',command:process.execPath,enabled:true,transport:'std
   args:[resolve('tests/unit/fixtures/panel-server.mjs'),dir],timeout:10}
 const version=v=>writeFile(join(dir,'version'),v)
 const log=()=>readFile(join(dir,'calls'),'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e})
-const app=await _electron.launch({executablePath:createRequire(import.meta.url)('electron'),
-  args:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:dir},timeout:45000})
+const app=await _electron.launch({executablePath:resolve(process.argv[2]??createRequire(import.meta.url)('electron')),
+  args:process.argv[2]?[]:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:dir},timeout:45000})
 try {
   const w=await app.firstWindow()
   const $=selector=>w.locator(selector)
