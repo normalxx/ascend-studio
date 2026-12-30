@@ -1275,6 +1275,35 @@ h1 {
 }
 .review-card .actions {justify-content:flex-end;margin-top:6px;position:sticky;bottom:0;background:var(--review-bg)}
 .review-card .actions button {padding:6px 14px;min-height:32px}
+#pending-approvals:has(.review-group) {max-height:none;overflow:visible}
+#pending-approvals .review-group {
+  block-size:clamp(212px,38vh,380px);margin-bottom:6px;max-width:100%;
+}
+.review-group form {
+  display:grid;grid-template-rows:auto auto minmax(0,1fr) auto auto;
+  grid-template-columns:minmax(0,1fr);gap:6px;height:100%;
+}
+.review-group .review-heading h2 {color:var(--text)}
+.review-group .review-picker,.review-counts {display:flex;align-items:center;gap:8px}
+.review-group .review-picker select {
+  flex:1;width:0;min-width:0;border:1px solid var(--line);border-radius:8px;
+  height:31px;padding:3px 8px;background-color:var(--surface);
+  color:var(--text);font-size:13px;text-overflow:ellipsis
+}
+.review-counts {font-size:12px;font-variant-numeric:tabular-nums}
+.review-counts .added {color:var(--em)}
+.review-counts .removed {color:var(--bad)}
+.review-file-diff {min-height:0}
+.review-group .review-file-diff pre {
+  margin:0;height:100%;max-height:none;padding:6px 9px;overscroll-behavior:contain;
+  border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text)
+}
+.review-group .review-scope,.review-group .actions {margin:0}
+.review-group .actions {position:static}
+@media(max-height:580px) {
+  #pending-approvals .review-group {padding:7px 10px;block-size:212px}
+  .review-group form {gap:4px}
+}
 .review-stopped {font-size:13px;color:var(--muted);margin-block:6px}
 .tool[data-status="declined"] summary,.tool[data-status="interrupted"] summary {color:var(--muted)}
 

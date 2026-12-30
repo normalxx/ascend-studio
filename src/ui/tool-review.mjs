@@ -41,6 +41,68 @@ export function reviewHeader(row,{el,icon,coloredPatch}) {
   return [heading,details,note]
 }
 
+export function groupCount({changeSet,detail,batch,questions,schema,choices,preview}){
+  if(!Array.isArray(changeSet)||typeof detail!=='string'||!changeSet.length||
+    batch||questions||schema||choices||preview)return 0
+  let offset=0
+  for(const item of changeSet){
+    if(!item||typeof item.path!=='string'||typeof item.create!=='boolean'||
+      !Number.isSafeInteger(item.length)||item.length<1||
+      !detail.startsWith('Index: '+item.path+'\n',offset))return 0
+    offset+=item.length+1
+  }
+  return offset===detail.length+1?changeSet.length:0
+}
+
+// The producer supplies the exact lengths of the generated patches. A file
+// containing "Index:" or a diff-looking line must never create another tab.
+export function reviewGroup(row,{el,icon,coloredPatch}){
+  const group=row.changeSet
+  const n=group.length
+  const heading=el('div','review-heading')
+  heading.append(icon('FileText'),el('h2','',t('确认写入 '+n+' 个文件',
+    'Review '+n+(n===1?' file':' files'))),el('span','review-waiting'))
+  if(Number.isFinite(row.expiresAt)){
+    const time=new Date(row.expiresAt).toLocaleTimeString(english?'en-GB':'zh-CN',{hour12:false})
+    heading.append(el('span','review-position',t('有效至 ','Expires at ')+time))
+  }
+  const bar=el('div','review-picker')
+  const choose=el('select')
+  choose.setAttribute('aria-label',t('切换文件以查看差异','Select a file to review'))
+  const counts=el('span','review-counts')
+  const body=el('div','review-file-diff')
+  const offsets=[]
+  let offset=0
+  for(const [i,file] of group.entries()){
+    offsets.push(offset)
+    offset+=file.length+1
+    const operation=file.create?t('新建','Create'):t('修改','Edit')
+    const option=el('option','',(i+1)+' / '+n+' · '+operation+'  '+visible(file.path))
+    option.value=String(i)
+    choose.append(option)
+  }
+  const render=()=>{
+    const i=choose.selectedIndex
+    const raw=row.detail.slice(offsets[i],offsets[i]+group[i].length)
+    const patch=visible(raw.replace(/^Index: [^\n]*\n=+\n--- [^\n]*\n\+\+\+ [^\n]*\n(?=@@ )/,''))
+    const diff=coloredPatch(patch)
+    choose.title=choose.options[i].text
+    diff.tabIndex=0
+    diff.setAttribute('aria-label',choose.title)
+    body.replaceChildren(diff)
+    counts.replaceChildren(el('b','added','+'+(patch.match(/^\+/gm)?.length??0)),
+      el('b','removed','−'+(patch.match(/^-/gm)?.length??0)))
+  }
+  choose.onchange=render
+  render()
+  bar.append(choose,counts)
+  const scope=el('p','review-scope',n===1?
+    t('仅写入此文件，可在「变更」中撤销。','One file. Undo from Changes.'):
+    t('批准后会写入全部 '+n+' 个文件，可在「变更」中撤销。',
+      'Approval writes all '+n+' files. Undo from Changes.'))
+  return [heading,bar,body,scope]
+}
+
 export function declinedNote(tool) {
   const n=tool.skipped??0
   return t('未获批准，本轮已停止。'+(n?'同批剩余 '+n+' 项未执行。':''),
