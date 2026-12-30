@@ -21,6 +21,7 @@ import {
   check,
   listModels,
 } from '../models/connections.mjs'
+import { directoryPage } from '../core/directory.mjs'
 import { browse, search, projectPath, readProject, rollback } from '../core/project.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
 import {
@@ -652,9 +653,15 @@ const actions = {
     if (payload.action==='resume' && !activeRun) scheduleNext(session)
     return true
   },
-  async inspectWorkspace({ id, path, mode, query }) {
+  async inspectWorkspace({ id, path, mode, query, start, revision }) {
     const s=getSession(id)
     if (mode==='list') return browse(s.workspace,path ?? '.')
+    if (mode==='suggest')return directoryPage(s.workspace,{path,query,limit:12,suggest:true})
+    if (mode==='folder') {
+      const limit=60
+      if(Number.isSafeInteger(start))start=1+Math.floor((start-1)/limit)*limit
+      return directoryPage(s.workspace,{path,query,start,revision,limit})
+    }
     if (mode==='search') {
       if (typeof query!=='string' || !query.trim() || query.length>160)
         throw Error('请输入 160 字以内的搜索内容。')
