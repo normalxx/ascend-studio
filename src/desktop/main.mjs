@@ -508,9 +508,10 @@ async function openRun(session, question, target, english) {
     warnings.push('按本轮限制使用本机模型。')
   }
   return openUnified({
-    access:run.access,localOnly,offline,standby,projectChecks:true,
+    access:run.access,localOnly,offline,standby,
     browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
+    projectChecks:true,
     pool,
     question,
     instructions: session.note,
