@@ -15,7 +15,8 @@ import {calculate,disagreements,wantsMath} from '../tools/arithmetic.mjs'
 import {selectDefinitions} from '../core/tool-search.mjs'
 import { getWeather } from '../tools/weather.mjs'
 import { builtInMcp,contactSummary,connectMcp,pages,runPanelTool } from '../tools/mcp.mjs'
-import { applyChange, browse, readProject, search } from '../core/project.mjs'
+import { directoryReader } from '../core/directory.mjs'
+import { applyChange, readProject, search } from '../core/project.mjs'
 const protocols = {
   chat: 'openai-completions',
   responses: 'openai-responses',
@@ -124,8 +125,12 @@ export async function openStudio(options) {
   }
   const extensions = new Map(),
     pool = []
+  const listDirectory=directoryReader(workspace)
   const tools = [
-    tool('list_files', 'List directory names.', { path }, []),
+    tool('list_files', 'List a folder. Filter names by substring. Use next_start as start for more.', {
+      path, query:{type:'string',maxLength:160},
+      start:{type:'integer',minimum:1}, limit:{type:'integer',minimum:1,maximum:500},
+    }, []),
     tool(
       'read_file',
       'Read UTF-8 file lines, up to 256 KiB.',
@@ -304,7 +309,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a) {
+  async function call(name, a, budget, info) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -325,7 +330,7 @@ export async function openStudio(options) {
       case 'verify_project':
         return options.verify(a.task)
       case 'list_files':
-        return browse(workspace, a.path || '.')
+        return listDirectory(a,budget,info)
       case 'read_file':
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         return (await readProject(workspace, a.path))
@@ -833,10 +838,11 @@ export async function openStudio(options) {
         let output,
           isError = false
         try {
-          const value = await call(t.name, t.arguments ?? {})
+          const budget=Math.floor(Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)))
+          const value = await call(t.name, t.arguments ?? {},budget,info)
           output = limitText(
             typeof value === 'string' ? value : JSON.stringify(value),
-            Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
+            budget,
           )
         } catch (e) {
           output = clip(e.message)

@@ -89,7 +89,7 @@ function setupReferences(ui, openFile) {
   input.setAttribute('aria-controls',list.id)
   input.setAttribute('aria-autocomplete','list')
   document.body.append(list)
-  let generation=0,index=0,items=[],cache,loading=false
+  let generation=0,index=0,items=[],loading=false
   function hide() {
     generation++
     items=[]
@@ -117,22 +117,21 @@ function setupReferences(ui, openFile) {
     if(e?.isComposing || document.activeElement!==input || input.selectionStart!==input.selectionEnd)return
     const s=current(),end=input.selectionEnd,draft=input.value
     const match=draft.slice(0,end).match(/(?:^|[\s，。；：、(（]|[\u3400-\u9fff])@([^@\n\\:*?"<>|]{0,160})$/u)
-    if(!s || !match) {cache=null;return}
+    if(!s || !match)return
     const term=match[1],start=end-term.length-1,dir=term.slice(0,term.lastIndexOf('/')+1)
     const query=term.slice(dir.length).toLowerCase()
     if(dir.startsWith('/') || dir.split('/').includes('..'))return
     const request=++generation
     const valid=()=>request===generation && current()?.id===s.id && current().workspace===s.workspace &&
       input.value===draft && input.selectionEnd===end && document.activeElement===input
-    if(!cache || cache.dir!==dir || cache.id!==s.id || cache.root!==s.workspace)
-      cache={dir,id:s.id,root:s.workspace,names:invoke('inspectWorkspace',{id:s.id,mode:'list',path:dir||'.'})}
     loading=true
-    const names=await cache.names
+    // Send only the folder and filter to the local workspace reader.
+    if(query)await new Promise(resolve=>setTimeout(resolve,70))
+    if(!valid())return
+    const page=await invoke('inspectWorkspace',{id:s.id,mode:'suggest',path:dir||'.',query})
     if(!valid())return
     loading=false
-    const matches=(names??[]).filter(name=>name.toLowerCase().includes(query))
-      .sort((a,b)=>Number(b.toLowerCase().startsWith(query))-Number(a.toLowerCase().startsWith(query))||a.localeCompare(b))
-      .slice(0,12)
+    const matches=page?.entries??[]
     if(!matches.length){hide();return}
     async function pick(name){
       if(!valid() || loading)return
@@ -173,7 +172,7 @@ function setupReferences(ui, openFile) {
     highlight(0)
   }
   input.addEventListener('input',suggest)
-  input.addEventListener('blur',()=>{cache=null;hide()})
+  input.addEventListener('blur',hide)
   input.addEventListener('pointerdown',hide)
   input.addEventListener('keydown',e=>{
     if(e.isComposing || e.keyCode===229 || e.defaultPrevented || (!items.length&&!loading))return
@@ -201,6 +200,7 @@ export function createDock(ui) {
     select('files')
     void inspect(path,latest.find(it=>it.c.path===path))
   })
+  let folderPosition
   let toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
   let latest=[], queueKey='', timelineKey='', resultKey='', toolCatalog=null
   const valid=id=>id===version && owner===current()?.id && !panel.hidden
@@ -334,7 +334,8 @@ export function createDock(ui) {
     return field
   }
   async function folder(path) {
-    const request=++version
+    const request=++version,root=current().workspace
+    const previous=folderPosition?.path===path && folderPosition.root===root ? folderPosition:null
     dir=path
     const field=filterField(t('过滤文件名，回车搜索全文','Filter names, Enter to search text'))
     const list=el('div','desk-list')
@@ -343,18 +344,58 @@ export function createDock(ui) {
       el('strong','path',diagnostic(path || t('工作区','Workspace'))),
       ico('RefreshCw',t('刷新','Refresh'),()=>folder(dir)))
     content.replaceChildren(header,field,list)
-    let entries=[],searchId=0
-    function draw() {
-      searchId++
-      const q=field.value.trim().toLowerCase()
-      const rows=entries.filter(s=>s.toLowerCase().includes(q))
-      list.replaceChildren(...rows.map(name=>name.endsWith('/')?
-        action('Folder',diagnostic(name.slice(0,-1)),()=>folder(path+name),'desk-link'):
-        fileLink(path+name,name)))
-      if(!rows.length)list.append(label(q?t('回车搜索整个工作区','Enter to search the workspace'):t('没有可显示的文件','No files to show')))
-      if(entries.length===500)list.append(label(t('只显示前 500 项','Showing the first 500 entries')))
+    let searchId=0
+    async function draw(start=1,revision,focus=false,typing=false,anchor) {
+      const ticket=++searchId,query=field.value.trim()
+      const fresh=()=>valid(request)&&current().workspace===root&&ticket===searchId
+      list.replaceChildren(label(t('正在读取…','Loading…')))
+      if(typing)await new Promise(resolve=>setTimeout(resolve,90))
+      if(!fresh())return
+      const page=await invoke('inspectWorkspace',{id:owner,mode:'folder',path:path||'.',query,start,revision})
+      if(!fresh())return
+      if(!page){list.replaceChildren(label(t('无法读取目录，请刷新。','Unable to list this folder. Refresh to retry.')));return}
+      folderPosition={path,root,query,start:page.start,revision:page.revision}
+      const rows=page.entries
+      list.replaceChildren()
+      if(page.changed) {
+        const notice=label(t('目录有变化，已回到第一页。','Folder changed. Back on the first page.'))
+        notice.role='status'
+        list.append(notice)
+      }
+      if(page.start>1||page.next||query) {
+        const status=label((rows.length?page.start+'–'+(page.start+rows.length-1):'0')+' / '+page.total)
+        status.role='status'
+        const step=pos=>()=>draw(pos,page.revision,true)
+        const back=button(t('上一页','Previous'),step(Math.max(1,page.start-page.limit)),'desk-action')
+        const next=button(t('下一页','Next'),step(page.next),'desk-action')
+        back.disabled=page.start===1
+        next.disabled=!page.next
+        const controls=row(status,...(back.disabled&&next.disabled?[]:[back,next]))
+        controls.classList.add('folder-pager')
+        list.append(controls)
+        if(focus)(!next.disabled?next:!back.disabled?back:field).focus({preventScroll:true})
+      }
+      let target
+      for(const [i,name] of rows.entries()) {
+        const button=name.endsWith('/')?
+          action('Folder',diagnostic(name.slice(0,-1)),()=>folder(path+name),'desk-link'):
+          fileLink(path+name,name)
+        const position=page.start+i
+        if(!page.changed && anchor===position)target=button
+        if(!name.endsWith('/'))button.addEventListener('click',()=>{
+          if(fresh())folderPosition.anchor=position
+        },{capture:true})
+        list.append(button)
+      }
+      if(!rows.length)list.append(label(query?t('回车搜索整个工作区','Enter to search the workspace'):t('没有可显示的文件','No files to show')))
+      content.scrollTop=list.scrollTop=0
+      if(target){
+        target.setAttribute('aria-current','true')
+        target.focus({preventScroll:true})
+        target.scrollIntoView({block:'center'})
+      }
     }
-    field.oninput=()=>{delete field.dataset.searching;draw()}
+    field.oninput=()=>{delete field.dataset.searching;void draw(1,undefined,false,true)}
     field.onkeydown=async e=>{
       if (e.key!=='Enter'||e.isComposing||!field.value.trim())return
       e.preventDefault()
@@ -372,11 +413,8 @@ export function createDock(ui) {
         list.append(b)
       }
     }
-    list.append(label(t('正在读取…','Loading…')))
-    const data=await invoke('inspectWorkspace',{id:owner,mode:'list',path:path||'.'})
-    if(!valid(request))return
-    entries=(data??[]).sort((a,b)=>Number(b.endsWith('/'))-Number(a.endsWith('/'))||a.localeCompare(b))
-    if(!field.dataset.searching)draw()
+    field.value=previous?.query??''
+    await draw(previous?.start,previous?.revision,false,false,previous?.anchor)
   }
   async function inspect(path,item,kind='text',line,changeId) {
     const ticket=++version
@@ -504,13 +542,24 @@ export function createDock(ui) {
         sum.append(icon(tool.status==='failed'?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
           el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
         part.append(sum)
+        if(tool.name==='list_files'&&tool.listing) {
+          const {path,query,start,count,total,revision}=tool.listing
+          const range=(count?start+'–'+(start+count-1):'0')+' / '+total
+          part.append(action('Folder',t('在文件中查看','Show in Files')+' · '+range,()=>{
+            const segments=path.split(/[\\/]/).filter(p=>p && p!=='.')
+            dir=segments.length?segments.join('/')+'/':''
+            folderPosition={path:dir,root:current().workspace,query,revision,
+              start:count?start:1,anchor:count?start:null}
+            select('files')
+          }))
+        }
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {
           if(value==null)continue
           let pretty=value
           try { pretty=JSON.stringify(JSON.parse(value),null,2) } catch {}
           const body=short(pretty)
           part.append(label(key),el('pre','desk-tool-output',body))
-          if(key===t('结果','Output'))part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
+          if(key===t('结果','Output')&&!tool.listing)part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
             insert(short(tool.name)+'\n'+body.slice(0,16000))
             if(innerWidth<1200)close()
           }))
@@ -632,6 +681,7 @@ export function createDock(ui) {
       toolCatalog=null
       showAll=false
       dir=''
+      folderPosition=null
       resultKey=timelineKey=queueKey=''
     }
     if(!s || !visible)return
