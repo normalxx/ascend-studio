@@ -16,6 +16,7 @@ import { testPreview } from './web-preview.mjs'
 import { standalone } from '../agents/web-build.mjs'
 import { setupPreview, preparePreview } from './preview.mjs'
 import { diagnostic, displayText } from '../core/privacy.mjs'
+import { inspectRead } from '../core/file-reads.mjs'
 import { createEncoder } from '../core/vectors.mjs'
 import { accountLane, clients, checkClients, setClientFile } from '../agents/clients/cloud-worker.mjs'
 import { member, openUnified, needsTeam } from '../agents/unified.mjs'
@@ -702,7 +703,7 @@ const actions = {
     if (payload.action==='resume' && !activeRun) scheduleNext(session)
     return true
   },
-  async inspectWorkspace({ id, path, mode, query }) {
+  async inspectWorkspace({ id, path, mode, query, read }) {
     const s=getSession(id)
     if (mode==='list') return browse(s.workspace,path ?? '.')
     if (mode==='search') {
@@ -716,7 +717,7 @@ const actions = {
     }
     if (mode==='text') {
       const source=await readProject(s.workspace,path)
-      return {text:displayText(source)}
+      return read ? inspectRead(source,read) : {text:displayText(source)}
     }
     if (mode==='locate') {
       const file=await projectPath(s.workspace,path)

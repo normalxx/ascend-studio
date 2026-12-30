@@ -1,4 +1,5 @@
 import {cacheLines} from '../core/cache.mjs'
+import {readLabel,readLink} from './read-link.mjs'
 import {rankTools} from '../core/tool-search.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
@@ -255,6 +256,11 @@ export function createDock(ui) {
     if(tab==='tools') void tools(false,true)
   }
   const show=(key,path,mode,changeId)=>{
+    if(key==='read'){
+      const read=path
+      select('activity')
+      return inspect(read.path,null,'text',{read})
+    }
     if(key) {
       select(key)
       const target=latest.find(it=>it.c.path===path || (changeId && it.versions.some(v=>v.c.id===changeId)))
@@ -329,7 +335,7 @@ export function createDock(ui) {
   }
   function fileLink(path,title,line) {
     const file=action('FileText',diagnostic(title),()=>inspect(path,
-      latest.find(item=>item.c.path===path),'text',line),'desk-link')
+      latest.find(item=>item.c.path===path),'text',{line}),'desk-link')
     file.title=diagnostic(path)
     return file
   }
@@ -386,7 +392,8 @@ export function createDock(ui) {
     entries=(data??[]).sort((a,b)=>Number(b.endsWith('/'))-Number(a.endsWith('/'))||a.localeCompare(b))
     if(!field.dataset.searching)draw()
   }
-  async function inspect(path,item,kind='text',line,changeId) {
+  async function inspect(path,item,kind='text',location,changeId) {
+    const {line,read}=location??{}
     const ticket=++version
     picked=path
     const back=ico('ArrowRight',t('返回列表','Back to list'),goBack)
@@ -427,27 +434,42 @@ export function createDock(ui) {
       if(changeId) content.querySelector('.desk-version[open]')?.scrollIntoView({block:'nearest'})
       return
     }
-    const reply=await invoke('inspectWorkspace',{id:owner,mode:'text',path})
+    const reply=await invoke('inspectWorkspace',{id:owner,mode:'text',path,read})
     if(!valid(ticket))return
     if(!reply){content.append(label(t('无法预览此文件。','Preview unavailable.')));return}
-    const rich=!line && /\.(md|markdown|csv|tsv)$/i.test(path) && reply.text.length<120000
+    if(reply.changed||reply.redacted){
+      tabs.children[0].classList.remove('active')
+      const message=reply.changed
+        ?t('文件已变化，无法在当前版本中定位原文。','The file changed. The earlier excerpt cannot be located in this version.')
+        :t('隐藏敏感信息后无法准确定位此片段。','Redaction prevents an exact highlight.')
+      content.append(el('p','read-note',message))
+      return
+    }
+    const rich=!read && !line && /\.(md|markdown|csv|tsv)$/i.test(path) && reply.text.length<120000
     const formatted=rich && kind==='text'
     const pre=formatted?documentPreview(el,ui.md,path,reply.text):el('pre','desk-source')
     const text=reply.text
-    if(line) {
+    if(read){
+      content.append(el('p','read-note',readLabel(read)))
+      pre.append(document.createTextNode(text.slice(0,reply.from)),
+        el('mark','read-mark',text.slice(reply.from,reply.to)),
+        document.createTextNode(text.slice(reply.to)))
+    } else if(line) {
       const lines=text.split('\n')
       pre.append(document.createTextNode(lines.slice(0,line-1).join('\n')+'\n'),
         el('mark','',lines[line-1]??''),document.createTextNode('\n'+lines.slice(line).join('\n')))
     } else if(!formatted)pre.textContent=text
     const selected=()=>{
       const s=window.getSelection()
-      return s && pre.contains(s.anchorNode) && pre.contains(s.focusNode) && s.toString() || text
+      return s && pre.contains(s.anchorNode) && pre.contains(s.focusNode) && s.toString() ||
+        (read?text.slice(reply.from,reply.to):text)
     }
-    const reference=action('CirclePlus',t('引用到对话','Add to chat'),()=>{
+    const reference=action('CirclePlus',read?t('引用片段','Quote excerpt'):t('引用到对话','Add to chat'),()=>{
       const value=selected()
       if(!value.trim())return
       if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
-      insert(t('参考文件 ','Reference file ')+diagnostic(path)+'\n'+value)
+      const source=read&&value===text.slice(reply.from,reply.to)?readLabel(read):diagnostic(path)
+      insert(t('参考文件 ','Reference file ')+source+'\n'+value)
       if(innerWidth<1200)close()
     })
     const copy=action('Copy',t('复制','Copy'),async()=>{
@@ -457,8 +479,8 @@ export function createDock(ui) {
     if(rich)tabs.append(action('CodeXml',formatted?t('原文','Source'):t('排版','Formatted'),
       ()=>inspect(path,item,formatted?'raw':'text')))
     const runTool=action('Wrench',t('工具','Tools'),()=>select('tools',path))
-    content.append(row(reference,copy,runTool,ico('RefreshCw',t('刷新','Refresh'),()=>inspect(path,item))),pre)
-    if(line)requestAnimationFrame(()=>pre.querySelector('mark')?.scrollIntoView({block:'center'}))
+    content.append(row(reference,copy,runTool,ico('RefreshCw',t('刷新','Refresh'),()=>inspect(path,item,'text',location))),pre)
+    if(line||read)requestAnimationFrame(()=>pre.querySelector('mark')?.scrollIntoView({block:'center'}))
   }
 
   function activity() {
@@ -512,13 +534,14 @@ export function createDock(ui) {
         sum.append(icon(['failed','declined','interrupted'].includes(tool.status)?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
           el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
         part.append(sum)
+        if(tool.read)part.append(readLink(button,show,tool.read))
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {
           if(value==null)continue
           let pretty=value
-          try { pretty=JSON.stringify(JSON.parse(value),null,2) } catch {}
+          if(!tool.read)try { pretty=JSON.stringify(JSON.parse(value),null,2) } catch {}
           const body=short(pretty)
           part.append(label(key),el('pre','desk-tool-output',body))
-          if(key===t('结果','Output'))part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
+          if(!tool.read&&key===t('结果','Output'))part.append(action('CirclePlus',t('引用结果','Add result'),()=>{
             insert(short(tool.name)+'\n'+body.slice(0,16000))
             if(innerWidth<1200)close()
           }))
@@ -689,7 +712,7 @@ export function createDock(ui) {
         if(match) void inspect(picked,match,content.querySelector('.desk-version')?'diff':'text')
         else {version++;picked=null;results()}
       }
-      if(tab==='activity' && timeline!==timelineKey)activity()
+      if(tab==='activity' && !picked && timeline!==timelineKey)activity()
       if(tab==='tools' && timeline!==timelineKey)void tools()
     }
     resultKey=resultsId
