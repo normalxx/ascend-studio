@@ -823,25 +823,34 @@
       </div>
       <div id="command-list"></div>
     </dialog>
-    <dialog id="inspect-dialog">
+    <dialog id="inspect-dialog" aria-labelledby="tool-name" aria-describedby="tool-scope">
       <form id="tool-test">
-        <h2 id="tool-name"></h2>
-        <p id="tool-description"></p>
+        <header>
+          <p id="tool-origin"></p>
+          <h2 id="tool-name" tabindex="-1"></h2>
+          <p id="tool-description"></p>
+        </header>
+        <div id="tool-inputs">
+          <div id="tool-fields"></div>
+          <label>JSON 参数<textarea id="tool-args" rows="4" required spellcheck="false"></textarea></label>
+          <button type="button" id="tool-mode" hidden>JSON</button>
+        </div>
         <details>
           <summary>参数定义</summary>
           <pre id="tool-schema"></pre>
         </details>
-        <div id="tool-fields"></div>
-        <button type="button" id="tool-mode" hidden>JSON</button>
-        <label
-          >JSON 参数<textarea id="tool-args" rows="4" required></textarea>
-        </label>
-        <p>将以独立连接真实执行一次。请先检查参数和可能的外部操作。</p>
-        <textarea id="tool-output" rows="6" readonly hidden></textarea>
+        <p id="tool-scope"></p>
+        <div class="tool-progress">
+          <p id="tool-status" role="status" hidden></p>
+          <button type="button" id="tool-raw" aria-controls="tool-preview tool-output" hidden></button>
+        </div>
+        <div id="tool-preview" hidden></div>
+        <textarea id="tool-output" rows="6" readonly hidden aria-labelledby="tool-status"></textarea>
         <div class="dialog-foot">
-          <button type="button" data-close>关闭</button
-          ><button type="button" id="tool-attach" hidden>插入草稿</button
-          ><button class="primary">确认调用</button>
+          <button type="button" data-close>关闭</button>
+          <button type="button" id="tool-attach" hidden>插入草稿</button>
+          <button type="button" id="tool-stop" hidden>停止</button>
+          <button type="submit" id="tool-submit" class="primary">确认调用</button>
         </div>
       </form>
     </dialog>
