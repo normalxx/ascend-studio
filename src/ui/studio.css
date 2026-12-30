@@ -2904,6 +2904,16 @@ html[lang=en] .pair > * { min-width:0 }
 #work-dock .desk-filter {height:36px;font-size:12px;padding-inline:10px;min-width:0;width:100%}
 #work-dock .desk-row+.desk-filter {margin-top:12px}
 #work-dock .desk-list {margin-top:10px}
+#dock-content:has(> .desk-list .folder-pager) {display:flex;flex-direction:column}
+#dock-content:has(> .desk-list .folder-pager) > :not(.desk-list) {flex:none}
+#dock-content .desk-list:has(.folder-pager) {overflow:auto;scrollbar-width:thin;min-height:86px}
+#work-dock .desk-link[aria-current=true] {color:var(--accent);background:var(--selected)}
+#work-dock .folder-pager {
+  position:sticky;top:0;z-index:1;padding:5px 3px;margin-bottom:4px;
+  background:var(--surface);border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums
+}
+#work-dock .folder-pager [role=status] {margin-inline-end:auto}
+#work-dock .folder-pager button:disabled {opacity:.45;cursor:default}
 #work-dock .desk-link {display:grid;grid-template-columns:17px minmax(0,1fr);padding:8px 6px;font-weight:400;width:100%;border-radius:9px}
 #work-dock .desk-link small {grid-column:2;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
 #work-dock .desk-back svg {transform:rotate(180deg)}

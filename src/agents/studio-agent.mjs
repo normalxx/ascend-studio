@@ -10,7 +10,7 @@ import {
 } from '../core/context.mjs'
 import { fileReads, inspectRead } from '../core/file-reads.mjs'
 import { join } from 'node:path'
-import {extensionOutput,directoryOutput,toolOutput} from './tool-output.mjs'
+import {extensionOutput,toolOutput} from './tool-output.mjs'
 import { pathToFileURL } from 'node:url'
 import {unknownToolName} from '../models/qwen4-chat.mjs'
 import {testRequest} from '../core/test-cases.mjs'
@@ -23,8 +23,9 @@ import { validArguments, validReadRange } from '../tools/arguments.mjs'
 import {calculate,disagreements,wantsMath} from '../tools/arithmetic.mjs'
 import {selectDefinitions} from '../core/tool-search.mjs'
 import { getWeather } from '../tools/weather.mjs'
+import { directoryReader } from '../core/directory.mjs'
 import { builtInMcp,contactSummary,connectMcp } from '../tools/mcp.mjs'
-import { applyChange, browse, readProject } from '../core/project.mjs'
+import { applyChange, readProject } from '../core/project.mjs'
 import { ProjectIndex, compactMatches } from '../core/navigation.mjs'
 const protocols = {
   chat: 'openai-completions',
@@ -138,8 +139,12 @@ export async function openStudio(options) {
   let inspected,reviewed=false,focus,readBack
   const extensions = new Map(),
     pool = []
+  const listDirectory=directoryReader(workspace)
   const tools = [
-    tool('list_files', 'List directory names.', { path }, []),
+    tool('list_files', 'List a folder. Filter names by substring. Use next_start as start for more.', {
+      path, query:{type:'string',maxLength:160},
+      start:{type:'integer',minimum:1}, limit:{type:'integer',minimum:1,maximum:500},
+    }, []),
     tool(
       'read_file',
       'Read a UTF-8 file (256 KiB max). For the whole file, give only path. Use start/end only for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
@@ -297,7 +302,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a, review) {
+  async function call(name, a, review,budget,info) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name) && !(name==='replace_text' && target)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -320,7 +325,7 @@ export async function openStudio(options) {
       case 'verify_project':
         return options.verify(a.task)
       case 'list_files':
-        return directoryOutput(await browse(workspace, a.path || '.', 501))
+        return listDirectory(a,budget,info)
       case 'read_file': {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         const source=await readProject(workspace, a.path)
@@ -922,7 +927,7 @@ export async function openStudio(options) {
           isError = false
         try {
           if(used.some(version=>version.aborted))throw Error(staleCatalog)
-          let value = await call(t.name, t.arguments ?? {}, review)
+          let value = await call(t.name, t.arguments ?? {}, review,maxResult,info)
           if(checked && t.name==='replace_text' && value?.discardedCandidate){
             discardedCandidate=isError=true
             value=value.discardedCandidate

@@ -42,6 +42,11 @@ export function outcome(tool) {
 }
 
 export function outputHint(tool,english) {
+  if(tool.listing){
+    const {count,total}=tool.listing
+    return english?'Showing '+count+' of '+total+' entries. Open Files to continue.':
+      '本次列出 '+count+' 项，共 '+total+' 项。可在文件面板继续查看。'
+  }
   const hint={
     media:['仅显示文本，未包含媒体内容。','Text only. Media was omitted.'],
     source:['工具只返回了部分内容。请缩小查询范围。','The tool returned an excerpt. Try a narrower query.'],

@@ -30,6 +30,7 @@ import {
   check,
   listModels,
 } from '../models/connections.mjs'
+import { directoryPage } from '../core/directory.mjs'
 import {previewUndo,restoreSelection} from '../core/restore.mjs'
 import { browse, projectPath, readProject } from '../core/project.mjs'
 import { TextAttachments } from './text-attachments.mjs'
@@ -725,13 +726,19 @@ const actions = {
     if (payload.action==='resume' && !activeRun) scheduleNext(session)
     return true
   },
-  async inspectWorkspace({ id, path, mode, query, kind, start, read }) {
+  async inspectWorkspace({ id, path, mode, query, kind, start, read, revision }) {
     if (mode==='release') {
       if (id===navigationOwner) releaseNavigation()
       return true
     }
     const s=getSession(id)
     if (mode==='list') return browse(s.workspace,path ?? '.')
+    if (mode==='suggest')return directoryPage(s.workspace,{path,query,limit:12,suggest:true})
+    if (mode==='folder') {
+      const limit=60
+      if(Number.isSafeInteger(start))start=1+Math.floor((start-1)/limit)*limit
+      return directoryPage(s.workspace,{path,query,start,revision,limit})
+    }
     if (mode==='search') {
       if (typeof query!=='string' || !query.trim() || query.length>160)
         throw Error('请输入 160 字以内的搜索内容。')
