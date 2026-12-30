@@ -54,6 +54,8 @@ export function member({ id, profile, key, active, limits, sessionId, preference
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
 import {testRequest,projectRequest} from '../core/test-cases.mjs'
 import {ledgerRequest,ledgerTask,ledgerExplanation} from './ledger-task.mjs'
+import {repairCommand} from '../core/check-command.mjs'
+import {repairFromCheck} from './repair-project.mjs'
 import {checkedProject} from './checked-project.mjs'
 import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
@@ -62,6 +64,7 @@ export function toolsFor(q, history = []) {
   if (textOnlyRequest(q)||ledgerExplanation(q)) return 'chat'
   if (githubIntent(q,history.at(-1)?.github)) return 'research'
   if (forbidsWrites(q)) return 'plan'
+  if (repairCommand(q)) return 'build'
   const ledger=ledgerRequest(q)
   if(ledger)return ledger.outputs.length?'build':'plan'
   if (/(?:帮我|请)?(?:跑|执行|运行)\s*(?:npm|pnpm|yarn|pytest|cargo|go test|node|python)\b/i.test(q)) return 'build'
@@ -661,6 +664,25 @@ export function openUnified(o) {
         },ledger)
         flow.phase=result.status
         return {...result,privateReport:true}
+      }catch(error){
+        flow.phase=signal.aborted?'interrupted':'failed'
+        throw error
+      }finally{publish()}
+    }
+    const commandRepair=repairCommand(q)
+    if(commandRepair){
+      flow.kind='project'
+      flow.phase='direct'
+      flow.privateContext=true
+      publish()
+      try{
+        const result=await repairFromCheck({...o,question:q,flow,publish,signal,primary,notify,ask,offline,
+          restricted:restricted || independent || !['auto','build'].includes(policy),
+          remaining:()=>budget-spent,
+          generate:(m,system,input,task)=>invoke(m,'develop',input,{system,task,mode:'chat',limit:1}),
+        },commandRepair)
+        flow.phase=result.status
+        return result
       }catch(error){
         flow.phase=signal.aborted?'interrupted':'failed'
         throw error

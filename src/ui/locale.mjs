@@ -77,7 +77,7 @@ const labels = {
   "仅允许项目读取和经确认的公开查询。禁用写入、脚本与通用 MCP。": "Read project files and approve lookups. No writes, scripts or general MCP.",
   "每次外发、编辑和执行都需确认。": "Review each external request, edit and execution.",
   "普通读取直接进行。可按任务授权同范围外发，编辑和外部操作仍需确认。": "Read files directly. Allow similar requests for this task. Confirm edits and external operations.",
-  "下一条任务可直接编辑工作区，并运行你明确指定的 npm 脚本。脚本以当前用户权限运行。外发仍需审批。": "The next task can edit workspace files and run explicitly requested npm scripts as you. Outbound requests still need approval.",
+  "下一条任务可直接编辑工作区，并运行你明确指定的项目检查及复测。项目代码能联网并读写本地文件。": "The next task may edit workspace files and run requested checks and retests. Project code can access local files and the network.",
   "已清除当前对话的读取授权": "Read permissions cleared for this chat",
   "本任务同范围": "This scope for this task",
   "余下全在本机": "Keep the rest local",

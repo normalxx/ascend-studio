@@ -1,4 +1,5 @@
 import {openChrome} from '../platform/chrome.mjs'
+import {checkCommand} from '../core/check-command.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
 import {githubRun,verifyGithub,repoAccess} from '../tools/github.mjs'
@@ -419,7 +420,7 @@ async function openRun(session, question, target, english) {
   }
   const request = (r) => (run.cancelled ? false : ask(session, r))
   if (target?.kind==='script') return projectCheckRun({question,runtime,workspace:session.workspace,
-    notify,ask:request,access:run.access,offline:session.offline,policy:session.policy})
+    notify,ask:request,access:run.access,offline:session.offline,policy:session.policy,english})
   if (target) {
     const grants=githubGrants.get(session.id) ?? new Set()
     githubGrants.set(session.id,grants)
@@ -507,7 +508,7 @@ async function openRun(session, question, target, english) {
     warnings.push('按本轮限制使用本机模型。')
   }
   return openUnified({
-    access:run.access,localOnly,offline,standby,
+    access:run.access,localOnly,offline,standby,projectChecks:true,
     browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
     pool,
@@ -982,7 +983,7 @@ const actions = {
       if (s.queue?.length) throw Error('请先清空或处理队列。')
       const {response}=await dialog.showMessageBox(win,{
         type:'warning',title:'Ascend Studio',message:'仅下一条任务允许工作区完全访问？',
-        detail:s.workspace+'\n可以直接写入可撤销的文本文件，并执行明确要求的 npm 项目脚本。脚本以当前用户权限运行，可能影响工作区以外的内容。远程推理、外部工具与发布仍需确认。',
+        detail:s.workspace+'\n允许直接修改工作区文本，并运行你明确指定的项目构建、测试和修改后复测。项目代码以当前用户权限运行，可能联网或改变工作区以外的内容。外部操作无法撤销。远程推理、外部工具与发布仍需确认。',
         buttons:['取消','允许下一条任务'],defaultId:0,cancelId:0,noLink:true})
       if (response!==1) return false
       idle()
@@ -1491,7 +1492,8 @@ const actions = {
     if (target) {
       session.messages.at(-2).localOnly=true
       const script=target.kind==='script'
-      Object.assign(message,{localOnly:true,model:script?'npm':'GitHub',providerId:script?'npm':'github'})
+      const program=script?checkCommand(text).tool:'GitHub'
+      Object.assign(message,{localOnly:true,model:program,providerId:script?'project-check':'github'})
       if (!script && session.messages.length===2)
         session.title=['GitHub',target.repo,target.num?'#'+target.num:target.ref].filter(Boolean).join(' · ')
     }

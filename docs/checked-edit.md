@@ -187,3 +187,5 @@ manual review.
 在「成果」中打开「变更」，可预览本次修改或整批文件，按文件和差异块勾选。
 有后续编辑时先展开查看，整批预览默认不勾选。冲突块和修改过的新建文件
 不能直接撤销。确认后仅更改文件，聊天记录保留。只撤销部分修改后建议重新验证。
+
+For trusted project code with a native test runner, see [Project checks and reviewed repairs](project-checks.md).

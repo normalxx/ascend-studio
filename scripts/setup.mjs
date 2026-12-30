@@ -21,6 +21,10 @@ function copy(source, dest) {
   cpSync(source, dest, {recursive:true, verbatimSymlinks:true})
 }
 const binary = realpathSync(node)
+if(process.platform==='win32'){
+  const {buildCheck}=await import('./build-check.mjs')
+  buildCheck(join(rt,'ascend'))
+}
 copy(binary, platform.nodePath(rt))
 copy(dirname(dirname(realpathSync(npm))), platform.npmRoot(rt))
 const mac = process.platform === 'darwin'

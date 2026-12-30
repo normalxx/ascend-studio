@@ -1,3 +1,4 @@
+import {buildCheck} from './build-check.mjs'
 import { mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -7,6 +8,7 @@ const framework = join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.
 const speechTest=process.argv[2]==='--test-voice'
 const target = resolve(speechTest?'runtime/ascend/ascend-voice-test.exe':process.argv[2] || 'runtime/ascend/ascend-desktop.exe')
 mkdirSync(dirname(target),{recursive:true})
+if(!speechTest)buildCheck(dirname(target))
 const sdk=join(process.env['ProgramFiles(x86)']||'C:/Program Files (x86)','Windows Kits/10/UnionMetadata')
 const metadata=process.env.ASCEND_WINDOWS_METADATA || (existsSync(sdk) &&
   readdirSync(sdk).filter(v=>/^10\.\d+\.\d+\.\d+$/.test(v))
