@@ -59,6 +59,7 @@ try{
         assert.notEqual(a.provider,b.provider)
         overlap=Math.min(a.end,b.end)-Math.max(a.start,b.start)
         assert.ok(overlap>0)
+        if(flow.tasks.length>2)assert.equal(flow.tasks[2].attempts[0].provider,b.provider)
       }
       assert.equal(changes.length,2)
       assert.equal(checks[0],3)
@@ -70,7 +71,8 @@ try{
       for(const change of changes.reverse())await rollback(join(directory,'studio'),workspace,change.id)
       assert.deepEqual(await Promise.all(paths.map(get)),source)
       console.log('PASS',JSON.stringify({language:i?'en':'zh',elapsed,requests:requests.length,
-        usage,checks,overlap,approvals,held:held.passed,restored:2}))
+        usage,checks,overlap,approvals,held:held.passed,restored:2,
+        editors:flow.tasks.map(t=>t.model)}))
     }finally{await agent.close()}
   }
 }finally{

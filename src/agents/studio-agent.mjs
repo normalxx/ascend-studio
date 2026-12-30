@@ -861,10 +861,18 @@ export async function openStudio(options) {
         // structured toolCall exists. Never ask the model to finish that batch.
         if (tools.length && /<(?:tool_call|function_calls|invoke)(?:[\s>]|$)/.test(segment))
           throw Error('工具参数未生成完整，已停止，未执行该调用。请分步操作。')
-        if (!textOnly || !segment.trim())
-          throw Error(result.content.some(p=>p.type==='toolCall')
+        if (!textOnly || !segment.trim()) {
+          const tool=result.content.some(p=>p.type==='toolCall')
+          const error=Error(tool
             ? '工具参数未生成完整，已停止，未执行该调用。请分步操作。'
             : '本次输出额度已用完，模型没有返回可续写的正文。请减少推理长度或调高服务端输出上限。')
+          // A pure text worker has no actions to replay. A caller may replace
+          // the whole draft. Never promote a partial batch to a text retry.
+          if(!tool && mode==='chat' && !tools.length && !canContinue &&
+            !result.content.some(p=>p.type==='text' && /<tool_call(?:>|$)/.test(p.text)))
+            error.code='TEXT_OUTPUT_LIMIT'
+          throw error
+        }
         answer = (answer + segment).slice(-6000)
         if (options.autoContinue !== false && segments < 2 && i + 1 < budget && reply?.length !== 'short') {
           segments++

@@ -1,19 +1,31 @@
 import {estimate} from '../core/context.mjs'
 
+const truncated=Symbol('discarded text proposal')
+
 // A worker can suggest text only for its own disjoint subset. Each sees
 // the same immutable snapshot. No worker has a write tool or test authority.
-export async function proposals(o,live,input,system,first) {
+export async function proposals(o,live,input,system,first,rotation) {
   const {primary,flow,publish,signal}=o
   const room=m=>estimate(input)+estimate(system)+512<=m.context-m.max
-  if(!room(primary))throw Error(/\p{Script=Han}/u.test(o.question)?
-    '源码超出模型可用上下文，请减少所选文件。':'The source set exceeds the model window. Select fewer files.')
   const lanes=[primary]
+  // A retry has to reconcile all files. Give it to one of the local editors
+  // that already received this snapshot. Do not add a provider on a retry.
+  if(!first && rotation?.length){
+    const i=rotation.findIndex(room)
+    if(i>=0){
+      lanes[0]=rotation.splice(i,1)[0]
+      rotation.push(lanes[0])
+    }
+  }
+  if(!room(lanes[0]))throw Error(/\p{Script=Han}/u.test(o.question)?
+    '源码超出模型可用上下文，请减少所选文件。':'The source set exceeds the model window. Select fewer files.')
   if(first&&o.parallel){
     for(const m of o.lanes){
       if(lanes.length>=Math.min(o.width,live.size,3,o.remaining()))break
       if(m.local&&!m.account&&room(m)&&!lanes.some(owner=>o.identity(owner)===o.identity(m)))lanes.push(m)
     }
   }
+  if(first && rotation)rotation.push(...lanes.slice(1),primary)
   const paths=[...live.keys()]
   const assignments=lanes.map((model,i)=>{
     const targets=paths.filter((_,j)=>j%lanes.length===i)
@@ -34,6 +46,13 @@ export async function proposals(o,live,input,system,first) {
       task.status='completed'
       return answer
     }catch(e){
+      if(rotation && model.builtin && model.autoContinue!==false && !signal.aborted &&
+         e.code==='TEXT_OUTPUT_LIMIT'){
+        task.status='partial'
+        task.attempts[0].error=/\p{Script=Han}/u.test(o.question)?
+          '补丁输出触顶，已整批丢弃。':'Patch output limit reached. Entire batch discarded.'
+        return truncated
+      }
       task.status=signal.aborted?'interrupted':'failed'
       throw e
     }finally{
@@ -45,6 +64,7 @@ export async function proposals(o,live,input,system,first) {
   signal.throwIfAborted()
   const rejected=replies.find(r=>r.status==='rejected')
   if(rejected)throw rejected.reason
+  if(replies.some(row=>row.value===truncated))return undefined
   flow.phase='merging'
   publish()
   try{
