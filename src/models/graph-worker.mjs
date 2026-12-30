@@ -1,4 +1,5 @@
 import {freemem} from 'node:os'
+import {verifyHipProfile} from './hip-profile.mjs'
 import {InferenceQueue} from './inference-queue.mjs'
 import {snapshotLimit} from './graph-cache.mjs'
 import {createWriteStream} from 'node:fs'
@@ -190,7 +191,7 @@ export class GraphWorker {
     return ownedProcess(this.file,[],{...this.options,stdio:['pipe','pipe','pipe']})
   }
 
-  async start(profile, context, backend, adapter) {
+  async start(profile, context, backend, adapter, variant='') {
     const layers = planLayers(profile,adapter,context,backend)
     const expert=expertPlan(profile,adapter,context,backend,layers)
     const lookahead = planLookahead(profile,adapter,context,backend,layers,process.env.ASCEND_GRAPH_LOOKAHEAD,expert)
@@ -217,6 +218,7 @@ export class GraphWorker {
       const ready = await this.next()
       if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
       this.info = validateGraph(ready,backend,adapter,context)
+      Object.assign(this.info,verifyHipProfile(ready,variant,context,this.options.env))
       if(projector){
         const free=ready.vision_free_mib,need=ready.vision_need_mib
         const gpu=projector.measure ? (need>0&&free>=need) : projector.gpu
@@ -366,6 +368,8 @@ export class GraphWorker {
               !Number.isSafeInteger(t.cache_n) || t.cache_n < 0 || t.cache_n >= t.prompt_n ||
               t.prompt_n+pieces > this.context) throw Error('Incomplete GGUF output')
           verifyDraftTimings(t,this.info,params.allow_lookup && params.temperature===0)
+          if(this.info.hipProfile && t.backend_sampled_n!==(this.info.gpuGreedy && params.temperature===0?pieces:0))
+            throw Error('HIP sampler did not run as requested')
           verifyImageTimings(t,image)
           complete = true
           signal?.throwIfAborted()

@@ -1,0 +1,36 @@
+# Build small dispatch wrappers around the pinned units. Keep all other
+# operations and the original checkout intact.
+function(hip_wrap name digest replacement)
+  set(dir "${ASCEND_GRAPH_SOURCE}/ggml/src/ggml-cuda")
+  file(SHA256 "${dir}/${name}.cu" actual)
+  if(NOT actual STREQUAL digest)
+    message(FATAL_ERROR "Unexpected HIP implementation: ${name}")
+  endif()
+  get_target_property(units ggml-hip SOURCES)
+  set(original "${units}")
+  list(FILTER original INCLUDE REGEX "/${name}[.]cu$")
+  list(LENGTH original count)
+  if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Unexpected HIP target layout")
+  endif()
+  get_source_file_property(language "${original}" TARGET_DIRECTORY ggml-hip LANGUAGE)
+  if(NOT language MATCHES "^(CXX|HIP)$")
+    message(FATAL_ERROR "Unexpected HIP compiler mode")
+  endif()
+  set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/${replacement}.cu")
+  set_source_files_properties("${source}" TARGET_DIRECTORY ggml-hip PROPERTIES
+      LANGUAGE "${language}" INCLUDE_DIRECTORIES "${dir}")
+  list(REMOVE_ITEM units "${original}")
+  set_property(TARGET ggml-hip PROPERTY SOURCES "${units};${source}")
+endfunction()
+
+if(ASCEND_HIP_STRIX)
+  hip_wrap(argmax 1a9219bb25c3dfbbd2f8757dfdd9c92c9ede74e8406539138d72678f9ac89280 hip-greedy)
+  if(WIN32)
+    hip_wrap(ggml-cuda 215ecff05eea1a89133f923600255998c1e41b93ab76a4bb50326e0fa0013e08 hip-clear)
+  endif()
+elseif(WIN32 AND GPU_TARGETS STREQUAL "gfx1151")
+  # The standard worker also resets full buffers on this device. Keep its
+  # own upstream sampler and leave other architectures untouched.
+  hip_wrap(ggml-cuda 2b5fcde1aed2c6c5d3d4a60599b8269356b3326504fb020f95185adb0c8aebb1 hip-clear)
+endif()

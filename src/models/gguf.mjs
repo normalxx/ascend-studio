@@ -107,6 +107,7 @@ function readHeader(bytes) {
       else if (type === 9) {
         const element = bytes.readUInt32LE(take(4))
         const length = Number(bytes.readBigUInt64LE(take(8)))
+        if (key==='tokenizer.ggml.tokens' && element===8)values.set(key,length)
         if (element === 9 || length > 4096) break
         if (length<=1024 && (key.endsWith('.attention.head_count_kv') || key.endsWith('.ple.layers')) && [4,5].includes(element)) {
           values.set(key,Array.from({length},()=>bytes.readUInt32LE(take(4))))
@@ -141,7 +142,8 @@ function readHeader(bytes) {
     values.get('clip.vision.projection_dim') : undefined
   return { family, draft, projector, projection, embedding:values.get(arch+'.embedding_length'), architecture:arch, nextn:values.get(arch+'.nextn_predict_layers'), kvBytes:kvFootprint(k=>values.get(k),arch),
     rollbackBytes:rollbackFootprint(k=>values.get(k),arch), replayBytes:replayFootprint(k=>values.get(k),arch),
-    blocks:values.get(arch+'.block_count'),
+    vocabulary:values.get('tokenizer.ggml.tokens'), fileType:values.get('general.file_type'),
+    expertsUsed:values.get(arch+'.expert_used_count'), blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
 }
 
@@ -246,6 +248,7 @@ export async function readModelProfile(modelPath) {
     size: totalBytes,
     architecture:info.architecture, nextn:info.nextn, kvBytes:info.kvBytes, rollbackBytes:info.rollbackBytes, replayBytes:info.replayBytes,
     blocks:info.blocks, experts:info.experts,
+    ...(info.architecture==='qwen35moe'?{vocabulary:info.vocabulary,expertsUsed:info.expertsUsed,fileType:info.fileType}:{}),
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,
     ...(info.projector?{projector:true,projection:info.projection}:{}),

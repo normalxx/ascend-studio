@@ -38,6 +38,23 @@ def verify_desktop_helper(helper, root):
     if built.is_file() and hashlib.sha256(built.read_bytes()).digest() != hashlib.sha256(helper.read_bytes()).digest():
         raise ValueError('Staged Windows helper differs from the local production build.')
 
+def verify_graph_workers(runtime, root):
+    for binary in runtime.glob('*/ascend-graph*.exe'):
+        graph = binary.parent
+        if binary.name == 'ascend-graph.exe':
+            notices = ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt', 'vision-LICENSE.txt')
+        elif graph.name == 'hip' and binary.name == 'ascend-graph-gfx1151.exe':
+            if not (graph / 'ascend-graph.exe').is_file():
+                raise ValueError('Missing standard HIP fallback')
+            notices = ('strix-LICENSE.txt', 'strix-json-LICENSE.txt')
+        else:
+            raise ValueError('Unexpected graph worker')
+        verify_worker_paths(binary, root)
+        for name in notices:
+            notice = graph / name
+            if not notice.is_file() or not notice.read_text(encoding='utf-8').strip():
+                raise ValueError(f'Missing worker license {name}')
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('stage', type=Path)
@@ -76,13 +93,7 @@ def main():
         with (detector/'model/yolox.onnx').open('rb') as weights:
             if hashlib.file_digest(weights, 'sha256').hexdigest() != 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063':
                 raise ValueError('Invalid YOLOX-S weights')
-    for binary in (stage/'resources/runtime/ascend').glob('*/ascend-graph.exe'):
-        verify_worker_paths(binary, Path(__file__).resolve().parents[1])
-        graph = binary.parent
-        for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt', 'vision-LICENSE.txt'):
-            notice = graph / name
-            if not notice.is_file() or not notice.read_text(encoding='utf-8').strip():
-                raise ValueError(f'Missing worker license {name}')
+    verify_graph_workers(stage/'resources/runtime/ascend', Path(__file__).resolve().parents[1])
     dirs, files = set(), []
     size = 0
     for entry in sorted(stage.rglob('*')):

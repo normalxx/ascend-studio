@@ -93,6 +93,31 @@ try {
     assert.match(follow.choices[0].message.content,/\b137\b/)
     console.log('PASS actual model tool call and tool result')
   }
+  if(backend==='hip' && (engine.tuning.hipProfile || process.env.ASCEND_HIP_PROFILE==='gfx1151')){
+    const properties=await (await fetch(engine.endpoint+'/props')).json()
+    assert.equal(properties.hipProfile,'gfx1151')
+    assert.equal(properties.hipProfile,engine.tuning.hipProfile)
+    assert.equal(properties.layers,41)
+    assert.equal(properties.allocatedContext,4096)
+    assert.equal(properties.n_ctx_seq,4096)
+    const sample=async temperature=>{
+      const response=await fetch(engine.endpoint+'/v1/chat/completions',{method:'POST',
+        headers:{'content-type':'application/json'},signal:AbortSignal.timeout(90000),
+        body:JSON.stringify({...body,temperature,seed:3407,prompt_cache_key:'sampling-transition'})})
+      const answer=await response.json()
+      assert.equal(response.status,200,answer.error?.message)
+      assert.ok(answer.timings.predicted_n>0)
+      assert.equal(answer.timings.backend_sampled_n,
+        temperature===0 && properties.gpuGreedy ? answer.timings.predicted_n : 0)
+      return answer
+    }
+    const first=await sample(0), random=await sample(0.35), again=await sample(0)
+    assert.equal(first.timings.cache_n,0)
+    assert.equal(random.timings.cache_n,first.timings.prompt_n-1)
+    assert.equal(again.timings.cache_n,first.timings.prompt_n-1)
+    assert.equal(first.choices[0].message.content,again.choices[0].message.content)
+    console.log('PASS HIP greedy, stochastic, greedy in the same cached session')
+  }
   console.log('PASS',backend,device,'prefill, cache isolation, streams, cancellation and next turn')
 } finally {
   await a?.close()

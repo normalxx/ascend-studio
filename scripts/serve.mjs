@@ -25,7 +25,7 @@ async function serve(){
   const port=values.port===undefined?0:Number(values.port)
   if(values.port!==undefined&&(!/^\d+$/.test(values.port)||port<1024||port>65535))throw Error('Invalid port')
   const context=values.context===undefined?null:Number(values.context)
-  if(context!==null&&(!Number.isInteger(context)||context<2048||context>131072))throw Error('Invalid context')
+  if(context!==null&&(!Number.isInteger(context)||context<2048||context>(backend==='hip'?262144:131072)))throw Error('Invalid context')
   const runtime=resolve(values.runtime??cliRuntime())
   const core=new AscendCore(runtime,join(homedir(),'.ascend-studio','service'),event=>{
     if(event.type==='diagnostic')console.error(event.message)
@@ -50,7 +50,7 @@ async function serve(){
     if(stopping)return
     out({type:'ready',baseURL:active.endpoint+'/v1',model:'ascend-local',context:active.context,
       backend:active.backend,device:active.device,vision:!!active.tuning?.vision,route:active.executionPath,layers:active.tuning?.layers,
-      experts:active.tuning?.experts})
+      hipProfile:active.tuning?.hipProfile,experts:active.tuning?.experts})
   }catch(error){
     if(stopping)return
     await stop()

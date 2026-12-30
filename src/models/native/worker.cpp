@@ -3,10 +3,17 @@
 #include "continuation.hpp"
 #include "expert-reader.hpp"
 #include "cpu-team.hpp"
-#include "embedded-head.hpp"
 #include "prefix-bank.hpp"
 #include "active-checkpoint.hpp"
+#ifdef ASCEND_HIP_STRIX
+#include "hip-strix.hpp"
+#include "text-only.hpp"
+using EmbeddedHead = TargetOnly;
+using ImageEncoder = TextOnly;
+#else
+#include "embedded-head.hpp"
 #include "image-encoder.hpp"
+#endif
 #ifdef ASCEND_DIRECT_REPLAY
 extern "C" bool ascend_uses_direct_graph();
 #else
@@ -62,6 +69,7 @@ using json = nlohmann::json;
 using clock_type = std::chrono::steady_clock;
 static constexpr const char * backend = ASCEND_BACKEND;
 static std::atomic<bool> stopped{false};
+static bool trace_tokens=false;
 static void emit(const json & message) {
     std::cout << message.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
 }
@@ -103,6 +111,9 @@ static bool matches_registry(const std::string & name) {
 
 static std::vector<ggml_backend_dev_t> adapters() {
     std::vector<ggml_backend_dev_t> out;
+#ifdef ASCEND_HIP_STRIX
+    if (!ascend_hip_compatible()) return out;
+#endif
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto dev = ggml_backend_dev_get(i);
         const auto kind = ggml_backend_dev_type(dev);
@@ -149,6 +160,9 @@ static json describe(ggml_backend_dev_t dev) {
     const auto id=identity(dev);
     if (std::string(backend)=="openvino")shared=true;
     return {{"name", id.name}, {"description", id.description},
+#ifdef ASCEND_HIP_STRIX
+            {"hip_profile","gfx1151"}, {"wave_size",32},
+#endif
             {"total", total}, {"free", available},
             {"integrated", shared}};
 }
@@ -190,6 +204,8 @@ struct Graph {
     ImageEncoder projector;
     const llama_vocab * vocab = nullptr;
     int context = 0;
+    // True only after a complete HIP wipe, never after restoring a prefix.
+    bool clean_start = false;
     int lookahead = 0;
     bool qwen = false, gemma4 = false, reusable = false, hybrid = false;
     ActiveCheckpoint snapshot;
@@ -218,13 +234,28 @@ struct Graph {
     std::vector<llama_token> previous;
     ggml_backend_dev_t devices[2] = {nullptr, nullptr};
 
-    void select_sampling(bool deterministic) {
+    static Sampler new_greedy() {
+        Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+        if (!chain) throw std::runtime_error("sampler");
+        auto * pick=llama_sampler_init_greedy();
+        if (!pick) throw std::runtime_error("sampler");
+        llama_sampler_chain_add(chain.get(),pick);
+        return chain;
+    }
+
+    bool device_sampling() const {
         const char * setting = std::getenv("ASCEND_GRAPH_SAMPLING");
-        // Fewer device-to-host bytes help CUDA. A separate Vulkan reduction
-        // cost more than the transfer on our paired decode fixtures.
-        const bool accelerated = setting ? std::strcmp(setting, "backend") == 0 :
-            std::strcmp(backend, "cuda") == 0 && offloaded.load() > llama_model_n_layer(model.get());
-        const bool enable = deterministic && !cpu_only && accelerated;
+        if (setting && *setting) return std::strcmp(setting, "backend") == 0;
+#ifdef ASCEND_HIP_STRIX
+        return true;
+#else
+        // A separate Vulkan reduction cost more than the transfer in the paired fixtures.
+        return std::strcmp(backend, "cuda") == 0 && offloaded.load() > llama_model_n_layer(model.get());
+#endif
+    }
+
+    void select_sampling(bool deterministic) {
+        const bool enable = deterministic && !cpu_only && device_sampling();
         if (enable == bool(greedy)) return;
         if (!enable) {
             if (!llama_set_sampler(ctx.get(), 0, nullptr)) throw std::runtime_error("sampler");
@@ -233,8 +264,7 @@ struct Graph {
         }
         // A chain can be initialized only once. Keep it across greedy requests,
         // detach on a switch to stochastic sampling, and rebuild on reentry.
-        Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-        llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+        auto chain = new_greedy();
         if (llama_set_sampler(ctx.get(), 0, chain.get())) greedy = std::move(chain);
     }
 
@@ -246,7 +276,7 @@ struct Graph {
         }
         if (!devices[0] || init.at("backend") != backend) throw std::runtime_error("device");
         context = init.at("context").get<int>();
-        if (context < 2048 || context > 131072) throw std::runtime_error("context");
+        if (context < 2048 || context > (std::strcmp(backend,"hip")==0 ? 262144 : 131072)) throw std::runtime_error("context");
         auto mp = llama_model_default_params();
         // The CPU is already a default execution device. Supply an empty GPU list.
         mp.devices = cpu_only ? devices + 1 : devices;
@@ -256,6 +286,9 @@ struct Graph {
         if (std::string(backend)=="openvino" && mp.n_gpu_layers!=-1) throw std::runtime_error("offload");
         if (cpu_only ? mp.n_gpu_layers != 0 : mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
         auto path = init.at("path").get<std::string>();
+#ifdef ASCEND_HIP_STRIX
+        strix::validate_request(init,devices[0],path,context);
+#endif
         std::string layout = "layers";
         int offered_head=0;
         bool adaptive=false;
@@ -310,15 +343,25 @@ struct Graph {
         const auto trained = llama_model_n_ctx_train(model.get());
         if (trained > 0 && context > trained) throw std::runtime_error("context");
         auto cp = llama_context_default_params();
+#ifdef ASCEND_HIP_STRIX
+        strix::validate_model(model.get(),arch,offloaded.load());
+#else
         if (partition.cache) {
             cp.moe_cache_size=partition.cache;
             cp.moe_cache_cpu_share=std::clamp(init.at("expert").value("share",0.0f),0.0f,1.0f);
         }
+#endif
         cp.n_ctx = context;
         cp.n_seq_max = 1;
         cp.offload_kqv = !cpu_only;
+#ifdef ASCEND_HIP_STRIX
+        if (device_sampling()) greedy = new_greedy();
+        llama_sampler_seq_config chain{0,greedy.get()};
+        strix::tune(cp,chain);
+#else
         cp.n_batch = 512;
         cp.n_ubatch = 256;
+#endif
         const int cores=std::max(1,int(std::thread::hardware_concurrency()));
         const int requested=init.value("threads",0);
         cp.n_threads=cp.n_threads_batch=requested>=1 && requested<=std::min(32,cores) ?
@@ -344,6 +387,11 @@ struct Graph {
             ctx.reset(llama_init_from_model(model.get(), cp));
         }
         if (!ctx || int(llama_n_ctx_seq(ctx.get())) < context) throw std::runtime_error("allocate");
+#ifdef ASCEND_HIP_STRIX
+        if (!llama_get_memory(ctx.get())) throw std::runtime_error("allocate");
+        strix::warm(ctx.get(),greedy.get());
+        clean_start = true;
+#endif
         if (partition.cache && !cache_mib.load()) throw std::runtime_error("offload");
         if (offered_head && (std::strcmp(arch,"qwen4exp")!=0 || lookahead<offered_head ||
             !head.start(model.get(),cp,offered_head,adaptive))) throw std::runtime_error("allocate");
@@ -359,6 +407,12 @@ struct Graph {
         snapshot.configure(devices[0],backend,reusable && hybrid && !projector.engine &&
             !std::strcmp(arch,"qwen35"),offloaded.load()>llama_model_n_layer(model.get()));
         emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
+#ifdef ASCEND_HIP_STRIX
+              {"hip_profile","gfx1151"}, {"allocated_ctx",llama_n_ctx_seq(ctx.get())},
+              {"batch",llama_n_batch(ctx.get())},
+              {"ubatch",llama_n_ubatch(ctx.get())}, {"gpu_greedy",bool(greedy)},
+              {"hip_reduction",ascend_hip_dispatched()},
+#endif
               {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
               {"expert",{{"mode",layout},{"hostGroups",partition.host},{"deviceGroups",partition.gpu},
                   {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
@@ -586,7 +640,9 @@ struct Graph {
         } else tokens=encode(req,first_span);
         const int count=visual ? image.count : int(tokens.size());
         if (req.at("type") == "count") {
-            emit({{"type","count"}, {"id",id}, {"tokens",count}});
+            json message={{"type","count"}, {"id",id}, {"tokens",count}};
+            if (trace_tokens && !visual) message["ids"]=tokens;
+            emit(message);
             return;
         }
         // A generation budget is a ceiling. Preserve every input token and
@@ -661,9 +717,12 @@ struct Graph {
             }
             if (keep && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,keep,-1)) keep = 0;
         }
+        // Consume the flag before any disk restore, inference or cancellation.
+        // A warm-up or an unkeyed completion already zeroed the entire cache.
+        const bool clean=std::exchange(clean_start,false);
         if (!keep) {
             anchor_hit=0;
-            clear();
+            if (!clean) clear();
         }
         const int restored = reusable && !next.empty() && !keep && !disk.empty()
             ? restore_prefix(disk,tokens) : 0;
@@ -703,15 +762,16 @@ struct Graph {
             // Save one possible rewind without changing the prefill split.
             // Prefer the system/tool region. For one long user document
             // retain a full batch before the final editable suffix.
+            const int chunk=int(llama_n_batch(ctx.get()));
             int edge=0;
             if (!keep && !anchor && snapshot.rewind && !next.empty() &&
                 !req.contains("checkpoint_min") && boundary>=(snapshot.device?640:1152)) {
-                const int target=first_span>=512?std::min(boundary-128,first_span):boundary-128;
-                edge=(target/512)*512;
+                const int target=first_span>=chunk?std::min(boundary-128,first_span):boundary-128;
+                edge=(target/chunk)*chunk;
             }
-            for (int pos = keep; pos < boundary; pos += 512) {
-                decode(tokens.data()+pos, std::min(512, boundary-pos));
-                if (edge && pos+512==edge && !stopped &&
+            for (int pos = keep; pos < boundary; pos += chunk) {
+                decode(tokens.data()+pos, std::min(chunk, boundary-pos));
+                if (edge && pos+chunk==edge && !stopped &&
                     llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0)==edge-1) {
                     auto saved=std::make_unique<ActiveCheckpoint>();
                     saved->device=snapshot.device;
@@ -765,7 +825,9 @@ struct Graph {
             if (stopped) throw std::runtime_error("cancel");
             device_samples += prediction.second;
             ++generated;
-            emit({{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,prediction.first))}});
+            json token={{"type","token"}, {"id",id}, {"hex",hex(piece(vocab,prediction.first))}};
+            if (trace_tokens) token["token_id"]=prediction.first;
+            emit(token);
         };
         auto prediction = pick(-1);
         while (generated < limit && !stopped && !llama_vocab_is_eog(vocab,prediction.first)) {
@@ -822,6 +884,7 @@ struct Graph {
         } else {
             clear();
             snapshot.slot.reset();
+            clean_start = std::strcmp(backend,"hip")==0;
         }
         const double pre = millis(filled-begin).count();
         const double gen = millis(clock_type::now()-filled).count();
@@ -936,7 +999,11 @@ int main(int argc, char ** argv) {
     }
 #endif
     llama_log_set(log_line,nullptr);
+#ifndef ASCEND_HIP_STRIX
     mtmd_log_set(log_line,nullptr);
+#endif
+    // Only the offline hardware harness requests IDs. Never enabled by HTTP.
+    trace_tokens = argc == 2 && std::string(argv[1]) == "--trace-tokens";
     llama_backend_init();
     int code = 1;
     try {

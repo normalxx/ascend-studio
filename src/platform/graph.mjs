@@ -1,13 +1,15 @@
 import {existsSync} from 'node:fs'
-import {join,delimiter,dirname,resolve} from 'node:path'
+import {join,delimiter,dirname,resolve,isAbsolute} from 'node:path'
 import {freemem,totalmem} from 'node:os'
 import {backends} from './backends.mjs'
 import {fitContext} from '../models/vram.mjs'
 import {capture} from '../core/process.mjs'
 
-export function graphPath(runtime, backend) {
+export function graphPath(runtime, backend, variant = '') {
   if (!Object.hasOwn(backends,backend)) throw Error('Unsupported graph backend')
-  return join(runtime, 'ascend', backend, 'ascend-graph' + (process.platform==='win32' && backend!=='metal' ? '.exe' : ''))
+  if(variant!=='' && !(backend==='hip' && variant==='gfx1151'))throw Error('Unsupported graph variant')
+  const name=variant?'ascend-graph-'+variant:'ascend-graph'
+  return join(runtime, 'ascend', backend, name + (process.platform==='win32' && backend!=='metal' ? '.exe' : ''))
 }
 
 export function graphAdapters(probe, backend) {
@@ -27,7 +29,11 @@ export function graphAdapters(probe, backend) {
 export function graphOptions(file,backend,adapter) {
   const env={...process.env}
   const key=Object.keys(env).find(k=>k.toLowerCase()==='path')??'PATH'
-  env[key]=[join(dirname(file),'runtime'),dirname(file),env[key]].filter(Boolean).join(delimiter)
+  // On Windows, HIP SDK installs can expose only a root variable.
+  // Limit this search path to the HIP child, after any bundled runtime.
+  const sdk=backend==='hip' && process.platform==='win32' && (env.ROCM_PATH || env.HIP_PATH)
+  const vendor=sdk && isAbsolute(sdk) && !sdk.includes(delimiter) && join(sdk,'bin')
+  env[key]=[join(dirname(file),'runtime'),dirname(file),vendor,env[key]].filter(Boolean).join(delimiter)
   if(backend==='openvino'){
     // The OpenVINO backend takes its device from a process property.
     // Never inherit a different target, stateful mode or shared model cache.
@@ -61,6 +67,17 @@ export function sharedBudget(adapter,available=freemem()) {
   return {...adapter,free:limit,hostLimited:true}
 }
 
+// A second HIP build is optional. Never remap the chosen ordinal between
+// workers. If either probe is ambiguous, retain the standard HIP path.
+export function matchHipAdapter(devices,probe) {
+  const candidates=graphAdapters(probe,'hip')
+  if(devices.length!==1 || candidates.length!==1 || probe.devices.length!==1)return
+  const [base]=devices,[fast]=candidates
+  if(base.name!=='ROCm0' || fast.name!==base.name || fast.description!==base.description ||
+     fast.total!==base.total || fast.hip_profile!=='gfx1151' || fast.wave_size!==32)return
+  return {...base,free:Math.min(base.free,fast.free),hipProfile:'gfx1151'}
+}
+
 export async function probeGraph(runtime, backend) {
   const file = resolve(graphPath(runtime,backend))
   if (!existsSync(file)) return {installed:false, adapters:[]}
@@ -68,6 +85,14 @@ export async function probeGraph(runtime, backend) {
     const output = await capture(file,['--probe'],graphOptions(file,backend))
     const adapters = graphAdapters(JSON.parse(output),backend)
     if(new Set(adapters.map(d=>d.name)).size!==adapters.length)throw Error('Ambiguous adapter ID')
+    if(backend==='hip' && adapters.length===1 && process.env.ASCEND_HIP_PROFILE!=='generic'){
+      const companion=graphPath(runtime,backend,'gfx1151')
+      if(existsSync(companion))try{
+        const extra=await capture(companion,['--probe'],graphOptions(companion,backend))
+        const match=matchHipAdapter(adapters,JSON.parse(extra))
+        if(match)adapters[0]=match
+      }catch{/* A missing runtime dependency must not disable generic HIP. */}
+    }
     if(backend==='cpu')for(const cpu of adapters)Object.assign(cpu,{integrated:true,total:totalmem(),free:freemem()})
     const bounded=['vulkan','opencl','openvino'].includes(backend)
       ? adapters.map(adapter=>sharedBudget(adapter)) : adapters

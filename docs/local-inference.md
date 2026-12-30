@@ -16,7 +16,7 @@ For an optional image input, see [local vision](local-vision.md).
 
 Build each worker separately on the target host with Node 24, CMake 3.22 or newer,
 a C++17 compiler and the matching SDK. The build script checks the target before
-installing the worker and its two upstream license files. The GPU driver and any
+installing the worker and its upstream license files. The GPU driver and any
 vendor runtime libraries remain host requirements. For a headless build you can
 run these scripts directly from a source checkout without installing Electron.
 
@@ -26,7 +26,8 @@ run these scripts directly from a source checkout without installing Electron.
 | `cuda` | Windows or Linux, CUDA toolkit with cuBLAS | Windows RTX 5060 Ti, CUDA 13.4 |
 | `vulkan` | Windows or Linux, Vulkan SDK with glslc | Windows RTX 5060 Ti and Intel integrated graphics |
 | `metal` | Apple Silicon, Xcode and Metal compiler | Protocol tests only |
-| `hip`, `sycl` | ROCm or Intel oneAPI on a supported Windows or Linux host | Experimental build targets |
+| `hip` | ROCm on Windows or Linux | [Windows Radeon 8060S, standard and optimized gfx1151](hip.md) |
+| `sycl` | Intel oneAPI on a supported Windows or Linux host | Experimental build target |
 | `musa`, `cann` | Linux with a matching vendor SDK | Experimental build targets |
 | `opencl` | Windows or Linux with OpenCL headers, loader and Python | Windows Intel integrated graphics |
 | `openvino` | Windows or Linux with OpenVINO C++ SDK, oneTBB and OpenCL | [Windows CPU, iGPU and NPU checks](openvino.md) · explicit device only |
@@ -391,7 +392,7 @@ a skipped hardware check separately.
 Qwen3.5 稠密模型在 CPU、独显全量加载的 CUDA 和 Vulkan 上自动评估多 token 验证预算。它仅在确定性生成且没有工具定义时尝试复用重复片段，每个 token 经主模型验证才会发出。自动模式按实时余量缩小窗口，分配失败回退。设定环境变量 `ASCEND_GRAPH_LOOKAHEAD=0` 后重启模型即可做对照。桌面 OpenCL 已验证 Intel 共享显存核显，首次运行可能需要等待驱动编译。
 
 1. 按[源码说明](../README.zh-CN.md)安装依赖。需要 CMake 3.22 或更新版。Windows 使用 MSVC x64、Windows SDK、含 `glslc` 的 Vulkan SDK 和可用驱动。Apple 芯片 Mac 需要原生 arm64 工具链、Xcode 与 Metal 编译环境。
-2. 按表中命令构建，在生成的程序后加 `--probe` 确认设备。构建会校验固定版本的 llama.cpp 压缩包。离线可用 `ASCEND_GRAPH_ARCHIVE` 指定相同压缩包。Windows 路径过长可通过 `ASCEND_GRAPH_BUILD_DIR` 选择较短路径。
+2. AMD 设备请参考 [HIP 构建与验收](hip.md)。按表中命令构建，在生成的程序后加 `--probe` 确认设备。构建会校验固定版本的 llama.cpp 压缩包。离线可用 `ASCEND_GRAPH_ARCHIVE` 指定相同压缩包。Windows 路径过长可通过 `ASCEND_GRAPH_BUILD_DIR` 选择较短路径。
 3. 启动 Studio，在模型空间导入任一 GGUF 分片或下载主模型。选择后端和 GPU，在对话里加载。请保留整组分片。独显可以只放部分层，核显和 Metal 统一内存不能重复计入。显存不足时先缩短上下文或更换较小的模型。
 4. Vulkan 与 Metal 直接使用主模型。专用 CUDA 的 `.ascend` 专家权重、MTP、DFlash2 与会话 KV 各自独立。通用后端无需先转换为 NVFP4。若 Qwen4 原始分片含完整草稿层，通用 CUDA 可用 `ASCEND_GRAPH_MTP=2` 试用两步预测。此选项默认关闭，不需要另选草稿文件。具体模型架构、量化和模板仍要逐一验证。
 5. 「重启后复用本机 KV」默认关闭。启用后，符合条件的会话可保存加密快照，关闭时清理该会话的快照。前缀至少 256 个 token，单份最多 192 MiB，保留预算 2 GiB，预留可用空间 3 GiB。模型、设备、工作区、授权或提示变化都可能使快照失效。缓存损坏时重新计算。

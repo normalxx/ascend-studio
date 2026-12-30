@@ -9,6 +9,7 @@ import {qwen4Device} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
 import {preferMeasured} from './device-comparison.mjs'
 import {GraphWorker} from './graph-worker.mjs'
+import {hipRoutes} from './hip-profile.mjs'
 import {graphPath,graphContext,graphOptions} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
 import { startLocalApi } from './qwen4-http.mjs'
@@ -140,7 +141,8 @@ export class AscendCore {
       profile=Object.defineProperty({...profile},'vision',{value:vision})
     }
     const context = customContext ?? profile.context
-    if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))
+    const ceiling=selected==='hip'?262144:131072
+    if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, ceiling))
       throw Error('上下文长度超出模型支持的范围。')
     if (profile.family === packFamily) {
       if (!platform.qwen4Host || !['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
@@ -207,14 +209,24 @@ export class AscendCore {
   async startGraph(backend, adapter, profile, requested) {
     const context=graphContext(profile,adapter,requested,backend)
     const epoch = this.generation
-    const host = graphPath(this.runtime,backend)
+    const variants=backend==='hip'?hipRoutes(profile,adapter,context):['']
     const logDir = join(this.state,'logs')
     await mkdir(logDir,{recursive:true})
-    if (epoch !== this.generation) throw Error('Startup cancelled')
-    const logFile = join(logDir,'graph-'+backend+'-'+Date.now()+'.log')
-    const worker = new GraphWorker(host,graphOptions(host,backend,adapter),logFile,this.snapshots)
-    return this.startWorker({worker,backend,profile,context,logFile,epoch,
-      executionPath:'ascend-graph-'+backend, setup:()=>worker.start(profile,context,backend,adapter)})
+    for(const variant of variants){
+      if (epoch !== this.generation) throw Error('Startup cancelled')
+      const host=graphPath(this.runtime,backend,variant)
+      const logFile=join(logDir,['graph',backend,variant,Date.now()].filter(Boolean).join('-')+'.log')
+      const worker=new GraphWorker(host,graphOptions(host,backend,adapter),logFile,this.snapshots)
+      try {
+        return await this.startWorker({worker,backend,profile,context,logFile,epoch,
+          executionPath:'ascend-graph-'+backend,setup:()=>worker.start(profile,context,backend,adapter,variant)})
+      } catch(error) {
+        // startWorker has awaited close(). Do not retry after cancellation,
+        // a port conflict, or when explicitly measuring a particular build.
+        if(epoch!==this.generation || error.code==='EADDRINUSE' || variant===variants.at(-1))throw error
+        this.report({type:'diagnostic',message:'HIP '+variant+' unavailable. Retrying standard HIP on '+adapter.name+'.'})
+      }
+    }
   }
 
   async startPacked(profile, requested) {
