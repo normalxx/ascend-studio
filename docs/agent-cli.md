@@ -51,6 +51,49 @@ interactive terminal or an editor that can review each transfer. A workspace
 grant never authorizes sending project data. The hardware and transport
 checks use local models and loopback fixtures only.
 
+### Review and run project checks
+
+Use this opt-in mode with the project-checks component installed. A build
+without that component rejects the flag before starting a model. Choose
+a **trusted** project. The code under test and its dependencies run with
+your user permissions and can open files, use the network or start other
+programs. Close sensitive applications and use an isolated environment
+for projects you do not control.
+
+```sh
+node scripts/agent.mjs --workspace ./orders --allow-checks --access ask --prompt "node --test"
+node scripts/agent.mjs --workspace ./orders --allow-checks --access ask --gguf local.gguf --prompt "Run node --test tests/pricing.test.mjs and fix src/pricing.mjs, then rerun"
+```
+
+A plain check does not need a model. A named repair requires a local
+GGUF. The first approval covers the requested test. When assertions fail,
+the local model can propose changes to the specified implementation.
+Review the diff before allowing Studio to save it and run the same test
+again. A failed retest rolls back the proposed edit. Other effects of
+running project code, including changes outside that file, cannot be
+undone. Do not use this mode if project code must stay offline.
+
+- Use `--access ask` and mode `auto` or `build`. APIs, sessions, disk
+  snapshots, free-form prompts and blanket workspace permission are
+  unavailable here. Without this flag, a workspace grant cannot authorize
+  project commands. Do not paste API credentials into a prompt.
+- Use an interactive terminal or `--stdio`. Single-task piped input
+  cannot consent. JSONL clients receive `projectCheck: true` on the
+  approval, must show the full title, detail and any preview, and must
+  answer each matching turn and ID individually. No automatic consent.
+- A `ready` record for this mode has `checks: true`. Its source is
+  `checks` without a model and `gguf` with one. A direct run includes
+  `result.command` with the approved command, exit, elapsed milliseconds,
+  bytes and flags for limits. Test events can carry failing counts before
+  editing. A discarded save does not replace the original assertion counts.
+  Treat stdout and test receipts as private project data.
+
+项目检查需要单独指定 `--allow-checks --access ask`。单独运行检查
+无需加载模型。指定本地 GGUF 后，可输入「请运行 python -m unittest
+discover -s tests -p test_stock.py，修复 src/stock.py 并复测」。
+执行前核对测试命令，保存前查看具体差异。只对可信项目授权，项目代码
+可能读写文件或联网，撤销仅覆盖 Studio 保存的修改。
+
 ### Undo and data
 
 Each write reports a checkpoint ID. Use the same operating-system profile

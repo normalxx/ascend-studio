@@ -3,6 +3,18 @@ import {optionsFor} from '../../src/agents/runner-options.mjs'
 import {terminal} from '../../src/agents/runner-io.mjs'
 
 const local=['--workspace','.','--gguf','model.gguf','--prompt','hello']
+
+const checkOnly=['--workspace','.','--allow-checks','--access','ask','--stdio']
+assert.equal(optionsFor(checkOnly).checks,true)
+assert.equal(optionsFor(local).checks,false)
+assert.equal(optionsFor([...local,'--allow-checks','--access','ask']).checks,true)
+for(const flags of [['--backend','cuda'],['--api','http://127.0.0.1:9000','--model','api'],
+  ['--gguf','model.gguf','--session','work'],['--allow-remote'],['--steps','4'],
+  ['--mode','research'],['--protocol','chat'],['--key-env','TOKEN'],['--gguf','']])
+  assert.throws(()=>optionsFor([...checkOnly,...flags]))
+for(const access of ['read','workspace'])
+  assert.throws(()=>optionsFor(checkOnly.map(x=>x==='ask'?access:x)))
+
 const api=['--workspace','.','--api','http://127.0.0.1:11223','--model','abc','--stdio']
 assert.equal(optionsFor(local).access,'read')
 assert.equal(optionsFor(api).remote,false)

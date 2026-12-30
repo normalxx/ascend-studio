@@ -37,9 +37,15 @@ export function runnerProgress(emit,cacheSource) {
     if(event.type!=='agent:tool'||event.name!=='run_tests'||
       !['before','candidate','saved'].includes(event.stage))return
     const {stage}=event
-    if(event.status==='failed')return {stage,discarded:event.discardedCandidate===true}
     const {passed,total}=event.checks??{}
-    if(event.status!=='completed'||!count(passed)||!count(total)||total<1||passed>total)return {stage}
+    const valid=count(passed)&&count(total)&&total>0&&passed<=total
+    if(event.status==='failed'){
+      if(stage==='candidate'||!valid)return {stage,discarded:event.discardedCandidate===true}
+      // The failed saved version will be rolled back. It is not durable.
+      if(stage==='before')assertions={stage,passed,total}
+      return {stage,checks:{passed,total}}
+    }
+    if(event.status!=='completed'||!valid)return {stage}
     const checks={passed,total}
     if(stage!=='candidate')assertions={stage,...checks}
     return {stage,checks}

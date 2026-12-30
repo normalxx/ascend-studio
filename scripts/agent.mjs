@@ -38,6 +38,8 @@ function emit(event) {
 async function main() {
   const o=optionsFor(args)
   if(o.help){console.log(help);return}
+  if(o.checks&&!o.stdio&&(o.prompt==='-'||!process.stdin.isTTY||!process.stderr.isTTY))
+    throw Error('Use an interactive terminal or --stdio to review project checks.')
   if(o.remote&&!o.stdio && (o.prompt==='-'||!process.stdin.isTTY||!process.stderr.isTTY))
     throw Error('Use an interactive terminal or --stdio to approve external requests.')
   const project=await projectRoot(o.workspace)

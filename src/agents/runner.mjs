@@ -13,6 +13,7 @@ import {AscendCore} from '../models/engine.mjs'
 import {readModelProfile} from '../models/gguf.mjs'
 import {apiRoutes,credential,fitLocalProfile,normalize} from '../models/connections.mjs'
 import {modelLimits} from '../models/model-settings.mjs'
+import * as checkKit from '../tools/project-check.mjs'
 import {cliRuntime} from '../platform/cli-runtime.mjs'
 
 const runtime=cliRuntime()
@@ -66,7 +67,13 @@ export async function openRunner(options,project,signal,slot,storageKey) {
   const {access,mode,budget}=options
   const context=options.context??8192
   const limits=modelLimits({context,max:options.max},!!options.gguf)
-  if(!!options.gguf===!!options.api)throw Error('Choose --gguf or --api.')
+  const checks=options.checks===true
+  if(checks){
+    if(access!=='ask'||!['auto','build'].includes(mode)||slot||options.session||options.remote||
+      options.api!=null||options.keyEnv!=null||options.model!=null||options.protocol!=null||options['disk-cache'])
+      throw Error('Checks require one-time approval, without APIs or saved sessions.')
+    if(typeof checkKit.checkKind!=='function')throw Error('This build lacks reviewed project checks.')
+  }else if(!!options.gguf===!!options.api)throw Error('Choose --gguf or --api.')
   if(!!options.session!==!!slot||slot&&options.remote)throw Error('Local session unavailable.')
   const cache=slot&&options['disk-cache'] ? slot.cache : undefined
   let store,memories=[],encoder
@@ -89,6 +96,8 @@ export async function openRunner(options,project,signal,slot,storageKey) {
       await core.close()
       throw e
     } finally {signal.removeEventListener('abort',abort)}
+  }else if(checks){
+    source={}
   }else{
     source=apiSource(options,limits.context,options.max)
     if(source.profile.local&&source.profile.model==='ascend-local'){
@@ -116,22 +125,27 @@ export async function openRunner(options,project,signal,slot,storageKey) {
     ...(cache?{workerPid:source.active.pid}:{}),
     route:source.active.executionPath,context:source.active.context,
     max:source.limits.max,
-  }:{source:'api',protocol:source.profile.protocol,local:source.profile.local,
+  }:checks?{source:'checks'}:{source:'api',protocol:source.profile.protocol,local:source.profile.local,
     context:source.profile.context,max:source.profile.max}
 
+  if(checks)describe.checks=true
   if(store)describe.session={restored:store.restored,...counts()}
 
   async function run(text,emit,approve,stop) {
     if(current||closing)throw Error('Agent busy or closed')
     if(typeof text!=='string'||!text.trim()||Buffer.byteLength(text)>256*1024)
       throw Error('Pass a prompt up to 256 KiB.')
+    const kind=checks?checkKit.checkKind(text):null
+    if(checks&&!['direct','repair'].includes(kind))
+      throw Error('Enter one supported project check or a named repair. Shell expressions and free-form tasks are disabled.')
+    if(kind==='repair'&&!source.active)throw Error('A named repair requires a local --gguf model.')
     const persist=!!store&&!privateTurn(text,clean)
     const working=store?structuredClone(memories):undefined
     const owner=persist&&source.active?.enableSnapshots?cache?.id:undefined
-    const lane=member({id:'primary',...source,sessionId,snapshotOwner:owner})
+    const lane=kind==='direct'?null:member({id:'primary',...source,sessionId,snapshotOwner:owner})
     const disk=cache?{enabled:!!owner}:undefined
     const start=performance.now(),changes=[]
-    let recall=0,learned=0,semantic=0,learning
+    let command,recall=0,learned=0,semantic=0,learning
     let answer='',calls=0,denied=false,first,firstTool
     const progress=runnerProgress(emit,source.active?'worker':'provider')
     function notify(event) {
@@ -147,6 +161,11 @@ export async function openRunner(options,project,signal,slot,storageKey) {
       }
       if(owner&&event.type==='kv:write'&&['size_limit','skipped','free_space_reserve','unavailable'].includes(event.status))
         disk.write=event.status
+      if(checks&&event.type==='agent:flow'&&event.flow?.command){
+        const c=event.flow.command
+        command={command:clean(c.command),exit:c.exit,ms:c.ms,bytes:c.bytes,expired:c.expired,
+          cancelled:c.cancelled,truncated:c.truncated,empty:c.empty}
+      }
       if(store&&event.type==='agent:flow'){
         if(Array.isArray(event.flow?.memoryIds))recall=event.flow.memoryIds.length
         const kind=event.flow?.learning?.mode
@@ -174,34 +193,39 @@ export async function openRunner(options,project,signal,slot,storageKey) {
       if(event.type==='agent:catalog')emit({type:'catalog',selected:event.selected,
         total:event.total,estimate:event.tokens,measured:event.measured})
     }
-    const report=()=>({...(disk?{disk}:{}),text:clean(answer),calls,changes,elapsedMs:Math.round(performance.now()-start),
+    const report=()=>({...(command?{command}:{}),...(disk?{disk}:{}),text:clean(answer),calls,changes,elapsedMs:Math.round(performance.now()-start),
       firstTextMs:first,firstToolMs:firstTool,...progress.summary()})
     const aborted=AbortSignal.any([stop,signal])
     aborted.throwIfAborted()
-    const client=openUnified({
+    async function request(req) {
+      // A CLI workspace grant never approves network, scripts or MCP programs.
+      if(denied||aborted.aborted)return false
+      const check=checks&&req.projectCheck===true&&!req.transfer&&!req.choices
+      const net=!!req.transfer
+      const localPatch=/^(?:修改|创建) /.test(req.title)
+      if(checks?!check:!(net&&options.remote || localPatch&&access!=='read')){denied=true;return false}
+      // Never consent to a diff whose changed lines cannot be shown in full.
+      if((localPatch||check)&&[req.title,req.detail,req.preview??''].some(value=>{
+        if(typeof value!=='string')return true
+        const normalized=value.replace(/\r\n/g,'\n')
+        return terminal(normalized)!==normalized || clean(value)!==value
+      })){denied=true;return false}
+      const decision=await approve({
+        ...(check?{projectCheck:true}:{}),title:clean(req.title),detail:clean(req.detail),preview:req.preview?clean(req.preview):undefined,
+        choices:req.choices?.map(({id,label})=>({id,label:clean(label)})),
+      },aborted)
+      if(!decision||check&&decision!==true)denied=true
+      return denied?false:decision
+    }
+    const client=kind==='direct'?checkKit.projectCheckRun({
+      runtime,workspace,question:text,policy:mode,access,ask:request,notify,
+      signal:aborted,english:!/[\p{Script=Han}]/u.test(text),
+    }):openUnified({
       runtime,directory,workspace,question:text,history,policy:mode,
       pool:[lane],budget,width:1,access:access==='workspace'?'full':access,
-      localOnly:lane.local,offline:!!options.gguf,
+      localOnly:lane.local,offline:!!options.gguf&&kind!=='repair',projectChecks:kind==='repair',
       useMemory:!!store,autoMemory:persist,memories:working,encoder,
-      parallelEdits:false,servers:[],extensions:[],notify,
-      async ask(req) {
-        // A CLI workspace grant never approves network, scripts or MCP programs.
-        if(denied||aborted.aborted)return false
-        const net=!!req.transfer
-        const localPatch=/^(?:修改|创建) /.test(req.title)
-        if(!(net&&options.remote || localPatch&&access!=='read')){denied=true;return false}
-        // Never consent to a diff whose changed lines cannot be shown in full.
-        if(localPatch && [req.title,req.detail].some(value=>{
-          const normalized=value.replace(/\r\n/g,'\n')
-          return terminal(normalized)!==normalized || clean(value)!==value
-        })){denied=true;return false}
-        const decision=await approve({
-          title:clean(req.title),detail:clean(req.detail),preview:req.preview?clean(req.preview):undefined,
-          choices:req.choices?.map(({id,label})=>({id,label:clean(label)})),
-        },aborted)
-        if(!decision)denied=true
-        return decision
-      },
+      parallelEdits:false,servers:[],extensions:[],notify,ask:request,
     })
     const cancel=()=>{void client.cancel().catch(()=>{})}
     aborted.addEventListener('abort',cancel,{once:true})
@@ -212,7 +236,7 @@ export async function openRunner(options,project,signal,slot,storageKey) {
       aborted.throwIfAborted()
       const status=denied?'partial':result.status
       let saved=false
-      if(status==='completed'&&answer.trim()&&(!store||persist&&!privateTurn(answer,clean))){
+      if(!checks&&!result.privateReport&&status==='completed'&&answer.trim()&&(!store||persist&&!privateTurn(answer,clean))){
         const turns=trimTurns([...history,{role:'user',text:clean(text)},
           {role:'assistant',text:clean(answer),state:'completed'}])
         if(store&&turns.length){
