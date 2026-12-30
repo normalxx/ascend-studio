@@ -329,6 +329,20 @@ async function validateMcp(row) {
   return item
 }
 
+let apiProbe
+async function probeConnection(raw,discover) {
+  const row=connection(raw,discover)
+  const key=credential(row,safeStorage)
+  apiProbe?.controller.abort()
+  const task={id:raw.probeId,controller:new AbortController()}
+  apiProbe=task
+  try {
+    return await (discover ? listModels(row,key,task.controller.signal)
+      : check(row,key,raw.testTools===true,task.controller.signal))
+  } finally {
+    if(apiProbe===task)apiProbe=null
+  }
+}
 function connection(raw, discover = false) {
   const old = data.connections.find((c) => c.id === raw.id)
   if (raw.id && !old) throw Error('连接已移除。')
@@ -803,13 +817,11 @@ const actions = {
     await save()
     return true
   },
-  async probeApi(raw) {
-    const row = connection(raw, true)
-    return listModels(row, credential(row, safeStorage))
-  },
-  async testApi(raw) {
-    const row = connection(raw)
-    return check(row, credential(row, safeStorage))
+  probeApi:raw=>probeConnection(raw,true),
+  testApi:raw=>probeConnection(raw,false),
+  cancelApiProbe({id}) {
+    if (id && apiProbe?.id===id) apiProbe.controller.abort()
+    return true
   },
   async saveApi(raw) {
     idle()
@@ -1257,6 +1269,7 @@ const actions = {
     operation = 'settings'
     try {
       const profile = local ? await readModelProfile(row.path) : null
+      if(effort==='provider' && (local || row.protocol!=='ollama' || !row.local))throw Error('不支持的推理强度。')
       const settings = modelLimits({context,max,autoContinue,effort},local,profile?.limit)
       if (local) {
         const choice = placement ?? row.placement ?? 'auto'
@@ -1931,6 +1944,7 @@ async function startDesktop() {
     event.preventDefault()
     if (quit) return
     quit = true
+    apiProbe?.controller.abort()
     closeDesktop()
     encoder.close()
     comparison?.controller.abort()

@@ -27,13 +27,17 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     explicitMax: !!(profile ?? limits)?.explicitMax,
     autoContinue: (profile ?? limits)?.autoContinue !== false,
     local: profile?.local ?? true,
-    protocol: profile?.protocol ?? 'chat',
+    protocol: profile?.protocol === 'ollama' ? 'chat' : profile?.protocol ?? 'chat',
     builtin: !!active,
     vision:!profile && active?.tuning?.vision===true,
     tokenizer: !profile ? active.endpoint : null,
     modelId: profile?.model ?? 'ascend-local',
     async connect(phase, report, meter, transport) {
-      if (profile) return apiRelay(profile, key, report, meter, transport)
+      if (profile) return apiRelay(profile, key, report, meter, {
+        ...transport,
+        // Scratch, review and verification requests cannot use chat state.
+        memoryScope:phase==='final' && sessionId ? [sessionId,id,cacheScope] : null,
+      })
       if (phase === 'final' || phase === 'verify')
         return createGateway(
           active,

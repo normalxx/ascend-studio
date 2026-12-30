@@ -1,3 +1,4 @@
+import {uniqueJson} from './strict-json.mjs'
 import { md } from '../ui/markdown.mjs'
 import { validArguments } from '../tools/arguments.mjs'
 import { randomUUID } from 'node:crypto'
@@ -125,23 +126,6 @@ export function chatPrompt(body, templateTurns = false, vision = false) {
   append('<|im_start|>assistant\n'+assistantStart)
   if (image) return {text,plain,tools,image,...(templateTurns ? {turns} : {})}
   return {text,plain,tools,...(templateTurns ? {turns} : {})}
-}
-
-// JSON.parse silently keeps the last duplicate key. Reject the whole batch
-// instead, including duplicate keys spelled with JSON escapes.
-function uniqueJson(source) {
-  const parsed = JSON.parse(source)
-  const scopes = []
-  for (const [token] of source.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
-    if (token === '{') scopes.push(new Set())
-    else if (token === '}') scopes.pop()
-    else if (token.endsWith(':')) {
-      const key = JSON.parse(token.slice(0,-1))
-      if (scopes.at(-1).has(key)) throw Error('Duplicate argument')
-      scopes.at(-1).add(key)
-    }
-  }
-  return parsed
 }
 
 function xmlArgs(source, schema) {

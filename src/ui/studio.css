@@ -734,6 +734,8 @@ dialog form {
 }
 dialog p,
 dialog summary,
+.probe-timing summary { cursor:pointer; overflow-wrap:anywhere }
+.probe-timing small { display:block; margin-top:4px }
 #test-result,
 .modal-status {
   font-size: 12px;

@@ -63,6 +63,31 @@ On Windows, discovery checks PATH, common installation folders, global npm locat
 
 Run the compatibility check to distinguish a detected executable from a compatible command. Some clients cannot report login status. CLI tasks run in a temporary folder under the client’s own authentication, permissions and billing. Use a tool-capable API or local model for structured MCP requests.
 
+### Local APIs and tool checks
+
+[Ollama timings, cancellation and a reproducible local agent check](docs/ollama-acceptance.md) · [Using a local Ascend API and conversation prefix reuse](docs/local-api.md)
+
+In **Models & API → Add model connection**, select a preset, check the
+request path, then fetch models or type an ID. The two tests are optional.
+Each makes one short inference request that may be billed. **Test tools**
+checks for a specific structured call and argument, without executing any
+operation. A successful plain reply alone does not establish tool support.
+
+| Preset | Default base URL | Interface |
+| --- | --- | --- |
+| Ascend Studio | `http://127.0.0.1:11440/v1` | Chat Completions |
+| Ollama | `http://127.0.0.1:11434` | Native tags, show and streaming chat |
+| Ollama · OpenAI | `http://127.0.0.1:11434/v1` | Chat Completions |
+| LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions |
+
+Use the port your server actually prints. Start the server separately.
+Native Ollama carries text, tool definitions and tool results. It applies the
+configured context and output ceilings. Studio checks local model metadata
+before forwarding a native request and rejects a remote model reported under
+a local alias. A loopback URL by itself cannot guarantee offline operation.
+Use locally stored weights and disable outbound access on the serving side
+when required. No test runs automatically on save.
+
 ### Check the weather with a local model
 
 Enable the browser tool in the conversation and ask “Will it rain in Shanghai today?” in Auto mode. A tool-capable model can request a lookup. Review the city before approving. Studio sends the city name to the geocoder and the resulting city coordinates to [Open-Meteo](https://open-meteo.com/) for the forecast. The weather service never receives the full conversation. Supply a city if asked. Studio does not infer your location from your IP. Chat mode disables tools. The public endpoint is subject to [Open-Meteo’s noncommercial terms](https://open-meteo.com/en/terms).
