@@ -2179,6 +2179,7 @@ body {
   padding: 3px 6px; font-size: 13px; font-weight: 600; min-height: 26px; border-radius: 7px; }
 #picture-label { overflow-wrap: anywhere; }
 #picture-label[data-external] { color: var(--accent); font-weight: 600; }
+#picture-label[data-blocked] { color: var(--warn); font-weight: 600; }
 #picture-remove { width: 28px; height: 28px; min-height: 0; font-size: 18px; padding: 0; }
 #chat-form:focus-within {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
