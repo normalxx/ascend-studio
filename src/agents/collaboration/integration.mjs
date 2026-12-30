@@ -2,9 +2,9 @@ import { platform } from '../../platform/index.mjs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdir, readdir, mkdtemp, writeFile, rm, stat } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ownedProcess } from '../../core/process.mjs'
-import { projectPath, readProject, applyChange, rollback } from '../../core/project.mjs'
+import { projectPath, readProject, applyChange, rollback, exclusiveEdits } from '../../core/project.mjs'
 import { estimate, limitText } from '../../core/context.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -409,6 +409,11 @@ export async function publishChanges(opts, original, merged, refresh=snapshot) {
     }))
   )
     throw Error('已拒绝合并，工作区未写入。')
+  return exclusiveEdits(workspace,lease=>commitBatch(opts,original,changes,refresh,reviewed,lease))
+}
+
+async function commitBatch(opts,original,changes,refresh,reviewed,lease) {
+  const {workspace,runtime,directory,notify,signal}=opts
   signal.throwIfAborted()
   const current = await refresh(workspace, signal)
   if (
@@ -428,6 +433,7 @@ export async function publishChanges(opts, original, merged, refresh=snapshot) {
           directory: dir,
           ask: async () => true,
           signal,
+          lease,
           expected: original.get(path) ?? null,
         },
         path,
@@ -439,11 +445,14 @@ export async function publishChanges(opts, original, merged, refresh=snapshot) {
     for (const [p, code] of changes)
       if ((await readProject(workspace, p)) !== code)
         throw Error('写入核对失败 · ' + p)
+    // Keep on-disk checks in the same rollback boundary as publication.
+    await opts.validateSaved?.()
+    signal.throwIfAborted()
   } catch (e) {
     const errors = []
     for (const c of saved.reverse())
       try {
-        await rollback(dir, workspace, c.id)
+        await rollback(dir, workspace, c.id, lease)
       } catch (err) {
         errors.push(c.path + ': ' + err.message)
         notify({ type: 'agent:change', change: c })
@@ -455,7 +464,11 @@ export async function publishChanges(opts, original, merged, refresh=snapshot) {
           : '，本轮已回滚。'),
     )
   }
-  for (const change of saved) notify({ type: 'agent:change', change })
+  const batch=saved.length>1?randomUUID():null
+  for (const change of saved) {
+    if(batch)change.batch=batch
+    notify({ type: 'agent:change', change })
+  }
   return {paths:saved.map((c) => c.path),reviewed}
 }
 

@@ -357,6 +357,81 @@ main {
 #chat-form:focus-within {
   border-color: var(--accent);
 }
+.file-refs {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 5px 6px 5px 4px;
+}
+.file-refs[hidden] { display: none }
+.file-ref {
+  position: relative;
+  flex: none;
+}
+.file-ref button.file-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 98px;
+  height: auto;
+  padding: 6px 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.file-symbol, .file-symbol img, .file-symbol svg {
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+}
+.file-name {
+  display: flex;
+  max-width: 100%;
+}
+.file-stem, .file-suffix {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-suffix { flex: none; max-width: 55% }
+.file-range { font-size: 11px; color: var(--accent) }
+.file-ref button.file-open:is(:hover,:focus-visible) {
+  border-color: var(--line);
+  background: var(--selected);
+}
+.file-ref button.file-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--surface);
+}
+.file-ref .file-remove svg { width: 12px; height: 12px }
+@media (hover: hover) {
+  .file-ref:not(:hover,:focus-within) .file-remove { opacity: 0; pointer-events: none }
+}
+.file-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.file-pages input { width: 82px; text-align: center }
+.file-pages .icon:first-child svg { transform: rotate(180deg) }
+.file-pages .primary { margin-left: auto }
+.file-preview pre { max-height: 55vh; margin-bottom: 0 }
+.file-preview h2 { margin: 0; font-size: 15px }
+.file-preview .section-head { align-items: center; gap: 12px }
+.file-preview .icon { flex: none }
 #prompt {
   display: block;
   border: 0;
@@ -2803,6 +2878,15 @@ html[lang=en] .pair > * { min-width:0 }
 #work-dock .desk-empty svg {width:27px;height:27px;color:var(--accent)}
 .desk-empty p {margin:0;font-size:12px}
 .desk-empty + button {margin:0 auto}
+.restore-head {position:sticky;top:0;z-index:1;padding:6px 0;background:var(--surface)}
+.restore-file,.restore-choice {display:flex;align-items:center;gap:9px;overflow-wrap:anywhere;line-height:1.45;cursor:pointer}
+.restore-file strong {flex:1;min-width:0}
+.restore-file input,.restore-choice input {flex:none;width:16px;height:16px;accent-color:var(--accent);margin:0}
+.restore-choice,.restore-later {font-size:12px;margin-top:12px}
+.restore-later summary {cursor:pointer;color:var(--muted)}
+.restore-list .patch {margin-top:6px;max-height:260px;overflow:auto}
+.restore-list label:has(input:focus-visible) {outline:2px solid var(--accent);outline-offset:3px}
+.restore-apply:not(:disabled) {background:var(--accent);color:var(--accent-ink)}
 .desk-card,.desk-turn,.desk-version {border:1px solid var(--line);background:var(--surface);border-radius:15px;padding:14px;margin-top:12px;overflow:hidden}
 .desk-card .desk-row:last-child {border-top:1px solid var(--line);padding-top:11px;margin-top:12px;justify-content:start;flex-wrap:wrap}
 #work-dock .desk-filename,.desk-action,#work-dock .desk-link,#followups .queue-title {
@@ -3066,3 +3150,12 @@ html[lang=en] .pair > * { min-width:0 }
 .desktop-panel li {padding:3px 0;white-space:pre-wrap;unicode-bidi:isolate}
 .desktop-panel li.done {color:var(--accent)}
 .desktop-panel li.done::after {content:' ✓'}
+
+#work-dock .desk-query {align-items:center;flex-wrap:nowrap;gap:4px}
+#work-dock .desk-query .desk-filter {flex:1;min-width:0;margin:0}
+#work-dock .desk-search-modes {gap:3px;flex-wrap:wrap;margin:4px 0 10px}
+#work-dock .desk-search-modes .desk-action {min-height:28px;font-size:12px;padding:3px 8px}
+#work-dock .desk-search-modes .desk-action:not([data-kind]) {margin-inline-start:auto}
+#work-dock .desk-search-info {font-size:12px;line-height:1.6;margin-bottom:6px}
+#work-dock .desk-search-info summary {cursor:pointer}
+#work-dock .desk-search-info .desk-meta {display:block;white-space:normal;overflow-wrap:anywhere}

@@ -1,9 +1,13 @@
 {
   "private": true,
   "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "acorn": "8.19.2",
     "esbuild": "0.25.12",
+    "ignore": "5.3.2",
     "isomorphic-git": "1.45.12",
+    "quickjs-emscripten-core": "0.32.0",
     "unpdf": "1.9.1"
   }
 }

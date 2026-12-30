@@ -1,3 +1,4 @@
+import {checkCommand} from './check-command.mjs'
 // Shared by the composer and the main process. Execution always re-checks
 // the entire request, including restrictions, before opening any connection.
 export const textOnlyRequest = q =>
@@ -117,7 +118,6 @@ export function githubIntent(input, previous) {
 // The model never supplies arbitrary shell fragments or selects the cwd.
 export function projectCheck(text) {
   if (textOnlyRequest(text) || forbidsNetwork(text) || forbidsWrites(text)) return
-  const m=String(text).trim().match(/^(?:(?:请|帮我|麻烦|在当前项目中?|在工作区中?|本地|直接|please)\s*)*(?:(?:运行|执行|跑|run)\s*(?:一次|一下|下)?\s*)?\x60?npm\s+(test|run\s+(?:test|lint|build|check|typecheck|test:unit|test:integration))\x60?(?:\s*[,，并]?\s*(?:并)?(?:告诉我|汇报|查看|检查|report)?(?:测试)?结果)?[。.！!]?$/i)
-  if (!m) return
-  return m[1].toLowerCase().replace(/^run\s+/,'')
+  const plan=checkCommand(text)
+  return plan?.script??plan?.command
 }

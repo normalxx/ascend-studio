@@ -173,8 +173,21 @@ async function handle(worker,req,res,salt,grants) {
   if (req.method==='POST' && route==='/apply-template' && worker.count) {
     const control = new AbortController()
     res.once('close',()=>{if(!res.writableEnded) control.abort()})
-    const tokens = await worker.count(await readBody(req),control.signal)
-    return json(res,{ascend_token_count:tokens})
+    const body=await readBody(req)
+    const tokens=await worker.count(body,control.signal)
+    const result={ascend_token_count:tokens}
+    // Measure the serialized cost including separators and call instructions.
+    // The comparison is tokenizer-only. It does not run the model or touch KV.
+    if(body.ascend_measure_tools===true && body.tools?.length && body.tool_choice!=='none'){
+      try{
+        const plain=await worker.count({...body,tools:[]},control.signal)
+        if(Number.isSafeInteger(plain)&&plain>0&&plain<tokens){
+          result.ascend_tool_tokens=tokens-plain
+          if(worker.info?.architecture?.startsWith('qwen'))result.ascend_fixed_tool_prefix=true
+        }
+      }catch{control.signal.throwIfAborted()}
+    }
+    return json(res,result)
   }
   if (req.method!=='POST'|| !['/v1/chat/completions','/v1/responses'].includes(route))
     return json(res,{error:{message:'Unknown route'}},404)

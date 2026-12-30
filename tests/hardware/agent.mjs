@@ -24,7 +24,7 @@ await once(server,'listening')
 let pool
 async function turn(q,policy,options={}) {
   let text='',flow,requests=0
-  const calls=[]
+  const calls=[],catalog=[],hits=[]
   const client=openUnified({pool,runtime,directory:root,workspace:root,question:q,
     policy,localOnly:true,budget:10,width:2,servers:[],...options,
     notify:e=>{
@@ -32,10 +32,18 @@ async function turn(q,policy,options={}) {
       if (e.type==='agent:flow') flow=e.flow
       if (e.type==='agent:request') requests=e.count
       if (e.type==='agent:tool' && e.status!=='running') {
-        calls.push(e.name)
+        // A local arithmetic correction is a check, never a model dispatch.
+        if(e.status==='completed' && e.args!=null)calls.push(e.name)
         console.log(e.name,e.status,e.args?.slice(0,124),e.message?.slice(0,320))
       }
-      if (e.type==='agent:catalog') console.log('MCP',e.selected,e.total,e.tokens)
+      if(e.type==='agent:catalog'){
+        catalog.push(e)
+        console.log('MCP',JSON.stringify(e))
+      }
+      if(e.type==='kv:memory'){
+        hits.push(e)
+        console.log('KV',e.matched_tokens,e.prompt_tokens)
+      }
     },
     ask:r=>r.title==='MCP · browser / browser_snapshot' ||
       (r.title==='MCP · browser / browser_click' && /^e\d+$/.test(JSON.parse(r.detail).target))})
@@ -44,7 +52,7 @@ async function turn(q,policy,options={}) {
     console.log(output.status,requests,JSON.stringify(flow.tasks.map(t=>[t.title,t.model,t.status])),
       'peak',flow.peak,text.slice(-650))
     assert.equal(output.status,'completed')
-    return {text,flow,calls}
+    return {text,flow,calls,catalog,hits}
   } finally {await client.close()}
 }
 try {
@@ -63,11 +71,20 @@ try {
   const opened=await panel.client.callTool({name:'browser_navigate',arguments:{url:'http://127.0.0.1:'+server.address().port}},panel.options)
   assert.ok(!opened.isError)
   await panel.release()
-  const {text,calls}=await turn('读取当前已打开的浏览器页面快照，点击“核对金额”按钮，再读取页面快照。根据页面显示的商品数量、单价、优惠和运费算出应付金额。最后只写算式和结果。','research',
+  const {text,calls,catalog,hits}=await turn('读取当前已打开的浏览器页面快照，点击“核对金额”按钮，再读取页面快照。根据页面显示的商品数量、单价、优惠和运费算出应付金额。最后只写算式和结果。','research',
     {servers:[row],browserSession:connect})
+  assert.ok(catalog.length>=2)
+  for(const e of catalog){
+    assert.ok(e.selected>0&&e.selected<e.total&&e.tokens>0&&e.measured>0)
+    assert.ok(['prefix','tokenizer'].includes(e.source))
+  }
+  assert.equal(catalog[0].source,'tokenizer')
+  assert.ok(catalog.slice(1).some(e=>e.source==='prefix'))
+  assert.ok(hits.some(e=>e.matched_tokens>0 && e.matched_tokens<e.prompt_tokens))
   const clicked=calls.indexOf('browser_click')
   assert.ok(calls.indexOf('browser_snapshot')>=0 && calls.indexOf('browser_snapshot')<clicked)
   assert.ok(calls.lastIndexOf('browser_snapshot')>clicked)
+  assert.equal(calls.filter(name=>name==='browser_click').length,1)
   assert.ok(calls.includes('calculate'))
   assert.ok(text.includes('243'))
   console.log('PASS real local agent, browser panel to conversation, order total')

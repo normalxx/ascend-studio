@@ -53,13 +53,27 @@ const test=(overrides={})=>projectCheckRun({runtime,workspace,
   question:'帮我跑 npm test',policy:'auto',notify:e=>events.push(e),ask:async()=>true,...overrides})
 try {
   assert.equal(scriptEnvironment(runtime,{PRIVATE:'secret'}).PRIVATE,undefined)
-  await pkg({test:'node check.cjs'})
+  for(const hidden of ['echo API_KEY=example-private','echo example\u200bname','echo \x1b[32mok','x'.repeat(8100)]){
+    await pkg({pretest:hidden,test:'node check.cjs'})
+    let prompts=0
+    const blocked=test({ask:async()=>{prompts++;return false}})
+    try{
+      assert.equal((await blocked.run()).status,'partial')
+      assert.equal(prompts,0)
+      assert.doesNotMatch(JSON.stringify(events),/example-private/)
+    }finally{await blocked.close()}
+  }
+  await pkg({pretest:'node -v',test:'node check.cjs',posttest:'node -v'})
   await writeFile(join(workspace,'check.cjs'),"console.log('RESULT-OK')")
   assert.equal((await test({access:'read'}).run()).status,'partial')
   assert.equal((await test({offline:true}).run()).status,'partial')
   assert.equal((await test({ask:()=>false}).run()).status,'partial')
   assert.equal(events.filter(e=>e.type==='agent:tool').length,0)
-  const first=test()
+  const first=test({ask:async request=>{
+    assert.ok(request.projectCheck)
+    assert.match(request.detail,/pretest  node -v\ntest  node check.cjs\nposttest  node -v/)
+    return true
+  }})
   assert.equal((await first.run()).status,'completed')
   await first.close()
   assert.match(events.find(e=>e.delta?.includes('RESULT-OK')).delta,/退出码 0/)

@@ -7,7 +7,9 @@ import fs from 'node:fs'
 import { readFile, stat, realpath, lstat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { projectPath, readProject, browse, search } from '../core/project.mjs'
+import { projectPath, readProject, browse } from '../core/project.mjs'
+import { ProjectIndex, compactMatches } from '../core/navigation.mjs'
+import {ledgerPage} from '../core/ledger.mjs'
 import { maskSecrets } from '../core/privacy.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const rt = resolve(process.argv[2])
@@ -21,6 +23,7 @@ const {
   getDocumentProxy,
 } = require(join(rt, 'studio-tools/tools.cjs'))
 const root = await realpath('.')
+const navigation = new ProjectIndex(root,rt)
 const tools = new Map()
 function add(name, description, fields, fn) {
   const properties = {},
@@ -33,7 +36,8 @@ function add(name, description, fields, fn) {
       : {
           type: 'string',
           minLength: 1,
-          maxLength: k === 'text' ? 24000 : k === 'expression' ? 300 : 4000,
+          maxLength: k === 'text' ? 24000 : k === 'expression' ? 300 :
+            k==='query' && ['find_files','text_search','find_symbols'].includes(name) ? 512 : 4000,
         }
     if (['path', 'other'].includes(k))
       properties[k].description = 'Workspace relative path'
@@ -111,14 +115,8 @@ async function walk(a) {
 add('file_tree', '工作区文件树，最多扫描 2000 件', 'path?' + lines, async (a) =>
   take(a, await walk(a)),
 )
-add('find_files', '按名称或扩展名查找文件', 'query path?' + lines, async (a) =>
-  take(
-    a,
-    (await walk(a)).filter((s) =>
-      s.toLowerCase().includes(a.query.toLowerCase()),
-    ),
-  ),
-)
+add('find_files', '按名称或扩展名查找文件', 'query path?' + lines, async (a,signal) =>
+  (await navigation.query({limit:30,...a,kind:'file'},signal)).matches.map(m=>m.path))
 add('file_info', '文件大小与修改时间', 'path', async (a) => {
   const s = await stat(await projectPath(root, a.path))
   return { bytes: s.size, modified: s.mtime, directory: s.isDirectory() }
@@ -142,7 +140,10 @@ add('read_lines', '按行分页读取文本', 'path' + lines, async (a) =>
 add('tail', '读取日志或文本末尾', 'path limit?', async (a) =>
   (await txt(a)).split(/\r?\n/).slice(-(a.limit || 30)),
 )
-add('text_search', '全文搜索工作区代码', 'query', (a) => search(root, a.query))
+add('text_search', '全文搜索工作区代码', 'query path?' + lines, async (a,signal) =>
+  compactMatches(await navigation.query(a,signal)))
+add('find_symbols', '按名称查找代码中的定义位置', 'query path?' + lines, async (a,signal) =>
+  compactMatches(await navigation.query({...a,kind:'symbol'},signal)))
 add('text_stats', '文本字符、行数、单词和字节统计', 'path', async (a) => {
   const t = await txt(a)
   return {
@@ -273,6 +274,9 @@ add('url_parse', '解析 URL 的域名、路径与查询参数，不联网', 'ur
   const u = new URL(a.url)
   return { origin: u.origin, path: u.pathname, parameters: [...u.searchParams] }
 })
+add('csv_reconcile',
+  '对账两份单一币种的 CSV / TSV。Reconcile ledgers by exact ID and amount. Other columns default to key and amount. Returns totals and exception rows with source lines.',
+  'path other key amount otherKey? otherAmount? start? limit?',(a,signal)=>ledgerPage(root,a,signal))
 for (const [name, label, args] of [
   ['calculate', '数学表达式计算', 'expression'],
   ['csv_columns', '读取 CSV 或 TSV 表头', 'path'],
@@ -448,7 +452,7 @@ function textBlock(text) {
 const content = (text) => [
   textBlock(text),
 ]
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+server.setRequestHandler(CallToolRequestSchema, async ({ params }, {signal}) => {
   try {
     const tool = tools.get(params.name)
     if (!tool) throw Error('未知工具')
@@ -466,7 +470,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       )
         throw Error('参数不合规 ' + k)
     }
-    const value = await tool.fn(a)
+    const value = await tool.fn(a,signal)
     return {
       content: content(
         typeof value === 'string' ? value : JSON.stringify(value ?? null),

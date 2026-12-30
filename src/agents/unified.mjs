@@ -60,12 +60,21 @@ export function member({ id, profile, key, active, limits, sessionId, preference
   }
 }
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
+import {testRequest,projectRequest} from '../core/test-cases.mjs'
+import {ledgerRequest,ledgerTask,ledgerExplanation} from './ledger-task.mjs'
+import {repairCommand} from '../core/check-command.mjs'
+import {repairFromCheck} from './repair-project.mjs'
+import {checkedProject} from './checked-project.mjs'
+import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
 
 export function toolsFor(q, history = []) {
-  if (textOnlyRequest(q)) return 'chat'
+  if (textOnlyRequest(q)||ledgerExplanation(q)) return 'chat'
   if (githubIntent(q,history.at(-1)?.github)) return 'research'
   if (forbidsWrites(q)) return 'plan'
+  if (repairCommand(q)) return 'build'
+  const ledger=ledgerRequest(q)
+  if(ledger)return ledger.outputs.length?'build':'plan'
   if (/(?:帮我|请)?(?:跑|执行|运行)\s*(?:npm|pnpm|yarn|pytest|cargo|go test|node|python)\b/i.test(q)) return 'build'
   // A standalone page requested as a deliverable is a local write.
   if (standalone(q)||reactRequest(q)) return 'build'
@@ -263,6 +272,7 @@ export function openUnified(o) {
   const standby=o.standby?.local && !o.standby.account ? o.standby : null
   const gate=transferGate({pool:standby ? [...pool,standby] : pool,signal,flow,publish,ask,localOnly:o.localOnly,access:o.access})
   const local=()=>pool.find(m=>m.local && !m.account) ?? standby
+  let scopedReview,unverifiedEdit=false
   let restricted=o.access==='read', offline=!!o.offline
   const failures=new Set()
   const localHistory=historyFor(history,o.useMemory!==false)
@@ -385,7 +395,7 @@ export function openUnified(o) {
       if (e.type==='agent:tool' || main && e.type==='agent:delta' && e.delta) progress.started=true
       if (main && e.type==='agent:tool') {
         const key=e.name+'|'+(e.args??'')
-        if (e.status==='failed') failures.add(key)
+        if (e.status==='failed' && !e.discardedCandidate) failures.add(key)
         if (e.status==='completed') failures.delete(key)
       }
       if (
@@ -481,6 +491,8 @@ export function openUnified(o) {
         question: o.question ?? input,
         history: main ? chosenHistory : [],
         access:o.access,restricted,offline,browserSession:main?o.browserSession:null,
+        scopedReview:main && !native && scopedReview,
+        localEdit:main && !native && m.local && !m.account && !restricted,
         mode: opts.mode ?? 'chat',
         budget: opts.limit ?? Math.max(1, budget - spent),
         notify: report,
@@ -515,7 +527,10 @@ export function openUnified(o) {
         failures.add('declined')
         return text.trim()
       }
-      if (result.status !== 'completed') throw Error(result.error || '任务中断')
+      if (main && options.localEdit && result.status==='partial' && result.unverifiedEdit) {
+        unverifiedEdit=true
+        flow.warnings.push('本轮没有完成可核对的修改，请查看工具记录。')
+      } else if (result.status !== 'completed') throw Error(result.error || '任务中断')
       if (!main && !text.trim()) throw Error('未返回可用结果')
       return text.trim()
     } catch (e) {
@@ -585,7 +600,7 @@ export function openUnified(o) {
     }
     const output = await execute(input)
     if (
-      !primary.account && o.autoMemory === true &&
+      !primary.account && !output.privateReport && o.autoMemory === true &&
       output.status === 'completed' &&
       o.memories &&
       !signal.aborted
@@ -633,6 +648,7 @@ export function openUnified(o) {
   async function execute(input) {
     const q = o.question ?? input
     offline ||= forbidsNetwork(q)
+    scopedReview=!restricted && (policy==='auto' || policy==='build') && functionReview(q)
     restricted ||= forbidsWrites(q)
     if (offline || localInference(q) || o.localOnly) {
       const allowed=pool.filter(m=>m.local && (!offline || m.builtin))
@@ -645,8 +661,9 @@ export function openUnified(o) {
     }
     if (!primary) throw Error('没有可用的模型。')
     let effective = policy === 'auto' ? toolsFor(q, history) :
-      textOnlyRequest(q) ? 'chat' : policy
+      textOnlyRequest(q)||ledgerExplanation(q) ? 'chat' : policy
     if (restricted && effective==='build') effective='plan'
+    if (scopedReview && effective==='plan') effective='build'
     if (offline && effective==='research') effective='plan'
     flow.permissions = effective
     if (primary.account && effective!=='chat' && !projectIntent(q,effective)) {
@@ -662,8 +679,49 @@ export function openUnified(o) {
       flow.answeredBy=primary.model
     }
     const independent=independentReview(q)
+    const ledger=!independent && effective!=='chat' && primary.local && !primary.account && ledgerRequest(q)
+    if(ledger){
+      flow.phase='direct'
+      flow.answeredBy=primary.model
+      flow.answerService=primary.service
+      flow.privateContext=true
+      publish()
+      try{
+        const result=await ledgerTask({...o,question:q,mode:effective,primary,notify,ask,
+          restricted,signal,remaining:()=>budget-spent,
+          generate:(system,input)=>invoke(primary,'develop',input,{system,mode:'chat',limit:1,max:256}),
+        },ledger)
+        flow.phase=result.status
+        return {...result,privateReport:true}
+      }catch(error){
+        flow.phase=signal.aborted?'interrupted':'failed'
+        throw error
+      }finally{publish()}
+    }
+    const commandRepair=repairCommand(q)
+    if(commandRepair){
+      flow.kind='project'
+      flow.phase='direct'
+      flow.privateContext=true
+      publish()
+      try{
+        const result=await repairFromCheck({...o,question:q,flow,publish,signal,primary,notify,ask,offline,
+          restricted:restricted || independent || !['auto','build'].includes(policy),
+          remaining:()=>budget-spent,
+          generate:(m,system,input,task)=>invoke(m,'develop',input,{system,task,mode:'chat',limit:1}),
+        },commandRepair)
+        flow.phase=result.status
+        return result
+      }catch(error){
+        flow.phase=signal.aborted?'interrupted':'failed'
+        throw error
+      }finally{publish()}
+    }
+    const localRepair=!independent && !restricted && effective==='build' && primary.local && !primary.account
+    const project=localRepair && projectRequest(q)
+    const checked=project || localRepair && testRequest(q)
     const team =
-      needsTeam(q) &&
+      !checked && needsTeam(q) &&
       budget >= 4 &&
       primary.context - primary.max > estimate(input) + 1650
     if (independent && (!team || new Set(pool.map(identity)).size<2)) {
@@ -745,7 +803,7 @@ export function openUnified(o) {
     flow.privateContext = memories.some((m) => !m.shared) ||
       privateAllowed && localHistory.some(m=>!m.localOnly && m.privateContext)
     flow.phase = team ? 'planning' : 'direct'
-    if (!team && needsTeam(q))
+    if (!team && !checked && needsTeam(q))
       flow.warnings.push(primary.local?'本轮由本机独立回答 · 上下文或预算不足。':'本轮由主模型独立回答 · 上下文或预算不足。')
     publish()
     try {
@@ -776,7 +834,18 @@ export function openUnified(o) {
         delete flow.kind
         delete flow.plan
       }
-      if (!offline && !restricted && projectIntent(q, effective) && o.parallelEdits !== false) {
+      if(project){
+        flow.kind='project'
+        const result=await checkedProject({...o,question:q,flow,publish,signal,primary,notify,ask,
+          width,identity,lanes:authorsPool.filter(gate.available),
+          parallel:o.parallelEdits!==false && /并行|分工|协作|并发|多模型|\b(?:parallel|concurrently|collaborate)\b/i.test(q),
+          remaining:()=>budget-spent,
+          generate:(m,system,input,task)=>invoke(m,'develop',input,{system,task,mode:'chat',limit:1}),
+        },project)
+        flow.phase=result.status
+        return result
+      }
+      if (!checked && !offline && !restricted && projectIntent(q, effective) && o.parallelEdits !== false) {
         return await develop({
           ...o,
           pool:authorsPool,
@@ -1026,7 +1095,7 @@ export function openUnified(o) {
         t.status==='completed' && completedBy.has(t) && completedBy.get(t)!==finalIdentity))
       if (unchecked) flow.warnings.push('独立复核未完成。')
       if (failures.size) flow.warnings.push('有操作未成功或被拒绝，请核对工具记录。')
-      flow.phase = missing || failures.size || unchecked ? 'partial' : 'completed'
+      flow.phase = missing || unverifiedEdit || failures.size || unchecked ? 'partial' : 'completed'
       return {status:flow.phase}
     } catch (e) {
       flow.phase = signal.aborted ? 'interrupted' : 'failed'

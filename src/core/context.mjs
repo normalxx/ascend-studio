@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash,randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 
 // Estimate conservatively for code, Chinese and JSON. The actual provider usage is tracked separately.
@@ -401,7 +401,20 @@ export function safeMemoryText(text) {
 }
 
 // Only use the private, owned Ascend Core server. No extra requests to a configured API.
-export async function countPrompt(origin, payload, signal) {
+// Keep only the most recent prefix digest and count in the current agent.
+// No original tool definitions or messages enter the diagnostics.
+export async function countPrompt(origin, payload, signal, meter) {
+  const track=!!(meter && payload.tools?.length)
+  const first=payload.messages?.[0]
+  const key=track?createHash('sha256').update(JSON.stringify([origin,
+    first?.role==='system'?first:null,payload.tools])).digest('hex'):null
+  const reuse=track && meter.key===key
+  if(meter){
+    delete meter.overflow
+    delete meter.measured
+    delete meter.source
+    if(!reuse)delete meter.key
+  }
   const post = async (route, body) => {
     const r = await fetch(origin + route, {
       method: 'POST',
@@ -411,17 +424,29 @@ export async function countPrompt(origin, payload, signal) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
     })
     if (!r.ok) {
-      await r.body?.cancel()
+      if(meter && r.status===400 && route==='/apply-template'){
+        const data=await r.json().catch(()=>null)
+        if(contextFailure(data?.error?.message))meter.overflow=true
+      }else await r.body?.cancel()
       throw Error('tokenizer unavailable')
     }
     return r.json()
   }
   try {
-    const { prompt, ascend_token_count } = await post('/apply-template', {
+    const {prompt,ascend_token_count:n,ascend_tool_tokens:cost,ascend_fixed_tool_prefix:fixed}=await post('/apply-template', {
+      ...(track&&!reuse?{ascend_measure_tools:true}:{}),
       messages: payload.messages,
       ...(payload.tools?.length ? { tools: payload.tools } : {}),
     })
-    if (Number.isSafeInteger(ascend_token_count) && ascend_token_count>0) return ascend_token_count
+    if(Number.isSafeInteger(n)&&n>0){
+      const delta=reuse?meter.count:cost
+      if(track && Number.isSafeInteger(delta)&&delta>0&&delta<n){
+        meter.measured=delta
+        meter.source=reuse?'prefix':'tokenizer'
+        if(fixed===true){ meter.key=key;meter.count=delta }
+      }
+      return n
+    }
     if (typeof prompt !== 'string') return null
     const { tokens } = await post('/tokenize', {
       content: prompt,

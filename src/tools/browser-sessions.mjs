@@ -21,6 +21,10 @@ export class BrowserSessions {
     const fingerprint=JSON.stringify([row.command,args,workspace])
     if (output && args[output]) args[output]=join(args[output],createHash('sha256').update(id).digest('hex').slice(0,24))
     let item=this.rows.get(id)
+    if(item && !item.refs && (await item.promise.catch(()=>null))?.revisions?.closed){
+      await this.reset(id)
+      item=undefined
+    }
     if (item && item.fingerprint!==fingerprint) {
       await this.reset(id)
       item=undefined
@@ -50,6 +54,7 @@ export class BrowserSessions {
       released=true
       item.last=Date.now()
       if (--item.refs===0 && this.rows.get(id)===item) {
+        if(session.revisions?.closed)return this.reset(id)
         item.timer=setTimeout(()=>{if(this.rows.get(id)===item && !item.refs) void this.reset(id)},this.idleMs)
         item.timer.unref()
       }

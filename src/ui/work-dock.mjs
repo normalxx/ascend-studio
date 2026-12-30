@@ -1,6 +1,7 @@
 import {cacheLines} from '../core/cache.mjs'
 import {readLabel,readLink} from './read-link.mjs'
 import {rankTools} from '../core/tool-search.mjs'
+import {toolLabel,failedChecks} from './tool-label.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
 import {uniqueJson} from '../models/strict-json.mjs'
@@ -81,9 +82,9 @@ function documentPreview(el,md,path,text) {
   return node
 }
 
-// Only a deliberate choice inserts file text. Typing lists workspace names locally.
-function setupReferences(ui, openFile) {
-  const {el,icon,button,current,invoke,toast}=ui
+// Typing lists names locally. Only an explicit selection captures file contents.
+function setupReferences(ui) {
+  const {el,icon,button,current,invoke}=ui
   const input=$('prompt'), list=el('div','')
   list.id='file-hints'
   list.popover='manual'
@@ -143,17 +144,10 @@ function setupReferences(ui, openFile) {
       let snippet='@'+path
       if(!name.endsWith('/')){
         loading=true
-        const file=await invoke('inspectWorkspace',{id:s.id,mode:'text',path})
+        const file=await invoke('inspectWorkspace',{id:s.id,mode:'reference',path})
         if(!valid())return
-        if(!file || file.text.length>16000){
-          hide()
-          if(file){
-            toast(t('文件较长，请在右侧选中片段后引用。','Select a shorter excerpt in the panel.'))
-            openFile(path)
-          }
-          return
-        }
-        snippet=t('参考文件 ','Reference file ')+diagnostic(path)+'\n'+file.text+'\n'
+        if(!file || !ui.references.add([file])){hide();return}
+        snippet=''
       }
       hide()
       input.setRangeText(snippet,start,end,'end')
@@ -170,7 +164,7 @@ function setupReferences(ui, openFile) {
       b.append(icon(name.endsWith('/')?'Folder':'FileText'),el('span','path',diagnostic(name)))
       return b
     })
-    list.replaceChildren(el('div','',t('引用到草稿 · 选择后可编辑','Add to draft · Edit before sending')),...items)
+    list.replaceChildren(el('div','',t('引用到草稿 · 点击文件图标可预览','Add to draft · Click a file icon to preview')),...items)
     place()
     list.showPopover()
     highlight(0)
@@ -200,11 +194,8 @@ export function createDock(ui) {
     testTool,serverLabel,getState,current}=ui
   const panel=$('work-dock'),toggle=$('dock-toggle'),content=$('dock-content')
   const queue=$('followups')
-  const clearReference=setupReferences(ui,path=>{
-    select('files')
-    void inspect(path,latest.find(it=>it.c.path===path))
-  })
-  let toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
+  const clearReference=setupReferences(ui)
+  let fileSearch,toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
   let latest=[], queueKey='', timelineKey='', resultKey='', toolCatalog=null
   const valid=id=>id===version && owner===current()?.id && !panel.hidden
   const row=(...nodes)=>{
@@ -226,9 +217,19 @@ export function createDock(ui) {
   }
   function goBack() {
     picked=null
-    select(tab)
+    if(tab==='files' && fileSearch?.owner===owner){
+      const previous=fileSearch
+      fileSearch=null
+      void folder(previous.path,previous)
+    }else select(tab)
+  }
+  function releaseSearch() {
+    if(owner && tab==='files' && !panel.hidden)
+      void invoke('inspectWorkspace',{id:owner,mode:'release'}).catch(()=>{})
+    fileSearch=null
   }
   function close() {
+    releaseSearch()
     version++
     panel.hidden=true
     toggle.setAttribute('aria-expanded','false')
@@ -241,6 +242,8 @@ export function createDock(ui) {
   function select(key,path) {
     toolPath=path
     if (!current()) return
+    if (key!=='files') releaseSearch()
+    fileSearch=null
     tab=key
     picked=null
     version++
@@ -347,16 +350,52 @@ export function createDock(ui) {
     field.maxLength=160
     return field
   }
-  async function folder(path) {
+  async function folder(path,previous) {
     const request=++version
     dir=path
-    const field=filterField(t('过滤文件名，回车搜索全文','Filter names, Enter to search text'))
+    let kind=previous?.kind ?? 'text', global=previous?.global ?? !path
+    const field=filterField(t('输入关键词，回车搜索','Type a query and press Enter'))
+    field.value=previous?.query ?? ''
     const list=el('div','desk-list')
     const up=()=>folder(path.replace(/[^/]+\/$/,''))
     const header=row(path?ico('ArrowUp',t('返回上级','Up one folder'),up):icon('Folder'),
       el('strong','path',diagnostic(path || t('工作区','Workspace'))),
       ico('RefreshCw',t('刷新','Refresh'),()=>folder(dir)))
-    content.replaceChildren(header,field,list)
+    const modes=row()
+    modes.classList.add('desk-search-modes')
+    const scope=path?button('',()=>{
+      global=!global
+      sync()
+      if(field.value.trim())void find()
+    },'desk-action'):null
+    const kinds=[['text',t('全文','Text')],['file',t('文件名','Files')],['symbol',t('定义','Symbols')]]
+    for(const [id,name] of kinds) {
+      const b=button(name,()=>{
+        kind=id
+        sync()
+        if(field.value.trim())void find()
+        else field.focus()
+      },'desk-action')
+      b.dataset.kind=id
+      modes.append(b)
+    }
+    if(scope)modes.append(scope)
+    function sync() {
+      for(const b of modes.querySelectorAll('[data-kind]')){
+        b.classList.toggle('active',b.dataset.kind===kind)
+        b.setAttribute('aria-pressed',String(b.dataset.kind===kind))
+      }
+      if(scope) {
+        scope.textContent=global?t('整个工作区','Workspace'):t('当前目录','This folder')
+        scope.title=t('切换搜索范围','Switch search scope')
+        scope.setAttribute('aria-pressed',String(global))
+      }
+    }
+    sync()
+    const search=ico('Search',t('搜索','Search'),()=>find())
+    const input=row(field,search)
+    input.classList.add('desk-query')
+    content.replaceChildren(header,input,modes,list)
     let entries=[],searchId=0
     function draw() {
       searchId++
@@ -365,32 +404,143 @@ export function createDock(ui) {
       list.replaceChildren(...rows.map(name=>name.endsWith('/')?
         action('Folder',diagnostic(name.slice(0,-1)),()=>folder(path+name),'desk-link'):
         fileLink(path+name,name)))
-      if(!rows.length)list.append(label(q?t('回车搜索整个工作区','Enter to search the workspace'):t('没有可显示的文件','No files to show')))
+      if(!rows.length)list.append(label(q?t('回车搜索子目录','Press Enter to include subfolders'):t('没有可显示的文件','No files to show')))
       if(entries.length===500)list.append(label(t('只显示前 500 项','Showing the first 500 entries')))
     }
     field.oninput=()=>{delete field.dataset.searching;draw()}
-    field.onkeydown=async e=>{
-      if (e.key!=='Enter'||e.isComposing||!field.value.trim())return
+    field.onkeydown=e=>{
+      if(e.key!=='Enter'||e.isComposing)return
       e.preventDefault()
+      void find()
+    }
+    async function find(start=1) {
+      const query=field.value.trim()
+      if(!query)return field.focus()
       field.dataset.searching='true'
       const ticket=++searchId
       list.replaceChildren(label(t('搜索中…','Searching…')))
-      const reply=await invoke('inspectWorkspace',{id:owner,mode:'search',query:field.value})
+      const reply=await invoke('inspectWorkspace',{id:owner,mode:'search',query,kind,start,path:global?'.':path})
       if(!valid(request)||ticket!==searchId)return
-      if(!reply){draw();return}
-      list.replaceChildren(label(reply.matches.length+t(' 处匹配',' matches')+
-        (reply.limited?t(' · 已达到搜索上限',' · Search limit reached'):'')))
-      for (const hit of reply.matches) {
-        const b=fileLink(hit.path,hit.path+' · '+hit.line,hit.line)
-        b.append(el('small','',hit.text))
+      if(!reply){delete field.dataset.searching;draw();return}
+      const skipped=Object.entries(reply.excluded)
+      const summary=el('details','desk-search-info')
+      const end=start+reply.matches.length-1
+      const range=reply.matches.length?start+'–'+end:'0'
+      summary.append(el('summary','',range+t(' 处匹配',' matches')+' · '+reply.filesChecked+t(' 个文件',' files')))
+      const reasons={
+        ignored:t('忽略规则','Ignore rules'),protected:t('受保护','Protected'),generated:t('构建目录','Build folders'),
+        links:t('链接','Links'),large:t('超过 256 KiB','Over 256 KiB'),nonSource:t('其他格式','Other formats'),
+        binary:t('二进制或编码不符','Binary or non-UTF-8'),budget:t('达到扫描预算','Scan budget'),
+        changed:t('扫描中有改动','Changed during scan'),rules:t('无法读取忽略规则','Unreadable ignore rules'),
+        unavailable:t('不可读取','Unavailable')
+      }
+      summary.append(label(t('本次解析 ','Parsed ')+reply.parsed+t('，复用 ',' · Reused ')+reply.reused))
+      if(skipped.length)summary.append(label(t('跳过 ','Skipped ')+skipped.map(([k,n])=>(reasons[k]??k)+' '+n).join(' · ')))
+      list.replaceChildren(summary)
+      if(reply.limited)list.append(label(t('结果不完整，请进入子目录后再搜。','Partial results. Search within a subfolder.')))
+      if(kind==='symbol')list.append(label(t('定义按代码行识别，可用全文搜索核对。','Line-based declarations. Check Text for other uses.')))
+      for(const hit of reply.matches) {
+        const b=fileLink(hit.path,hit.path+(hit.line?' · '+hit.line:''),hit.line)
+        if(hit.text)b.append(el('small','',hit.text))
+        b.addEventListener('click',()=>{fileSearch={owner,path,kind,global,query,start}},{capture:true})
         list.append(b)
       }
+      const back=start>1&&button(t('上一页','Previous'),()=>find(Math.max(1,start-40)),'desk-action')
+      const next=reply.nextStart&&button(t('下一页','Next'),()=>find(reply.nextStart),'desk-action')
+      if(back||next)list.append(row(back,next))
     }
-    list.append(label(t('正在读取…','Loading…')))
+    if(previous)void find(previous.start)
+    else list.append(label(t('正在读取…','Loading…')))
     const data=await invoke('inspectWorkspace',{id:owner,mode:'list',path:path||'.'})
     if(!valid(request))return
     entries=(data??[]).sort((a,b)=>Number(b.endsWith('/'))-Number(a.endsWith('/'))||a.localeCompare(b))
     if(!field.dataset.searching)draw()
+  }
+  async function reviewUndo(m,c,item,group) {
+    const ticket=++version,query={id:owner,messageId:m.id,changeId:c.id,group}
+    const preview=await invoke('previewUndo',query)
+    if(!preview||!valid(ticket))return
+    const back=ico('ArrowRight',t('返回变更','Back to changes'),()=>inspect(c.path,item,'diff',undefined,c.id))
+    back.classList.add('desk-back')
+    const choices=[]
+    const changed=preview.files.some(f=>f.external)
+    const title=t('撤销预览','Review undo')
+    const apply=action('Undo2',t('撤销所选','Undo selected'),()=>{
+      const selection=preview.files.map(file=>({id:file.id,indices:choices
+        .filter(p=>p.file===file&&p.box.checked&&!p.box.disabled).map(p=>p.index)})).filter(r=>r.indices.length)
+      if(!selection.length||getState().running||!valid(ticket))return
+      const names=preview.files.filter(f=>selection.some(x=>x.id===f.id))
+        .map(f=>(f.created?t('删除 ','Delete '):t('还原 ','Restore '))+f.path)
+      confirmAction(t('确认撤销所选修改','Undo selected changes?'),names.join('\n'),async()=>{
+        if(!valid(ticket))return
+        apply.disabled=true
+        const ok=await invoke('undoChange',{...query,proof:preview.proof,selection})
+        if(ok){
+          toast(t('已撤销所选修改','Selected changes undone'))
+          if(owner===query.id&&innerWidth<1200&&tab==='results')close()
+          else if(valid(ticket))goBack()
+        } else if(valid(ticket))goBack()
+      })
+    })
+    apply.classList.add('restore-apply')
+    const count=label('')
+    const sync=()=>{
+      const n=choices.filter(p=>p.box.checked&&!p.box.disabled).length
+      apply.disabled=!n||!!getState().running
+      count.textContent=n+'/'+choices.length
+      count.setAttribute('aria-label',count.textContent+t(' 处已选',' selected'))
+      count.setAttribute('aria-live','polite')
+    }
+    const panel=el('div','restore-list')
+    for(const file of preview.files){
+      const card=el('section','desk-card')
+      const boxes=[]
+      const toggle=el('input')
+      toggle.type='checkbox'
+      toggle.setAttribute('aria-label',t('选择文件 ','Select file ')+file.path)
+      const heading=el('label','restore-file')
+      heading.append(toggle,el('strong','',file.path),label(file.created?t('将删除','Delete'):t('还原','Restore')))
+      card.append(heading)
+      const update=()=>{
+        const available=boxes.filter(b=>!b.disabled)
+        toggle.disabled=!available.length
+        toggle.checked=!!available.length&&available.every(b=>b.checked)
+        toggle.indeterminate=!toggle.checked&&available.some(b=>b.checked)
+        sync()
+      }
+      toggle.onchange=()=>{
+        for(const box of boxes)if(!box.disabled)box.checked=toggle.checked
+        update()
+      }
+      if(file.external){
+        const later=el('details','restore-later')
+        later.append(el('summary','',t('查看后续修改','View later edits')),coloredPatch(file.external))
+        card.append(later)
+      }
+      for(const [i,part] of file.parts.entries()){
+        const box=el('input')
+        box.type='checkbox'
+        box.checked=!part.blocked&&!changed
+        box.disabled=part.blocked
+        box.onchange=update
+        const text=part.blocked?t('与后续编辑冲突，保留现状','Conflicts with later edits. Preserved.'):
+          t('修改 ','Change ')+(i+1)
+        const line=el('label','restore-choice')
+        line.append(box,el('span',part.blocked?'desk-meta minus':'',text))
+        choices.push({file,box,index:part.index})
+        boxes.push(box)
+        card.append(line,coloredPatch(part.patch))
+      }
+      update()
+      panel.append(card)
+    }
+    const head=row(back,el('strong','',title),count,apply)
+    head.classList.add('restore-head')
+    const note=changed?t('发现后续编辑。请勾选要撤销的部分。','Later edits found. Select changes to undo.'):
+      t('仅还原文件。聊天记录不变。','Only files change. Chat history stays intact.')
+    content.replaceChildren(head,label(note),panel)
+    content.scrollTop=0
+    back.focus()
   }
   async function inspect(path,item,kind='text',location,changeId) {
     const {line,read}=location??{}
@@ -418,16 +568,14 @@ export function createDock(ui) {
         const added=patch.match(/^\+(?!\+\+ )/gm)?.length??0
         const removed=patch.match(/^-(?!-- )/gm)?.length??0
         box.append(el('summary','',title+'  ·  +'+added+'  −'+removed),coloredPatch(patch))
+        if(c.restored?.length)box.append(label(t('已部分撤销','Partially undone')))
         if(i===0){
-          const undo=action('Undo2',t('撤销这次修改','Undo this change'),()=>confirmAction(
-            tr('撤销文件修改'),(c.created?tr('将移除新建的 '):tr('将恢复修改前的 '))+diagnostic(path),
-            async()=>{
-              const ok=await invoke('undoChange',{id:owner,messageId:m.id,changeId:c.id})
-              if(ok && innerWidth<1200 && tab==='results' && (!picked||picked===path))close()
-              else if(ok && valid(ticket))goBack()
-            }))
+          const undo=action('Undo2',t('撤销这次修改','Undo this change'),()=>reviewUndo(m,c,item,false))
           undo.disabled=!!getState().running
-          box.append(undo)
+          const group=c.batch&&m.changes.filter(x=>!x.undone&&x.batch===c.batch).length
+          const all=group>1&&action('ListChecks',t('整批撤销','Undo batch')+' · '+group,()=>reviewUndo(m,c,item,true))
+          if(all)all.disabled=undo.disabled
+          box.append(row(undo,all))
         }
         content.append(box)
       }
@@ -462,23 +610,28 @@ export function createDock(ui) {
     const selected=()=>{
       const s=window.getSelection()
       return s && pre.contains(s.anchorNode) && pre.contains(s.focusNode) && s.toString() ||
-        (read?text.slice(reply.from,reply.to):text)
+        (read?text.slice(reply.from,reply.to):'')
     }
     const reference=action('CirclePlus',read?t('引用片段','Quote excerpt'):t('引用到对话','Add to chat'),()=>{
       const value=selected()
-      if(!value.trim())return
-      if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
-      const source=read&&value===text.slice(reply.from,reply.to)?readLabel(read):diagnostic(path)
-      insert(t('参考文件 ','Reference file ')+source+'\n'+value)
+      if(read){
+        if(!value.trim())return
+        if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
+        const source=read&&value===text.slice(reply.from,reply.to)?readLabel(read):diagnostic(path)
+        insert(t('参考文件 ','Reference file ')+source+'\n'+value)
+      }else if(!ui.references.add([value ? {name:path,text:value} : reply.reference]))return
       if(innerWidth<1200)close()
     })
     const copy=action('Copy',t('复制','Copy'),async()=>{
-      if(await invoke('copyText',{text:selected()}))toast(tr('已复制'))
+      if(await invoke('copyText',{text:selected() || text}))toast(tr('已复制'))
     })
     for(const b of [reference,copy])b.onmousedown=e=>e.preventDefault()
     if(rich)tabs.append(action('CodeXml',formatted?t('原文','Source'):t('排版','Formatted'),
       ()=>inspect(path,item,formatted?'raw':'text')))
     const runTool=action('Wrench',t('工具','Tools'),()=>select('tools',path))
+    if(reply.reference?.pages)content.append(label(t(
+      '大文件默认引用首段。可选中文字，或引用后点击文件图标切换片段。',
+      'Large files use the first section by default. Select text or click the attached file to choose a section.')))
     content.append(row(reference,copy,runTool,ico('RefreshCw',t('刷新','Refresh'),()=>inspect(path,item,'text',location))),pre)
     if(line||read)requestAnimationFrame(()=>pre.querySelector('mark')?.scrollIntoView({block:'center'}))
   }
@@ -499,8 +652,11 @@ export function createDock(ui) {
       summary.append(tag)
       const stats=[m.model,m.duration && time(m.duration),m.requests && m.requests+t(' 次推理',' requests')].filter(Boolean)
       box.append(summary,el('p','desk-meta',short(stats.join(' · '))))
-      if (m.catalog) box.append(label('MCP · '+m.catalog.selected+' / '+m.catalog.total+
-        ' · '+t('约 ','~')+m.catalog.tokens+' tokens'))
+      if(m.catalog){
+        const {selected,total,tokens,measured,source}=m.catalog
+        box.append(label('MCP · '+selected+' / '+total+' · '+t('工具估算 ','Tools estimated ')+tokens+
+          (measured?' · '+(source==='prefix'?t('复用计数 ','Same prefix '):t('实测 ','Measured '))+measured:'')+' tokens'))
+      }
       for (const line of cacheLines(m.cache,t)) box.append(el('p','desk-meta',line))
       if (m.flow?.transfers?.length) {
         const panel=el('details','desk-group')
@@ -531,8 +687,8 @@ export function createDock(ui) {
         part.dataset.key=m.id+'/'+tool.id
         part.open=saved.has(part.dataset.key)
         const sum=el('summary','')
-        sum.append(icon(['failed','declined','interrupted'].includes(tool.status)?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
-          el('strong','path',short(tool.name)),label([status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
+        sum.append(icon(['failed','declined','interrupted'].includes(tool.status)||failedChecks(tool)?'CircleAlert':tool.status==='running'?'Clock3':'CircleCheck'),
+          el('strong','path',short(toolLabel(tool,english))),label([tool.checks?null:status[tool.status],tool.duration!=null?time(tool.duration):null].filter(Boolean).join(' · '),tool.status))
         part.append(sum)
         if(tool.read)part.append(readLink(button,show,tool.read))
         for(const [key,value] of [[t('参数','Arguments'),tool.args],[t('结果','Output'),tool.message]]) {
@@ -675,12 +831,13 @@ export function createDock(ui) {
         $('queue-input').value=item.text
         $('queue-form').onsubmit=async e=>{
           e.preventDefault()
-          if(owner===sid && $('queue-input').value.trim() &&
+          if(owner===sid && ($('queue-input').value.trim() || item.files?.length) &&
             await operation('edit',item.id,$('queue-input').value))modal.close()
         }
         modal.showModal()
       }
       const name=button((i+1)+'. '+short(item.text.slice(0,96)),edit,'queue-title path')
+      if(item.files?.length)name.prepend(icon('FileText'),String(item.files.length)+' · ')
       name.title=t('编辑这条消息','Edit queued message')
       queue.append(row(name,i>0&&ico('ArrowUp',t('上移','Move up'),()=>operation('move',item.id)),
         ico('Pencil',t('编辑','Edit'),edit),
@@ -692,6 +849,7 @@ export function createDock(ui) {
     if(owner!==s?.id || !visible) {
       clearReference()
       close()
+      fileSearch=null
       owner=s?.id
       toolCatalog=null
       showAll=false
@@ -702,7 +860,7 @@ export function createDock(ui) {
     const state=getState(),active=state.running===s.id
     const last=s.messages.at(-1)
     latest=deliveries(s)
-    const resultsId=latest.map(x=>x.c.id).join(',')
+    const resultsId=latest.map(x=>x.c.id+':'+(x.c.restored?.length??0)).join(',')
     const timeline=[last?.id,last?.state,last?.notice,last?.requests,last?.context?.estimate,last?.steps?.map(x=>x.status),
       last?.tools?.map(x=>x.id+x.status),last?.flow?.tasks?.map(x=>x.status),state.running,state.loading].join('|')
     if(!panel.hidden){
@@ -731,7 +889,7 @@ export function createDock(ui) {
       const tasks=last?.flow?.tasks?.length ? last.flow.tasks : last?.steps??[]
       const step=tasks.find(x=>x.status==='running'||x.status==='in_progress')
       const current=approvals?t('等待你的确认','Approval needed'):
-        busy?.name??step?.title??step?.text??(last?.notice&&statusText(last.notice))??''
+        toolLabel(busy,english)??step?.title??step?.text??(last?.notice&&statusText(last.notice))??''
       const count=tasks.length?tasks.filter(x=>x.status==='completed').length+' / '+tasks.length+' · ':''
       stateBar.replaceChildren(icon(approvals?'ShieldCheck':'Workflow'),
         el('span','path',count+(short(current)||t('正在处理','Working'))),icon('ChevronRight'))

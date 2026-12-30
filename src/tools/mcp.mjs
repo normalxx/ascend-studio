@@ -114,6 +114,7 @@ export async function pages(client, method, key, options) {
     seen = new Set()
   let cursor
   do {
+    options?.signal?.throwIfAborted()
     const page = await client[method](cursor ? { cursor } : undefined, options)
     results.push(...(page[key] ?? []))
     cursor = page.nextCursor
