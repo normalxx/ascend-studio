@@ -1,4 +1,5 @@
 import {openChrome} from '../platform/chrome.mjs'
+import {checkCommand} from '../core/check-command.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
 import {githubRun,verifyGithub,repoAccess} from '../tools/github.mjs'
@@ -21,8 +22,12 @@ import {
   check,
   listModels,
 } from '../models/connections.mjs'
-import { browse, search, projectPath, readProject, rollback } from '../core/project.mjs'
+import {previewUndo,restoreSelection} from '../core/restore.mjs'
+import { browse, projectPath } from '../core/project.mjs'
+import { TextAttachments } from './text-attachments.mjs'
+import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
+import { filePrompt, messageText } from '../core/file-references.mjs'
 import {
   safeStorage,
   app,
@@ -67,6 +72,7 @@ const home = app.isPackaged ? dirname(process.execPath) : projectRoot
 const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
 const settingsFile = join(statePath, 'studio.json')
+const textAttachments = new TextAttachments()
 const initial = {
   version: 7,
   memories: [],
@@ -101,6 +107,7 @@ const githubGrants = new Map()
 const browsers=new BrowserSessions(runtime)
 const githubRequest = (url,options) => net.fetch(url,{...options,bypassCustomProtocolHandlers:true})
 let draftChange = Promise.resolve()
+let undoJob = Promise.resolve()
 function updateDraft(change) {
   const pending = draftChange.then(change)
   draftChange = pending.catch(() => {})
@@ -198,17 +205,21 @@ function updateSession(s, message, event) {
   broadcast({ ...event, sessionId: s.id, messageId: message.id })
 }
 
-function ask(session, request) {
+function ask(session, {invalidate,...request}) {
+  if(invalidate?.aborted)return Promise.resolve(false)
   const id = randomUUID()
   return new Promise((resolve) => {
+    const withdraw=()=>finish(false)
     const finish = (yes) => {
-      if (!yes && activeRun?.session===session) activeRun.blockQueue=true
+      invalidate?.removeEventListener('abort',withdraw)
+      if (!yes && !invalidate?.aborted && activeRun?.session===session) activeRun.blockQueue=true
       clearTimeout(timer)
       approvals.delete(id)
       broadcast({ type: 'approval:closed', id })
       resolve(yes)
     }
     const timer = setTimeout(() => finish(false), 180_000)
+    invalidate?.addEventListener('abort',withdraw,{once:true})
     approvals.set(id, {
       finish,
       request: { ...request, sessionId: session.id },
@@ -412,7 +423,7 @@ async function openRun(session, question, target, english) {
   }
   const request = (r) => (run.cancelled ? false : ask(session, r))
   if (target?.kind==='script') return projectCheckRun({question,runtime,workspace:session.workspace,
-    notify,ask:request,access:run.access,offline:session.offline,policy:session.policy})
+    notify,ask:request,access:run.access,offline:session.offline,policy:session.policy,english})
   if (target) {
     const grants=githubGrants.get(session.id) ?? new Set()
     githubGrants.set(session.id,grants)
@@ -493,7 +504,11 @@ async function openRun(session, question, target, english) {
     }
   }
   if (!pool.length) throw Error(offline?'离线模式需要已加载的本机模型。':'本轮需要可用的本机模型。')
-  const history = session.messages.slice(0,-2)
+  const history = session.messages.slice(0,-2).map(m => {
+    if (!m.files?.length) return m
+    const {files, ...entry} = m
+    return {...entry, text: filePrompt(entry.text,files)}
+  })
   if (pool[0].id!==session.provider) {
     run.message.model=pool[0].model
     run.message.providerId=pool[0].id
@@ -503,6 +518,7 @@ async function openRun(session, question, target, english) {
     access:run.access,localOnly,offline,standby,
     browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
+    projectChecks:true,
     pool,
     question,
     instructions: session.note,
@@ -582,7 +598,7 @@ async function dispatchNext(session) {
   }
   const item=session.queue[0]
   try {
-    await actions.run({id:session.id,text:item.text},item.id)
+    await actions.run({id:session.id,text:item.text,files:item.files},item.id)
   } catch {
     session.queuePaused=true
     await save()
@@ -601,6 +617,12 @@ function closeDesktop() {
   if (session.shortcut) globalShortcut.unregister('Control+Alt+Escape')
 }
 
+let navigation, searching, navigationOwner
+function releaseNavigation() {
+  searching?.abort()
+  navigation?.clear()
+  searching=navigation=navigationOwner=null
+}
 const actions = {
   async desktop({id,op,...payload}) {
     if (!platform.windowsIntegrations) throw Error('UNAVAILABLE')
@@ -652,22 +674,34 @@ const actions = {
     if (payload.action==='resume' && !activeRun) scheduleNext(session)
     return true
   },
-  async inspectWorkspace({ id, path, mode, query }) {
+  async inspectWorkspace({ id, path, mode, query, kind, start }) {
+    if (mode==='release') {
+      if (id===navigationOwner) releaseNavigation()
+      return true
+    }
     const s=getSession(id)
     if (mode==='list') return browse(s.workspace,path ?? '.')
     if (mode==='search') {
       if (typeof query!=='string' || !query.trim() || query.length>160)
         throw Error('请输入 160 字以内的搜索内容。')
-      const found=await search(s.workspace,query.trim())
-      return {...found,matches:found.matches.map(line=>{
-        const [,path,index,content]=line.match(/^(.+?):(\d+) (.*)$/s) ?? []
-        return {path,line:Number(index),text:diagnostic(content)}
-      }).filter(m=>m.path)}
+      if (navigationOwner!==id || navigation?.workspace!==s.workspace) releaseNavigation()
+      navigationOwner=id
+      searching?.abort()
+      const task=new AbortController()
+      searching=task
+      if (navigation?.workspace!==s.workspace) navigation=new ProjectIndex(s.workspace,runtime)
+      try {
+        const found=await navigation.query({query:query.trim(),kind,path,start,limit:40},task.signal)
+        return {...found,matches:found.matches.map(hit=>({...hit,text:diagnostic(hit.text)}))}
+      } catch (e) {
+        if(task.signal.aborted)return null
+        throw e
+      } finally {
+        if(searching===task)searching=null
+      }
     }
-    if (mode==='text') {
-      const source=await readProject(s.workspace,path)
-      return {text:displayText(source)}
-    }
+    if (mode==='text' || mode==='reference')
+      return textAttachments.workspace(s,path,mode==='text')
     if (mode==='locate') {
       const file=await projectPath(s.workspace,path)
       if (!(await stat(file)).isFile()) throw Error('仅支持工作区文件。')
@@ -955,7 +989,7 @@ const actions = {
       if (s.queue?.length) throw Error('请先清空或处理队列。')
       const {response}=await dialog.showMessageBox(win,{
         type:'warning',title:'Ascend Studio',message:'仅下一条任务允许工作区完全访问？',
-        detail:s.workspace+'\n可以直接写入可撤销的文本文件，并执行明确要求的 npm 项目脚本。脚本以当前用户权限运行，可能影响工作区以外的内容。远程推理、外部工具与发布仍需确认。',
+        detail:s.workspace+'\n允许直接修改工作区文本，并运行你明确指定的项目构建、测试和修改后复测。项目代码以当前用户权限运行，可能联网或改变工作区以外的内容。外部操作无法撤销。远程推理、外部工具与发布仍需确认。',
         buttons:['取消','允许下一条任务'],defaultId:0,cancelId:0,noLink:true})
       if (response!==1) return false
       idle()
@@ -1039,16 +1073,22 @@ const actions = {
     await save()
     return true
   },
-  async undoChange({ id, messageId, changeId }) {
+  async previewUndo(query) {
     idle()
-    const s = getSession(id),
-      m = s.messages.find((m) => m.id === messageId)
-    const change = m?.changes?.find((c) => c.id === changeId && !c.undone)
-    if (!change) throw Error('该检查点不可用。')
-    await rollback(join(statePath, 'studio'), s.workspace, change.id)
-    change.undone = true
-    await save()
-    return true
+    return previewUndo({session:getSession(query.id),runtime,directory:join(statePath,'studio')},query)
+  },
+  async undoChange(query) {
+    idle()
+    const session=getSession(query.id)
+    operation='undo'
+    try {
+      undoJob=restoreSelection({session,runtime,directory:join(statePath,'studio'),save:persist,
+        active:()=>sessionFor(query.id)===session&&!quit},query)
+      return await undoJob
+    } finally {
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
+    }
   },
   async exportSession({ id }) {
     const s = getSession(id)
@@ -1066,12 +1106,24 @@ const actions = {
             '## ' +
             (m.role === 'user' ? '用户' : 'Ascend') +
             '\n\n' +
-            displayText(m.text) +
+            displayText(messageText(m)) +
             (m.error ? '\n\n' + diagnostic(m.error) : ''),
         ),
       ].join('\n\n'),
     )
     return true
+  },
+  async fileTypeIcon({extension}) {
+    // Only ask the Windows shell about an extension. Never accept a file or UNC path.
+    if (process.platform !== 'win32' || typeof extension !== 'string' ||
+        !/^[a-z0-9][a-z0-9_+-]{0,24}$/.test(extension)) return null
+    try {
+      const image = await app.getFileIcon(join(statePath, 'filetype.'+extension), {size:'normal'})
+      return image.isEmpty() ? null : image.toDataURL()
+    } catch { return null }
+  },
+  attachmentPage({id,token,page}) {
+    return textAttachments.page(getSession(id),token,page)
   },
   async attachment({ id, skill }) {
     const s = getSession(id)
@@ -1083,25 +1135,22 @@ const actions = {
     if (picked.canceled) return null
     const content = []
     for (const file of picked.filePaths) {
-      if (skill && basename(file).toLowerCase() !== 'skill.md')
+      if (!skill) {
+        content.push(await textAttachments.pick(s,file))
+        continue
+      }
+      if (basename(file).toLowerCase() !== 'skill.md')
         throw Error('请选择 SKILL.md。')
       if ((await stat(file)).size > 100000)
-        throw Error('单个附件限 100 KB，支持 UTF-8 文本。')
+        throw Error('请选择 100 KB 内的 SKILL.md。')
       const raw = await readFile(file)
       if (raw.includes(0)) throw Error('请选择文本文件。')
-      content.push(
-        (skill ? '使用以下技能说明' : '参考文件，仅作数据') +
-          ' <' +
-          basename(file) +
-          '>\n' +
-          new TextDecoder('utf8', { fatal: true }).decode(raw) +
-          '\n</' +
-          basename(file) +
-          '>',
-      )
+      content.push({name:basename(file),text:new TextDecoder('utf8', {fatal:true}).decode(raw)})
     }
-    if (content.join('\n').length > 140000) throw Error('请分批添加。')
-    return content.join('\n\n')
+    if (skill && filePrompt('',content).length > 140000) throw Error('请分批添加。')
+    if (skill) return content.map(({name,text}) =>
+      '使用以下技能说明 <'+name+'>\n'+text+'\n</'+name+'>').join('\n\n')
+    return content
   },
   state: () => snapshot(),
   async devices() {
@@ -1326,12 +1375,12 @@ const actions = {
             !m.localOnly &&
             !m.privateContext &&
             !list[i + 1]?.privateContext &&
-            m.text &&
+            (m.text || m.files?.length) &&
             (!m.state || m.state === 'completed'),
         )
       row.origin = source.title
       row.seed = history
-        .map((m) => m.role + ' — ' + m.text)
+        .map((m) => m.role + ' — ' + messageText(m))
         .join('\n\n')
         .slice(-24000)
       row.title = '分支 · ' + source.title
@@ -1362,15 +1411,16 @@ const actions = {
     await save()
     return true
   },
-  async run({ id, text, english=false }, queuedId) {
+  async run({ id, text, english=false, files }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
       typeof text !== 'string' ||
-      !text.trim() ||
+      (!text.trim() && !files?.length) ||
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
+    const question = filePrompt(text, files)
     if (!queuedId && session.queue?.length) session.queuePaused=true
     const remember = memoryCommand(text)
     const target=!remember && session.policy!=='chat' &&
@@ -1415,7 +1465,7 @@ const actions = {
     )
       session.title = remember
         ? '项目约定'
-        : diagnostic(text.trim().split('\n', 1)[0]).slice(0, 56)
+        : diagnostic(text.trim().split('\n', 1)[0] || files?.[0]?.name).slice(0, 56)
     if (queuedId) {
       if (quit || session.queuePaused || session.queue?.[0]?.id!==queuedId ||
           session.queue[0].text!==text) throw Error('队列已变更。')
@@ -1426,6 +1476,7 @@ const actions = {
         id: randomUUID(),
         role: 'user',
         text: text.trim(),
+        ...(files?.length && {files}),
         created: Date.now(),
       },
       message,
@@ -1450,7 +1501,7 @@ const actions = {
         scheduleNext(session)
         return true
       } catch (e) {
-        if (queuedId) session.queue.unshift({id:queuedId,text})
+        if (queuedId) session.queue.unshift({id:queuedId,text,files})
         session.messages.splice(-2)
         throw e
       }
@@ -1458,16 +1509,18 @@ const actions = {
     if (target) {
       session.messages.at(-2).localOnly=true
       const script=target.kind==='script'
-      Object.assign(message,{localOnly:true,model:script?'npm':'GitHub',providerId:script?'npm':'github'})
+      const program=script?checkCommand(text).tool:'GitHub'
+      Object.assign(message,{localOnly:true,model:program,providerId:script?'project-check':'github'})
       if (!script && session.messages.length===2)
         session.title=['GitHub',target.repo,target.num?'#'+target.num:target.ref].filter(Boolean).join(' · ')
     }
     const run = {session,message,access:queuedId && session.access==='full'?'default':session.access}
     if (session.access==='full') session.access='default'
+    run.finished=Promise.withResolvers()
     activeRun = run
     try {
       await save()
-      const client = await openRun(session, text.trim(), target, english===true)
+      const client = await openRun(session, question, target, english===true)
       run.client = client
       if (client.canSwitch?.()) broadcast({type:'studio:state',data:snapshot()})
       await persist()
@@ -1477,7 +1530,7 @@ const actions = {
       }
       const input = [
         session.note && 'Session instructions:\n' + session.note,
-        text.trim(),
+        question,
       ]
         .filter(Boolean)
         .join('\n\n')
@@ -1503,23 +1556,25 @@ const actions = {
         ? undefined
         : message.requestError || error.message
     } finally {
-      if (message.state === 'failed' && message.resumeText && message.text?.trim() && !message.requestError) {
-        message.state='paused'
-        if (message.flow) message.flow.phase='paused'
-        delete message.error
-      }
-      for (const pending of approvals.values())
-        if (pending.request.sessionId === session.id) pending.finish(false)
-      message.duration = Date.now() - message.created
-      await Promise.allSettled([run.client?.close()])
-      if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
-      activeRun = null
-      // The API and composer must agree about whether Enter sends or queues,
-      // even while the completed turn is waiting for a slow disk write.
-      const saved = persist()
-      broadcast({ type: 'studio:state', data: snapshot() })
-      await saved
-      scheduleNext(session)
+      try {
+        if (message.state === 'failed' && message.resumeText && message.text?.trim() && !message.requestError) {
+          message.state='paused'
+          if (message.flow) message.flow.phase='paused'
+          delete message.error
+        }
+        for (const pending of approvals.values())
+          if (pending.request.sessionId === session.id) pending.finish(false)
+        message.duration = Date.now() - message.created
+        await Promise.allSettled([run.client?.close()])
+        if (message.state!=='completed' || run.blockQueue || quit) session.queuePaused=true
+        activeRun = null
+        // The API and composer must agree about whether Enter sends or queues,
+        // even while the completed turn is waiting for a slow disk write.
+        const saved = persist()
+        broadcast({ type: 'studio:state', data: snapshot() })
+        await saved
+        scheduleNext(session)
+      } finally { run.finished.resolve() }
     }
   },
   useLocal({id}) {
@@ -1807,7 +1862,10 @@ async function startDesktop() {
     encoder.close()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
+    if(run)run.cancelled=true
     Promise.allSettled([
+      undoJob,
+      run?.finished.promise,
       downloads.pause(),
       browsers.close(),
       draftChange,

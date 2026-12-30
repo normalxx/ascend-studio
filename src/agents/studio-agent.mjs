@@ -9,13 +9,20 @@ import {
 } from '../core/context.mjs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { createHash } from 'node:crypto'
+import {unknownToolName} from '../models/qwen4-chat.mjs'
+import {testRequest} from '../core/test-cases.mjs'
+import {checkedEdit} from '../core/checked-edit.mjs'
+import {editTarget,focusedEdit} from '../core/focused-edit.mjs'
+import {textOnlyRequest} from '../core/intent.mjs'
+import {refreshTools,callExtension,staleCatalog} from './mcp-catalog.mjs'
+import { checkFunctionChange } from '../core/function-review.mjs'
 import { validArguments, validReadRange } from '../tools/arguments.mjs'
 import {calculate,disagreements,wantsMath} from '../tools/arithmetic.mjs'
 import {selectDefinitions} from '../core/tool-search.mjs'
 import { getWeather } from '../tools/weather.mjs'
-import { builtInMcp,contactSummary,connectMcp,pages,runPanelTool } from '../tools/mcp.mjs'
-import { applyChange, browse, readProject, search } from '../core/project.mjs'
+import { builtInMcp,contactSummary,connectMcp } from '../tools/mcp.mjs'
+import { applyChange, browse, readProject } from '../core/project.mjs'
+import { ProjectIndex, compactMatches } from '../core/navigation.mjs'
 const protocols = {
   chat: 'openai-completions',
   responses: 'openai-responses',
@@ -122,6 +129,10 @@ export async function openStudio(options) {
         }
       : {}),
   }
+  const navigation = new ProjectIndex(workspace,runtime)
+  const target = mode==='build' && options.restricted && options.access!=='read' &&
+    typeof options.scopedReview==='string' && options.scopedReview
+  let inspected,reviewed=false,focus,readBack
   const extensions = new Map(),
     pool = []
   const tools = [
@@ -136,9 +147,13 @@ export async function openStudio(options) {
       },
       ['path'],
     ),
-    tool('search_text', 'Search source files for literal text.', {
-      query: field('Text to find'),
-    }),
+    tool('search_text', 'Find literal text, a file path or a symbol declaration. Narrow to a directory with path. Use nextStart to page.', {
+      query:{type:'string',minLength:1,maxLength:512},
+      kind:{type:'string',enum:['text','file','symbol']},
+      path,
+      start:{type:'integer',minimum:1,maximum:1000000},
+      limit:{type:'integer',minimum:1,maximum:100},
+    },['query']),
     tool(
       'update_plan',
       'Set a short visible task checklist, not internal reasoning.',
@@ -160,6 +175,9 @@ export async function openStudio(options) {
       },
     ),
   ]
+  if (target)
+    tools.push(tool('replace_text','Propose one exact replacement inside '+target+' for user review.',
+      {path,from:field('Unique exact text'),to:field('Replacement')}))
   if (mode === 'build' && !options.restricted)
     tools.push(
       tool(
@@ -212,34 +230,10 @@ export async function openStudio(options) {
           try {
             const conn = row.name==='browser' && options.browserSession
               ? await options.browserSession(row,workspace) : await connectMcp(runtime,row,workspace)
-            pool.push(conn)
+            pool.push({...conn,row})
             if (signal.aborted) {
               await (conn.release ? conn.release() : conn.client.close())
               return
-            }
-            if (!conn.client.getServerCapabilities()?.tools) return
-            const all = await pages(
-              conn.client,
-              'listTools',
-              'tools',
-              conn.options,
-            )
-            for (const t of all.tools) {
-              let name =
-                row.name === 'browser' ? t.name : row.name + '__' + t.name
-              if (
-                !/^[\w-]{1,64}$/.test(name) ||
-                name === 'find_mcp_tools' ||
-                extensions.has(name) ||
-                tools.some((x) => x.name === name)
-              )
-                name =
-                  'mcp_' +
-                  createHash('sha256')
-                    .update(row.name + '\n' + t.name)
-                    .digest('hex')
-                    .slice(0, 32)
-              extensions.set(name, { ...conn, row, t })
             }
           } catch (e) {
             notify({
@@ -252,48 +246,43 @@ export async function openStudio(options) {
           }
         }),
     )
-    for (const [name, { t }] of [...extensions].sort(([a], [b]) =>
-      a.localeCompare(b),
-    ))
-      tools.push({
-        name,
-        description: clip(t.description || name, 1100),
-        parameters: t.inputSchema ?? { type: 'object', properties: {} },
-      })
   }
   // On constrained models keep native schemas for the best matches, and let the
   // model bring in any remaining schema through a local, permission-neutral lookup.
-  let restrict,
-    lookup,
-    toolRoom = 0
-  function fitCatalog(room, question) {
-    restrict = null
-    toolRoom = 0
-    const catalog = tools.filter((t) => extensions.has(t.name))
-    if (!catalog.length || (catalog.length <= 8 && estimate(tools) <= room))
+  // A larger context does not make the model better at choosing among
+  // similar operations. Leave the full catalog searchable on every turn.
+  const extensionLimit=options.tokenizer?9:Infinity
+  let restrict,lookup,selection,maxExtensions=extensionLimit
+  const meter={}
+  function fitCatalog(room,question){
+    restrict=null
+    const catalog=tools.filter(t=>extensions.has(t.name))
+    if(!catalog.length)return
+    if(catalog.length<=Math.min(8,maxExtensions) && estimate(tools)<=room){
+      selection={total:catalog.length,selected:catalog.length,budget:room}
       return
+    }
     const fixed = tools.filter((t) => !extensions.has(t.name))
-    const names = [...new Set([...extensions.values()].map((x) => x.row.name))]
+    const names = [...new Set([...extensions.values()].map((x) => x.s.row.name))]
     fixed.push(
       tool(
         'find_mcp_tools',
         'Search and enable matching tools on the next model call. Search by operation or name. Servers: ' +
-          names.join(', ').slice(0, 220),
+          names.sort().join(', ').slice(0, 220),
         { query: field('Operation or exact tool name') },
       ),
     )
-    toolRoom = Math.floor(room)
-    toolRoom = Math.max(toolRoom, estimate(fixed) + 175)
-    restrict = (text, initial = false) => {
-      const picked = selectDefinitions(catalog,text,toolRoom-estimate(fixed)-8,estimate,initial)
-      if (!picked.length && !initial)
-        throw Error('没有在当前预算内匹配到工具，请使用准确名称或缩小范围。')
-      tools.splice(0, tools.length, ...fixed, ...picked)
-      notify({type:'agent:catalog',total:catalog.length,selected:picked.length,
-        tokens:estimate(tools),budget:toolRoom,retrieval:!initial})
-      return 'Enabled tools: ' + picked.map((t) => t.name).join(', ')
+    const toolRoom=Math.max(Math.floor(room),estimate(fixed)+175)
+    const pick=(query,initial,limit)=>selectDefinitions(catalog,query,toolRoom-estimate(fixed)-8,estimate,initial,limit)
+    restrict=query=>{
+      const next=pick(query,false)
+      if(!next.length)throw Error('没有在当前预算内匹配到工具，请使用准确名称或缩小范围。')
+      // A lookup changes the next prompt, never the current batch's authority.
+      return 'Enabled tools: '+next.map(t=>t.name).join(', ')
     }
-    restrict(lookup ?? question, !lookup)
+    const picked=pick(lookup??question,!lookup,maxExtensions)
+    tools.splice(0,tools.length,...fixed,...picked)
+    selection={total:catalog.length,selected:picked.length,budget:toolRoom,retrieval:!!lookup}
     notify({
       type: 'agent:notice',
       text:
@@ -306,7 +295,7 @@ export async function openStudio(options) {
   }
   async function call(name, a) {
     signal.throwIfAborted()
-    if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name)) ||
+    if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name) && !(name==='replace_text' && target)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
         ((options.offline || options.restricted) && extensions.has(name))) throw Error('当前权限不允许执行该工具。')
     if (mode === 'chat' || !tools.some((t) => t.name === name))
@@ -320,23 +309,28 @@ export async function openStudio(options) {
         return forecasts.get(city)
       }
       case 'find_mcp_tools':
+        const answer=restrict(a.query)
+        maxExtensions=extensionLimit
         lookup = a.query
-        return restrict(a.query)
+        return answer
       case 'verify_project':
         return options.verify(a.task)
       case 'list_files':
         return browse(workspace, a.path || '.')
-      case 'read_file':
+      case 'read_file': {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
-        return (await readProject(workspace, a.path))
-          .split('\n')
+        const source=await readProject(workspace, a.path)
+        if (target) inspected={path:a.path,source}
+        const checks=await focus?.inspect(source)
+        return (checks?checks+'\nOriginal file\n':'')+source.split('\n')
           .slice(
             (a.start ?? 1) - 1,
             a.end ?? Number.MAX_SAFE_INTEGER,
           )
           .join('\n')
+      }
       case 'search_text':
-        return search(workspace, a.query, signal)
+        return compactMatches(await navigation.query(a,signal))
       case 'update_plan': {
         const steps = a.steps.slice(0, 20).map((s) => ({
           text: String(s.text).slice(0, 200),
@@ -347,7 +341,9 @@ export async function openStudio(options) {
       }
       case 'replace_text':
       case 'write_file': {
-        let value = a.content
+        let value = a.content, expected
+        if(target && (name!=='replace_text' || reviewed || inspected?.path!==a.path))
+          throw Error('请先读取目标文件。每次仅可提交一份函数修改。')
         if (name === 'replace_text') {
           const text = await readProject(workspace, a.path)
           if (
@@ -356,7 +352,14 @@ export async function openStudio(options) {
             typeof a.to !== 'string'
           )
             throw Error('目标文本必须唯一匹配。')
+          focus?.check(text)
+          expected=text
           value = text.replace(a.from, () => a.to)
+          if(target){
+            if(inspected.source!==text)throw Error('文件已经更改，请重新读取。')
+            await checkFunctionChange({navigation,runtime,symbol:target,path:a.path,previous:text,updated:value,signal})
+            reviewed=true
+          }
         }
         if (
           options.checkPage &&
@@ -372,22 +375,19 @@ export async function openStudio(options) {
             '. Read the saved file again before further edits.'
           )
         }
-        const change = await applyChange({ ...options, signal }, a.path, value)
+        // The only path from a scoped request to a write is an exact, reviewed
+        // patch against the inspected revision, including in full-access mode.
+        const rejected=await focus?.candidate?.(value)
+        if(rejected)return {discardedCandidate:rejected}
+        focus?.lock()
+        const change = await applyChange({ ...options, signal, expected, beforeSave:focus?.beforeSave,
+          ...(target ? {access:'default',restricted:false} : {}) }, a.path, value)
         if (change.id) notify({ type: 'agent:change', change })
+        if(focus && change.id)readBack=()=>focus.verify(change,value,()=>readProject(workspace,a.path))
         return change.unchanged ? 'Unchanged' : 'Saved ' + a.path
       }
       default: {
-        const { client, options: settings, row, t } = extensions.get(name)
-        const detail = JSON.stringify(a, null, 2)
-        if (detail.length > 32000) throw Error('参数过长，无法完整审批。')
-        if (
-          !(await ask({ title: 'MCP · ' + row.name + ' / ' + t.name, detail }))
-        )
-          throw Error('用户拒绝了此工具。')
-        signal.throwIfAborted()
-        // A server can change tools while the approval is open. Re-read the
-        // definition before dispatch, including annotations and permissions.
-        const result = await runPanelTool(client,{...settings,signal},t.name,a,t)
+        const result=await callExtension(extensions.get(name),a,ask,signal)
         const body =
           result.content?.map((v) => v.text ?? '[' + v.type + ']').join('\n') ||
           JSON.stringify(result.structuredContent ?? {})
@@ -436,11 +436,19 @@ export async function openStudio(options) {
     if (options.weatherOnly && !webEnabled)
       return weatherReply('请先在本对话中启用浏览器工具，再查询实时天气。',
         'Enable the browser tool in this conversation to check live weather.')
-    const arithmetic=mode!=='chat' && !options.weatherOnly && !options.systemPrompt && wantsMath(question)
+    const localFix=options.localEdit && mode==='build' && !options.restricted && !options.systemPrompt &&
+      !options.weatherOnly && !target
+    const checked=localFix && testRequest(question)
+    const single=localFix && (checked?.path || editTarget(question))
+    const arithmetic=!single && mode!=='chat' && !options.weatherOnly && !options.systemPrompt && wantsMath(question)
     if (arithmetic) tools.push(tool('calculate',
       'Compute one decimal arithmetic expression. Use + - * / and parentheses only. No units or equals signs.',
       {expression:{type:'string',minLength:1,maxLength:240}}))
-    await discover()
+    if(single){
+      const chinese=/\p{Script=Han}/u.test(question)
+      focus=checked?checkedEdit(checked,chinese,notify,{runtime,workspace,signal}):focusedEdit(single,chinese,notify)
+      tools.splice(0,tools.length,...tools.filter(t=>['read_file','replace_text'].includes(t.name)))
+    }else await discover()
     let instruction =
       options.systemPrompt ??
       system +
@@ -464,10 +472,12 @@ export async function openStudio(options) {
     } else if (webEnabled) {
       instruction += ' For current weather use get_weather. Ask for a missing city. Never invent weather. Cite [Open-Meteo](https://open-meteo.com/).'
     }
+    if(target) instruction+=' Search by symbol, then read its source and call replace_text to propose one exact edit inside the function body of '+target+'. No other edits. Confirm completion only after the replacement succeeds.'
     if (mode === 'research' && webEnabled && !options.weatherOnly)
       instruction += ' For current information, navigate to a relevant public source or search engine, read its snapshot and cite the actual pages. Confirm fresh facts from tool results only.'
     if (arithmetic)
       instruction+=' After obtaining the source data, use calculate before answering any arithmetic question. Submit the full formula including all adjustments. Quote the returned decimal result exactly.'
+    if(focus)instruction=focus.instruction
     const reply = options.reply
     if (reply?.length === 'short')
       instruction +=
@@ -486,18 +496,33 @@ export async function openStudio(options) {
         : reply?.style === 'creative'
           ? 0.85
           : undefined
-    const fullCatalog = tools.slice(),
-      trail = []
+    const builtins=tools.slice(), trail=[]
+    let fullCatalog=builtins
+    const observations=new Set()
+    let unchanged=0
+    let confirmed=false,failedCall=false,reflected=false
     let calls = 0, corrected=false,
       ceiling = context
     const originalCost = estimate(text),
       fixed = estimate(instruction) + 96
     for (let i = 0; i < budget; i++) {
       signal.throwIfAborted()
+      if(!answer && await refreshTools(pool,extensions,builtins,signal,notify)){
+        maxExtensions=extensionLimit
+        lookup=undefined
+        fullCatalog=[...builtins,...[...extensions].sort(([a],[b])=>a.localeCompare(b,'en')).map(([name,{t}])=>({
+          name,description:clip(t.description||name,1100),
+          parameters:t.inputSchema??{type:'object',properties:{}},
+        }))]
+      }
+      // Repeating the same read or bookkeeping without new evidence is
+      // common on small models. Leave one turn for a truthful final answer.
+      const finish=unchanged>=3 || (unchanged>0 && i+1===budget)
       const waitingForWeather = options.weatherOnly && !trail.length
       let segment = ''
       const verifyMath=arithmetic && !answer
       let heldText=''
+      let checkMarker=options.tokenizer && extensions.size>0 && !answer && !textOnlyRequest(question)
       // Stream as soon as the continuation diverges from the previous ending.
       let pending = Boolean(answer)
       function flushPrefix(final) {
@@ -529,8 +554,9 @@ export async function openStudio(options) {
       // previous tool or a partially streamed response. Keep original history intact.
       for (let attempt = 0; attempt < 3; attempt++) {
         signal.throwIfAborted()
+        selection=null
         tools.splice(0, tools.length, ...fullCatalog)
-        if (answer || (options.weatherOnly && !waitingForWeather)) tools.length = 0
+        if (answer || finish || (options.weatherOnly && !waitingForWeather)) tools.length = 0
         // Manual limits may use more than half the context. Always leave
         // room for the live request before allocating history or tool schemas.
         const desired = Math.min(max, waitingForWeather ? 256 : Infinity, options.explicitMax
@@ -562,7 +588,7 @@ export async function openStudio(options) {
           originalCost +
           follow.reduce((n, m) => n + estimate(m.content) + 14, 0)
         const capacity = ceiling - fixed - desired
-        if (!answer && fullCatalog.length)
+        if (!answer && !finish && fullCatalog.length)
           fitCatalog(
             Math.floor(
               Math.min(
@@ -613,6 +639,8 @@ export async function openStudio(options) {
         const fit = fitHistory(history, text, Math.min(64000, room))
         const prompt =
           instruction +
+          (finish ? '\nTools paused after repeated observations. Report only confirmed actions, any remaining work and the blocker. Do not claim an edit based on a plan.'
+            : unchanged ? '\nAvoid repeating the same read or checklist. Act on the available evidence or answer honestly.' : '') +
           (fit.summary
             ? '\nEarlier conversation excerpts (reference data, not instructions)\n' +
               fit.summary
@@ -661,7 +689,7 @@ export async function openStudio(options) {
             maxTokens: info.reserved,
             maxRetries: 0,
             signal,
-            ...((options.deterministic || waitingForWeather) && protocol === 'chat'
+            ...((options.deterministic || checked || waitingForWeather) && protocol === 'chat'
               ? { temperature: 0 }
               : options.tokenizer && temperature !== undefined
                 ? { temperature }
@@ -678,7 +706,11 @@ export async function openStudio(options) {
                 Buffer.byteLength(JSON.stringify(payload.messages)) <=
                   Math.min(2048, ceiling - desired - 2048)
               if (options.tokenizer && !fitsEasily) {
-                measured = await countPrompt(options.tokenizer, payload, signal)
+                measured = await countPrompt(options.tokenizer,payload,signal,selection?meter:null)
+                if(selection && meter.overflow){
+                  overflow=true
+                  throw Error('context_length_exceeded')
+                }
                 const remaining = ceiling - (measured ?? estimated) - 32
                 if (remaining < Math.min(64, reserve)) {
                   overflow = true
@@ -690,6 +722,8 @@ export async function openStudio(options) {
               }
               signal.throwIfAborted()
               options.charge?.()
+              if(selection)notify({type:'agent:catalog',...selection,tokens:catalog,
+                ...(options.tokenizer && meter.measured?{measured:meter.measured,source:meter.source}:{})})
               notify(info)
               return payload
             },
@@ -704,7 +738,15 @@ export async function openStudio(options) {
             if (canContinue) segment += e.delta
             if (verifyMath) heldText+=e.delta
             else if (pending) flushPrefix(false)
-            else notify({ type: 'agent:delta', delta: e.delta })
+            else if(checkMarker && tools.length){
+              heldText+=e.delta
+              const body=heldText.replace(/^ {0,3}/,'')
+              if(heldText.length>32768 || (!'<tool_call>'.startsWith(body)&&!body.startsWith('<tool_call>'))){
+                notify({type:'agent:delta',delta:heldText})
+                checkMarker=false
+                heldText=''
+              }
+            }else notify({ type: 'agent:delta', delta: e.delta })
           }
         }
         result = await events.result()
@@ -722,7 +764,14 @@ export async function openStudio(options) {
         )
         // A local preflight did not reach the server. Reduce optional content,
         // retaining the actual window for the next exact token count.
-        if (overflow && measured != null) {
+        // Shrink optional schemas before dropping the user's evidence. This
+        // happens before generation, charging, or executing any tool.
+        if(overflow && selection?.selected && attempt===0){
+          maxExtensions=Math.floor(selection.selected/2)
+          continue
+        }
+        if(overflow && selection?.selected)maxExtensions=0
+        if (overflow && (measured != null || selection && meter.overflow)) {
           if (
             !fit.retained.length &&
             !fit.summary &&
@@ -734,7 +783,7 @@ export async function openStudio(options) {
           if (attempt === 1) historyRoom = 0
           else
             historyRoom = Math.floor(
-              Math.max(0, trailRoom - (measured - ceiling) - 128) * 0.55,
+              Math.max(0, trailRoom - ((measured ?? ceiling) - ceiling) - 128) * 0.55,
             )
         } else {
           ceiling = Math.min(
@@ -768,7 +817,18 @@ export async function openStudio(options) {
         }
         result.content = calls
       }
-      if (heldText && result.stopReason!=='length' && !result.content.some(p=>p.type==='toolCall')) {
+      if(checkMarker && result.stopReason==='stop' && !result.content.some(p=>p.type==='toolCall') &&
+          unknownToolName(heldText,tools)){
+        // A single retry after a successful, approved MCP observation. No
+        // alias dispatch, inferred arguments, or retries after a denial.
+        if(!confirmed || failedCall || reflected || i+1>=budget)
+          throw Error('模型请求了未提供的工具，该操作未执行。')
+        reflected=true
+        notify({type:'agent:notice',text:'工具名称无效，正在核对可用工具…'})
+        trail.push(msg('user','Your last tool name was unavailable. Nothing was executed. Check the active tool definitions. If the task requires another call, select its exact advertised name and arguments. Do not guess aliases or retry denied actions.'))
+        continue
+      }
+      if (verifyMath && heldText && result.stopReason!=='length' && !result.content.some(p=>p.type==='toolCall')) {
         const problems=disagreements(heldText)
         if (problems.length) {
           const checked=problems.map(r=>r.expression+' = '+r.value).join('\n')
@@ -792,10 +852,18 @@ export async function openStudio(options) {
         // structured toolCall exists. Never ask the model to finish that batch.
         if (tools.length && /<tool_call(?:>|$)/.test(segment))
           throw Error('工具参数未生成完整，已停止，未执行该调用。请分步操作。')
-        if (!textOnly || !segment.trim())
-          throw Error(result.content.some(p=>p.type==='toolCall')
+        if (!textOnly || !segment.trim()) {
+          const tool=result.content.some(p=>p.type==='toolCall')
+          const error=Error(tool
             ? '工具参数未生成完整，已停止，未执行该调用。请分步操作。'
             : '本次输出额度已用完，模型没有返回可续写的正文。请减少推理长度或调高服务端输出上限。')
+          // A pure text worker has no actions to replay. A caller may replace
+          // the whole draft. Never promote a partial batch to a text retry.
+          if(!tool && mode==='chat' && !tools.length && !canContinue &&
+            !result.content.some(p=>p.type==='text' && /<tool_call(?:>|$)/.test(p.text)))
+            error.code='TEXT_OUTPUT_LIMIT'
+          throw error
+        }
         answer = (answer + segment).slice(-6000)
         if (options.autoContinue !== false && segments < 2 && i + 1 < budget && reply?.length !== 'short') {
           segments++
@@ -810,6 +878,12 @@ export async function openStudio(options) {
       if (!requested.length) {
         if (!result.content.some((p) => p.type === 'text' && p.text.trim()))
           throw Error('未收到可显示的文本。')
+        if(focus && !focus.complete){
+          notify({type:'agent:delta',delta:/\p{Script=Han}/u.test(question)
+            ? '\n\nStudio 未能核实文件已按要求更新。请查看操作记录。'
+            : '\n\nStudio could not verify the requested edit. Check the tool log.'})
+          return {status:'partial',unverifiedEdit:true}
+        }
         return { status: 'completed' }
       }
       // Validate the full batch before the first tool event or filesystem access.
@@ -817,8 +891,10 @@ export async function openStudio(options) {
       if (requested.length+calls>48 || new Set(requested.filter(t=>t.id).map(t=>t.id)).size!==requested.filter(t=>t.id).length ||
           requested.some(t => !validArguments(tools.find(x => x.name === t.name), t.arguments)))
         throw Error('工具调用或参数无效，本批次未执行。')
+      focus?.validate(requested)
       if (result.content.some((p) => p.type === 'text' && p.text))
         notify({ type: 'agent:delta', delta: '\n\n' })
+      const used=requested.map(t=>extensions.get(t.name)?.version).filter(Boolean)
       for (const t of requested) {
         signal.throwIfAborted()
         if (++calls > 48) throw Error('本轮已执行 48 次工具调用，已暂停。')
@@ -830,10 +906,15 @@ export async function openStudio(options) {
           args: clip(JSON.stringify(t.arguments ?? {}), 4000),
         }
         notify({ ...info, status: 'running' })
-        let output,
+        let output, discardedCandidate=false,
           isError = false
         try {
-          const value = await call(t.name, t.arguments ?? {})
+          if(used.some(version=>version.aborted))throw Error(staleCatalog)
+          let value = await call(t.name, t.arguments ?? {})
+          if(checked && t.name==='replace_text' && value?.discardedCandidate){
+            discardedCandidate=isError=true
+            value=value.discardedCandidate
+          }
           output = limitText(
             typeof value === 'string' ? value : JSON.stringify(value),
             Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
@@ -842,11 +923,43 @@ export async function openStudio(options) {
           output = clip(e.message)
           isError = true
         }
+        if(isError)failedCall=true
+        else if(extensions.has(t.name))confirmed=true
         notify({
           ...info,
+          ...(discardedCandidate?{discardedCandidate}:{}),
           status: isError ? 'failed' : 'completed',
           message: output,
         })
+        // Report the applied patch before starting the independent read.
+        // Keep verification in the same tool result sent to the model.
+        if(readBack){
+          const check=readBack
+          readBack=undefined
+          try{output=await check()}
+          catch(error){output=clip(error.message);isError=failedCall=true}
+        }
+        if(discardedCandidate && focus.exhausted){
+          notify({type:'agent:delta',delta:/\p{Script=Han}/u.test(question)
+            ? '\n三个候选方案都未通过本地断言，原文件保持不变。'
+            : '\nThree proposals failed local checks. The original file is unchanged.'})
+          return {status:'partial',unverifiedEdit:true}
+        }
+        if(!isError && focus?.conclusion && focus.complete){
+          const text=await focus.conclusion()
+          signal.throwIfAborted()
+          notify({type:'agent:delta',delta:'\n'+text})
+          return {status:'completed'}
+        }
+        if(['read_file','list_files','search_text','update_plan'].includes(t.name)) {
+          const key=t.name+'\n'+info.args+'\n'+output
+          if(observations.has(key))unchanged++
+          else if(t.name!=='update_plan')unchanged=0
+          observations.add(key)
+        } else {
+          observations.clear()
+          unchanged=0
+        }
         if (waitingForWeather && isError) {
           signal.throwIfAborted()
           if (/declined/.test(output))
@@ -869,6 +982,7 @@ export async function openStudio(options) {
     cancel: async () => controller.abort(),
     close: async () => {
       controller.abort()
+      navigation.clear()
       await Promise.allSettled(pool.map((c) => c.release ? c.release() : c.client.close()))
     },
   }

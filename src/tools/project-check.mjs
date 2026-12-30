@@ -1,27 +1,29 @@
 import {randomUUID} from 'node:crypto'
-import {join,dirname,delimiter} from 'node:path'
-import {readFile,realpath,stat} from 'node:fs/promises'
-import {existsSync} from 'node:fs'
-import {platform} from '../platform/index.mjs'
-import {ownedProcess,stopTree} from '../core/process.mjs'
-import {projectPath} from '../core/project.mjs'
-import {maskSecrets} from '../core/privacy.mjs'
+import {exclusiveEdits} from '../core/project.mjs'
 import {projectCheck} from '../core/intent.mjs'
+import {checkCommand,repairCommand} from '../core/check-command.mjs'
+import {inspectCheck} from './check-review.mjs'
+import {runCheck} from './check-process.mjs'
 
-export function scriptEnvironment(runtime,source=process.env) {
-  const env={CI:'1',NO_COLOR:'1',NPM_CONFIG_AUDIT:'false',NPM_CONFIG_FUND:'false',
-    NPM_CONFIG_UPDATE_NOTIFIER:'false',NPM_CONFIG_OFFLINE:'true'}
-  // Avoid forwarding Studio settings, provider credentials and npm hooks.
-  for (const key of Object.keys(source))
-    if (/^(systemroot|windir|comspec|pathext|temp|tmp|tmpdir|home|userprofile|appdata|localappdata|lang|lc_all)$/i.test(key))
-      env[key]=source[key]
-  env.PATH=[dirname(platform.nodePath(runtime)),source.PATH||source.Path].filter(Boolean).join(delimiter)
-  return env
+export {scriptEnvironment} from './check-process.mjs'
+
+// Feature detection for the headless runner. Keep command recognition
+// identical between the desktop, CLI and the execution boundary.
+export function checkKind(text){
+  if(projectCheck(text))return 'direct'
+  if(repairCommand(text))return 'repair'
 }
-export function projectCheckRun({question,workspace,runtime,ask,notify,policy,access,offline,timeout=300000}) {
+
+function quoteLog(text){
+  const ticks=String.fromCharCode(96).repeat(3)
+  return text?'\n\n'+ticks+'text\n'+text.slice(-4000).replace(/\x60/g,'ˋ')+'\n'+ticks:''
+}
+
+export function projectCheckRun({question,workspace,runtime,ask,notify,policy,access,offline,english=false,
+    timeout=300000,signal:outer}){
   const controller=new AbortController()
-  const {signal}=controller
-  let job,closing
+  const signal=outer?AbortSignal.any([outer,controller.signal]):controller.signal
+  const t=(cn,en)=>english?en:cn
   const flow={kind:'project',phase:'direct',permissions:'build',models:[],tasks:[],warnings:[],privateContext:true}
   const publish=()=>notify({type:'agent:flow',flow:structuredClone(flow)})
   const end=(text,status='partial')=>{
@@ -29,67 +31,77 @@ export function projectCheckRun({question,workspace,runtime,ask,notify,policy,ac
     notify({type:'agent:delta',delta:text})
     flow.phase=status
     publish()
-    return {status}
+    return {status,...(flow.command?{command:flow.command}:{})}
   }
-  async function run() {
+  let pending
+  async function execute(){
+    signal.throwIfAborted()
     publish()
-    const name=projectCheck(question)
-    if (!name || offline || access==='read' || !['build','auto'].includes(policy))
-      return end('当前任务权限不允许运行项目脚本。')
-    const file=await projectPath(workspace,'package.json')
-    const cwd=await realpath(workspace)
-    const get=async()=>{
-      if (file!==await projectPath(workspace,'package.json') || cwd!==await realpath(workspace) ||
-          (await stat(file)).size>512*1024) throw Error('目录发生变化或项目清单过大。')
-      return readFile(file,'utf8')
+    const plan=projectCheck(question)&&checkCommand(question)
+    if(!plan||offline||access==='read'||!['build','auto'].includes(policy))
+      return end(t('当前任务权限不允许运行项目脚本。','Project checks are disabled for this task.'))
+    const {tool,command}=plan
+    const inspect=()=>inspectCheck({workspace,runtime,plan,signal})
+    let before
+    try{before=await inspect()}catch(e){
+      signal.throwIfAborted()
+      if(e.message==='scope')return end(t('请缩小工作区后再运行检查。','Choose a smaller workspace before running the check.'))
+      if(e.message==='script')return end(t('找不到可完整审批的项目脚本。','The requested script is unavailable or cannot be displayed in full.'))
+      return end(t('无法核对运行程序、项目配置或测试文件，请检查路径与运行环境。','Could not verify the runtime, manifest or test target. Check the installation and selected workspace.'))
     }
-    const raw=await get()
-    const {scripts}=JSON.parse(raw)
-    if (!scripts || typeof scripts[name]!=='string' || !scripts[name].trim())
-      return end('项目没有配置 '+name+' 脚本。')
-    const hooks=['pre'+name,name,'post'+name].filter(k=>typeof scripts[k]==='string')
-      .map(k=>k+'  '+scripts[k]).join('\n')
-    if (hooks.length>8000) return end('脚本内容过长，无法完整审批。')
-    const args=name==='test'?['test']:['run',name]
-    const command='npm '+args.join(' ')
-    const program=platform.nodePath(runtime)
-    const npm=join(platform.npmRoot(runtime),'bin/npm-cli.js')
-    if (!existsSync(npm) || !existsSync(program)) return end('未安装 Node.js 或 npm 运行时。')
-    if (access!=='full' && !(await ask({title:'运行项目脚本 · '+command,
-      detail:[cwd,maskSecrets(hooks),'将以当前用户身份执行项目代码，可能写入、联网或启动子进程。请确认信任项目。'].join('\n')})))
-      return end('已拒绝，未运行项目脚本。')
-    if (raw!==await get()) return end('项目脚本在审批后发生变化，未运行。')
+    if(access!=='full'){
+      const approval=await ask({projectCheck:true,title:t('运行项目检查 · ','Run project check · ')+command,invalidate:signal,
+        detail:[before.cwd,before.program.app.path,before.hooks,
+          t('将以当前用户身份执行项目代码，可能写入、联网或启动子进程。仅在信任项目和依赖时允许。脚本的外部操作无法撤销。',
+            'Project code runs as you. It can write files, access the network and start processes. Allow only trusted projects and dependencies. Script effects cannot be undone.')].filter(Boolean).join('\n')})
+      signal.throwIfAborted()
+      if(approval!==true)return end(t('已拒绝，未运行项目脚本。','Declined. No project code ran.'))
+    }
     signal.throwIfAborted()
-    const start=Date.now()
-    const event={type:'agent:tool',id:randomUUID(),name:'npm',args:command}
-    notify({...event,status:'running'})
-    job=ownedProcess(program,[npm,...args],{cwd,env:scriptEnvironment(runtime),detached:process.platform!=='win32'})
-    let output='',expired=false
-    const timer=setTimeout(()=>{expired=true;closing=stopTree(job.child)},timeout)
-    const collect=s=>{output=(output+s).slice(-16000)}
-    for(const stream of [job.child.stdout,job.child.stderr]) stream.setEncoding('utf8').on('data',collect)
-    const status=await job.finished
-    clearTimeout(timer)
-    await closing
-    signal.throwIfAborted()
-    const ok=!expired && status.code===0
-    const clean=maskSecrets(output.replace(/\x1b\[[\d;]*m/g,'').trim())
-    const result=expired?'已超时':status.code==null?'无法启动或已中止':'退出码 '+status.code
-    flow.command={command,exit:status.code,ms:Date.now()-start,expired}
-    notify({...event,status:ok?'completed':'failed',message:clean})
-    // Code fences prevent untrusted project output from turning into clickable actions.
-    const ticks=String.fromCharCode(96).repeat(3)
-    const excerpt=clean.slice(-4000).replace(/\x60/g,'ˋ')
-    return end('**'+command+'** · '+result+' · '+(flow.command.ms/1000).toFixed(1)+' s'+
-      (excerpt?'\n\n'+ticks+'text\n'+excerpt+'\n'+ticks:''),ok?'completed':'partial')
+    return exclusiveEdits(before.cwd,async()=>{
+      const current=await inspect().catch(()=>null)
+      signal.throwIfAborted()
+      if(current?.fingerprint!==before.fingerprint)
+        return end(t('项目脚本、源码或运行环境在审批后发生变化，未运行。','The scripts, sources or runtime changed after approval. Nothing ran.'))
+      const event={type:'agent:tool',id:randomUUID(),name:tool,args:command}
+      notify({...event,status:'running'})
+      let result
+      try{
+        result=await runCheck({program:current.program,cwd:current.cwd,plan,signal,timeout,
+          onProgress:({bytes,ms})=>{
+            if(!signal.aborted)notify({...event,status:'running',message:Math.round(ms/1000)+' s · '+bytes+' B'})
+          }})
+      }catch(error){
+        notify({...event,status:'failed',message:t('无法启动或已中止。','Launch failed or interrupted.')})
+        throw error
+      }
+      const {exit,expired,ms,output,bytes,cancelled,truncated}=result
+      const zero=!expired&&!cancelled&&exit===0
+      const empty=!expired&&!cancelled&&(
+        (tool==='python'&&/\bRan 0 tests?\b/.test(output))||
+        (tool==='node'&&/^(?:ℹ |# )tests 0\s*$/m.test(output))||
+        (tool==='ctest'&&/^No tests were found!?\s*$/mi.test(output))||
+        (tool==='go'&&/\[no test files\]/.test(output)&&!/^ok\s/m.test(output))||
+        (tool==='cargo'&&plan.args[0]==='test'&&/^running 0 tests$/m.test(output)&&
+          !/^running [1-9]\d* tests?$/m.test(output)))
+      const ok=zero&&!empty
+      const status=cancelled?t('已取消','Cancelled'):expired?t('已超时','Timed out'):
+        exit==null?t('无法启动或已中止','Launch failed or interrupted'):
+        empty?t('没有发现测试','No tests discovered'):t('退出码 ','Exit ')+exit
+      flow.command={command,exit,ms,bytes,expired,cancelled,truncated,empty}
+      notify({...event,status:ok?'completed':'failed',message:[status,output].filter(Boolean).join('\n')})
+      return end('**'+command+'** · '+status+' · '+(ms/1000).toFixed(1)+' s'+
+        (truncated||output.length>4000?t(' · 仅显示部分输出',' · Excerpt'):'')+quoteLog(output),
+        ok?'completed':'partial')
+    })
   }
-  async function close() {
+  function run(){
+    pending??=execute()
+    return pending
+  }
+  async function close(){
     controller.abort()
-    if (job) {
-      closing??=stopTree(job.child)
-      await closing
-      await job.finished
-    }
+    await pending?.catch(()=>{})
   }
   return {run,cancel:close,close}
 }

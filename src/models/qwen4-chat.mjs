@@ -199,3 +199,12 @@ export function parseToolCalls(text, tools) {
   } catch { return [] }
   return calls
 }
+
+// Diagnose a single, syntactically complete, unsupported XML invocation.
+// Never convert text to an executable alternative. No arguments leave here.
+export function unknownToolName(text, tools) {
+  if(!tools.length || text.length>32768)return
+  const match=/^ {0,3}<tool_call>\s*<function=([A-Za-z_][\w-]{0,63})>([\s\S]*?)<\/function>\s*<\/tool_call>\s*$/.exec(text)
+  if(!match || tools.some(t=>t.name===match[1]))return
+  try { xmlArgs(match[2]); return match[1] } catch { return }
+}

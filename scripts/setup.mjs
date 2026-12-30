@@ -21,6 +21,10 @@ function copy(source, dest) {
   cpSync(source, dest, {recursive:true, verbatimSymlinks:true})
 }
 const binary = realpathSync(node)
+if(process.platform==='win32'){
+  const {buildCheck}=await import('./build-check.mjs')
+  buildCheck(join(rt,'ascend'))
+}
 copy(binary, platform.nodePath(rt))
 copy(dirname(dirname(realpathSync(npm))), platform.npmRoot(rt))
 const mac = process.platform === 'darwin'
@@ -41,8 +45,9 @@ if (!existsSync(platform.pythonPath(rt))) throw Error('Python environment unavai
 for (const folder of ['dsh','browser','studio-tools','semantic']) {
   run(node,[npm,'ci','--ignore-scripts','--no-audit','--no-fund'],join(rt,folder))
 }
-run(node, ['node_modules/esbuild/bin/esbuild','exports.mjs','--bundle','--platform=node',
-  '--target=node24','--format=cjs','--minify','--legal-comments=linked','--outfile=tools.cjs'],
-  join(rt,'studio-tools'))
+for(const [entry,out] of [['exports','tools'],['checks','checks']])
+  run(node, ['node_modules/esbuild/bin/esbuild',entry+'.mjs','--bundle','--platform=node',
+    '--target=node24','--format=cjs','--minify','--legal-comments=linked','--outfile='+out+'.cjs'],
+    join(rt,'studio-tools'))
 if (process.platform==='win32') run(node,['scripts/setup-vision.mjs'])
 console.log('Ready. Run npm test, then npm start.')

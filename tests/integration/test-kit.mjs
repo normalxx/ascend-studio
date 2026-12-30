@@ -1,3 +1,4 @@
+import {verifyRetrieval} from './tool-intents.mjs'
 import { platform } from '../../src/platform/index.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -10,6 +11,7 @@ import { browserEntry } from '../../src/agents/clients/adapters.mjs'
 import { chromium } from '../../runtime/browser/node_modules/playwright/index.mjs'
 const runtime = resolve('runtime'),
   source = resolve('src/tools')
+const kit=[]
 const workspace = resolve('.test-output/v8/kit-' + Date.now())
 await mkdir(workspace, { recursive: true })
 const require = createRequire(import.meta.url)
@@ -33,6 +35,7 @@ await save('package.json', '{"name":"order","dependencies":{"a":"1"}}')
 await save('config.toml', 'count = 41')
 await save('config.yaml', 'count: 41')
 await save('doc.html', '<p>Hello</p><a href="guide">link</a>')
+await save('cleared.tsv', 'id\tpaid\ncup\t36.00\nship\t4.90\n')
 await save('orders.csv', 'name,amount\ncup,36\nship,5\n')
 await save(
   'test.png',
@@ -82,6 +85,7 @@ const { client, options } = await connectMcp(runtime, entry, workspace)
 const tested = new Set()
 try {
   const { tools } = await pages(client, 'listTools', 'tools', options)
+  kit.push(...tools.map(t=>({...t,name:'studio_local__'+t.name})))
   const cases = {
     file_tree: [{}, 'app.py'],
     find_files: [{ query: 'notes' }, 'notes.md'],
@@ -91,6 +95,7 @@ try {
     read_lines: [{ path: 'app.py', start: 2 }, 'return 41'],
     tail: [{ path: 'notes.md' }, 'New'],
     text_search: [{ query: 'def total' }, 'app.py'],
+    find_symbols: [{ query: 'total' }, 'app.py:'],
     text_stats: [{ path: 'notes.md' }, 'words'],
     diff_files: [{ path: 'notes.md', other: 'copy.md' }, '+Other'],
     code_outline: [{ path: 'app.mjs' }, 'total'],
@@ -114,6 +119,8 @@ try {
     csv_columns: [{ path: 'orders.csv' }, 'amount'],
     csv_read: [{ path: 'orders.csv' }, 'cup'],
     csv_filter: [{ path: 'orders.csv', column: 'name', value: 'ship' }, 'ship'],
+    csv_reconcile: [{path:'orders.csv',other:'cleared.tsv',key:'name',amount:'amount',
+      otherKey:'id',otherAmount:'paid'},'0.10'],
     csv_stats: [{ path: 'orders.csv', column: 'amount' }, '41'],
     sqlite_tables: [{ path: 'data.db' }, 'orders'],
     sqlite_schema: [{ path: 'data.db', table: 'orders' }, 'amount'],
@@ -173,12 +180,15 @@ try {
     ['calculate', { expression: 'open("x")' }],
     ['zip_read', { path: 'docs.zip', entry: '.env' }],
     ['csv_read', { path: 'orders.csv', limit: 9999 }],
+    ['csv_reconcile', {path:'orders.csv',other:'orders.csv',key:'name',amount:'amount'}],
+    ['csv_reconcile', {path:'orders.csv',other:'cleared.tsv',key:'name',amount:'amount',limit:0}],
+    ['csv_reconcile', {path:'orders.csv',other:'../cleared.tsv',key:'name',amount:'amount'}],
   ]) {
     assert.equal((await call(name, args)).isError, true, name)
   }
   console.log('Denied invalid or out-of-scope requests')
   assert.equal(failed.length, 0)
-  assert.equal(tested.size, 50)
+  assert.equal(tested.size, 52)
 } finally {
   await client.close()
 }
@@ -190,4 +200,5 @@ for (const extended of [false, true]) {
   )
   console.log('Browser', extended, Object.keys(meta.tools || {}).length)
   assert.equal(Object.keys(meta.tools).length, extended ? 72 : 54)
+  if(!extended)verifyRetrieval([...kit,...Object.values(meta.tools)])
 }

@@ -2,9 +2,9 @@ import { platform } from '../../platform/index.mjs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdir, readdir, mkdtemp, writeFile, rm, stat } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ownedProcess } from '../../core/process.mjs'
-import { projectPath, readProject, applyChange, rollback } from '../../core/project.mjs'
+import { projectPath, readProject, applyChange, rollback, exclusiveEdits } from '../../core/project.mjs'
 import { estimate, limitText } from '../../core/context.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -391,8 +391,9 @@ async function diffFor(runtime, path, before, after) {
   if (!patch || patch.length > 48000) throw Error('变更过大，无法完整预览。')
   return patch
 }
-async function publishChanges(opts, original, merged) {
+export async function publishChanges(opts, original, merged, refresh=snapshot) {
   const { workspace, runtime, directory, ask, notify, signal } = opts
+  if(opts.access==='read'||opts.restricted)throw Error('当前工作区为只读。')
   const changes = [...merged].filter(([p, code]) => original.get(p) !== code)
   if (!changes.length) throw Error('验证后未发现需要写入的变更。')
   const patches = await Promise.all(
@@ -408,8 +409,13 @@ async function publishChanges(opts, original, merged) {
     }))
   )
     throw Error('已拒绝合并，工作区未写入。')
+  return exclusiveEdits(workspace,lease=>commitBatch(opts,original,changes,refresh,reviewed,lease))
+}
+
+async function commitBatch(opts,original,changes,refresh,reviewed,lease) {
+  const {workspace,runtime,directory,notify,signal}=opts
   signal.throwIfAborted()
-  const current = await snapshot(workspace, signal)
+  const current = await refresh(workspace, signal)
   if (
     current.size !== original.size ||
     [...original].some(([p, v]) => current.get(p) !== v)
@@ -427,6 +433,7 @@ async function publishChanges(opts, original, merged) {
           directory: dir,
           ask: async () => true,
           signal,
+          lease,
           expected: original.get(path) ?? null,
         },
         path,
@@ -438,11 +445,14 @@ async function publishChanges(opts, original, merged) {
     for (const [p, code] of changes)
       if ((await readProject(workspace, p)) !== code)
         throw Error('写入核对失败 · ' + p)
+    // Keep on-disk checks in the same rollback boundary as publication.
+    await opts.validateSaved?.()
+    signal.throwIfAborted()
   } catch (e) {
     const errors = []
     for (const c of saved.reverse())
       try {
-        await rollback(dir, workspace, c.id)
+        await rollback(dir, workspace, c.id, lease)
       } catch (err) {
         errors.push(c.path + ': ' + err.message)
         notify({ type: 'agent:change', change: c })
@@ -454,7 +464,11 @@ async function publishChanges(opts, original, merged) {
           : '，本轮已回滚。'),
     )
   }
-  for (const change of saved) notify({ type: 'agent:change', change })
+  const batch=saved.length>1?randomUUID():null
+  for (const change of saved) {
+    if(batch)change.batch=batch
+    notify({ type: 'agent:change', change })
+  }
   return {paths:saved.map((c) => c.path),reviewed}
 }
 

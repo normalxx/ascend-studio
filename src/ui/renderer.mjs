@@ -4,6 +4,8 @@ import {githubIntent,projectCheck} from '../core/intent.mjs'
 import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
+import { fileReferences } from './file-references.mjs'
+import {toolLabel} from './tool-label.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from '../models/model-settings.mjs'
 import {
@@ -384,12 +386,13 @@ function confirmAction(title, body, fn) {
   }
   $('confirm-dialog').showModal()
 }
-function insert(text) {
+function insert(text, files) {
   if (!current()) {
     toast(tr('请先新建会话'), true)
     return
   }
   go('workspace')
+  if (files?.length && !references.add(files)) return
   $('prompt').value = [$('prompt').value, text].filter(Boolean).join('\n\n')
   $('prompt').focus()
   $('prompt').dispatchEvent(new Event('input'))
@@ -1484,7 +1487,7 @@ function enrich(article, m, s) {
   if (m.text && !m.localOnly && m.state !== 'running')
     bar.append(ico('BrainCircuit', tr('存为项目记忆'), () => memoryDialog(m.text)))
   if (m.role === 'user')
-    bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text)))
+    bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text, m.files)))
   if (m.state !== 'running')
     bar.append(ico('GitBranch', tr('从这里创建分支'), () => newSession(s, m.id)))
   if (['paused', 'failed', 'interrupted'].includes(m.state)) {
@@ -1492,7 +1495,7 @@ function enrich(article, m, s) {
     if ((!m.resumeLocalId || m.resumeLocalId===s.localId) && m.resumeText && s.messages.at(-1) === m && (!m.resumeProvider || m.resumeProvider === s.provider))
       bar.append(button(tr('接着写'), () => insert(tr('继续'))))
     if (m.state!=='paused' && prev?.role === 'user')
-      bar.append(button(tr('载入重试'), () => insert(prev.text)))
+      bar.append(button(tr('载入重试'), () => insert(prev.text, prev.files)))
   }
   article.append(bar)
 }
@@ -1729,8 +1732,13 @@ function go(next) {
 }
 
 const current = () => state?.sessions.find((s) => s.id === selected)
+const references = fileReferences({
+  input: $('prompt'), el, ico, button, invoke, toast,
+  onChange: () => { $('send').disabled = !canSend(current()) },
+})
 function render() {
   const now = current()
+  references.sync(now)
   const pill = $('engine-pill')
   const chat = view === 'workspace' && now
   const target = state.preferred
@@ -1796,7 +1804,7 @@ function canSend(session) {
     )
   return (
     !!session &&
-    !!$('prompt').value.trim() &&
+    !!($('prompt').value.trim() || references.files.length) &&
     (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember || !!(session.policy!=='chat' && (projectCheck($('prompt').value) || githubIntent($('prompt').value,session.github))) ||
@@ -1850,6 +1858,8 @@ function renderWork(session) {
         el('div', 'message-head', message.role === 'user' ? tr('你') : 'Ascend'),
       )
       const body = el('div', 'message-body')
+      if (message.role === 'user' && message.files?.length)
+        article.append(references.row(message.files))
       if (message.role === 'assistant')
         renderAnswer(body, displayText(message.text), message, session)
       else
@@ -1863,7 +1873,8 @@ function renderWork(session) {
           el(
             'summary',
             '',
-            `${tool.name} · ${outcomes[tool.status] ?? tool.status}`,
+            tool.stage && tool.checks ? toolLabel(tool,english) :
+              `${toolLabel(tool,english)} · ${outcomes[tool.status] ?? tool.status}`,
           ),
         )
         if (tool.args) details.append(el('pre', '', diagnostic(tool.args)))
@@ -1931,7 +1942,8 @@ function renderWork(session) {
         preview.open=!!row.reviewed
         const body=el('pre','',maskSecrets(row.preview))
         body.tabIndex=0
-        preview.append(el('summary','',tr('查看脱敏后的发送内容')),body)
+        preview.append(el('summary','',row.projectCheck?
+          (english?'Check permissions':'项目检查权限'):tr('查看脱敏后的发送内容')),body)
         const edits=row.choices?.filter(c=>c.id.startsWith('omit-'))
         if (edits?.length) {
           const controls=el('div','actions')
@@ -2740,7 +2752,7 @@ function accessNote() {
     read:'仅允许项目读取和经确认的公开查询。禁用写入、脚本与通用 MCP。',
     ask:'每次外发、编辑和执行都需确认。',
     default:'普通读取直接进行。可按任务授权同范围外发，编辑和外部操作仍需确认。',
-    full:'下一条任务可直接编辑工作区，并运行你明确指定的 npm 脚本。脚本以当前用户权限运行。外发仍需审批。'
+    full:'下一条任务可直接编辑工作区，并运行你明确指定的项目检查及复测。项目代码能联网并读写本地文件。'
   }[$('workspace-access').value])
 }
 $('quick-access').onclick=()=>{
@@ -2780,8 +2792,10 @@ $('export').onclick = async () => {
 $('fork').onclick = () => newSession(current())
 $('skill').onclick = () => go('library')
 $('attach').onclick = async () => {
-  const content = await invoke('attachment', { id: selected })
-  if (content) insert(content)
+  const {id,workspace} = current()
+  const files = await invoke('attachment', {id}, $('attach'))
+  if (files?.length && selected === id && current()?.workspace === workspace)
+    references.add(files)
 }
 $('import-skill').onclick = async () => {
   const result = await invoke('importSkill')
@@ -2885,15 +2899,17 @@ $('chat-form').onsubmit = async (e) => {
   e.preventDefault()
   const text = $('prompt').value.trim(),
     id = selected
-  if (!text || $('send').disabled) return
+  if ($('send').disabled || !canSend(current())) return
+  const session = current(), files = references.files
+  references.clear()
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
   const enqueue=state.running===id
   const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
-    ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
-    : await invoke('run',{id,text,english})
+    ? await invoke('queuePrompt',{id,text,files,action:'add',turn:session.messages.at(-1)?.id})
+    : await invoke('run',{id,text,files,english})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
@@ -2901,6 +2917,7 @@ $('chat-form').onsubmit = async (e) => {
       .find((s) => s.id === id)
       ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
+    references.restore(session, files)
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
   }
@@ -2915,7 +2932,21 @@ function theme(value) {
 theme(localStorage.getItem('theme') || 'light')
 $('theme').onclick = () =>
   theme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
-function palette() {
+const checkEntries=[
+  ['npm test','项目测试','Package tests'],
+  ['node --test','Node.js 测试','Node.js tests'],
+  ['python -m unittest discover','Python 测试','Python tests'],
+  ['npm run lint','代码规范','Lint'],
+  ['npm run typecheck','类型检查','Type check'],
+  ['npm run build','构建项目','Build'],
+  ['pytest -q','Pytest 测试','Pytest'],
+  ['cargo test --offline','Rust 测试','Rust tests'],
+  ['go test ./...','Go 测试','Go tests'],
+  ['dotnet test --no-restore','.NET 测试','.NET tests'],
+  ['cmake --build build','CMake 构建','CMake build'],
+  ['ctest --test-dir build --output-on-failure','CTest 测试','CTest'],
+]
+function palette(checks=false) {
   const list = [
     [tr('新建任务'), () => newSession()],
     [tr('添加模型连接'), () => apiEdit()],
@@ -2929,6 +2960,7 @@ function palette() {
           [tr('查看执行过程'), () => { go('workspace');dock.show('activity') }],
           [tr('浏览工作区文件'), () => { go('workspace');dock.show('files') }],
           [tr('运行内置工具'), () => { go('workspace');dock.show('tools') }],
+          [english?'Project checks…':'项目检查…', () => palette(true)],
           [tr('项目记忆'), () => memoryDialog()],
           [tr('会话设置'), settings],
           [tr('创建分支'), () => newSession(current())],
@@ -2940,8 +2972,34 @@ function palette() {
       () => selectSession(s.id),
     ]),
   ]
+  const session=current()
   const filter = $('command-query')
   filter.value = ''
+  const previous=$('command-info')
+  previous.hidden=!checks
+  if(checks){
+    const blocked=session?.access==='read'||session?.offline
+    const wrongMode=!['auto','build'].includes(session?.policy)
+    const draft=!!($('prompt').value.trim() || references.files.length)
+    list.length=0
+    const note=blocked?
+      (english?'Project checks are disabled by your access settings.':'当前权限禁止运行项目检查。'):
+      wrongMode?(english?'Choose Auto or Build in the composer first.':'请在输入框下方切换为自动或编写模式。'):
+      draft?(english?'Finish or clear your draft before inserting a command.':'请先发送或清空当前草稿，再选择命令。'):
+      session?.access==='full'?
+        (english?'Insert only. Sending the next task runs project code without another prompt.':'选择只会填入命令。发送后将以完全访问权限执行项目代码。'):
+        (english?'Insert a command, then send it to review. Local tools must be installed.':'选择命令填入输入框，发送后再确认。对应工具需已安装。')
+    previous.textContent=note
+    if(blocked)list.push([english?'Review access':'查看权限',()=>$('quick-access').click()])
+    if(session&&!blocked&&!wrongMode&&!draft){
+      for(const [command,cn,en] of checkEntries){
+        list.push([(english?en:cn)+' · '+command,()=>{
+          if(current()?.id===session.id&&!$('prompt').value.trim()&&!references.files.length)insert(command)
+        }])
+      }
+    }
+    list.push([english?'Back to commands':'返回命令列表',()=>palette()])
+  }
   filter.oninput = () => {
     const actions = list
       .filter(([name]) =>
@@ -2968,12 +3026,12 @@ function palette() {
   $('palette').showModal()
   filter.focus()
 }
-$('command').onclick = palette
+$('command').onclick = () => palette()
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || document.querySelector('dialog[open]')) return
   if (!e.ctrlKey && !(root.macOS && e.metaKey && !e.altKey && !e.shiftKey)) return
   const fn = {
-    k: palette,
+    k: () => palette(),
     n: () => newSession(),
     f: () => $('search').focus(),
   }[e.key.toLowerCase()]
@@ -3043,7 +3101,7 @@ $('content-attach').onclick = () => {
 }
 
 const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
-  testTool,serverLabel,getState:()=>state,current})
+  testTool,serverLabel,getState:()=>state,current,references})
 setupCatalog({$, root, el, button, toast, invoke})
 const pendingAnswers = new WeakSet()
 root.onEvent((event) => {

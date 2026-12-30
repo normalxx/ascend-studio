@@ -4,6 +4,9 @@ The project license covers original Ascend Studio work. Software from other auth
 
 | Distributed source | Origin and license |
 | --- | --- |
+| Workspace ignore rules | [ignore](https://github.com/kaelzhang/node-ignore) 5.3.2, [MIT](licenses/ignore-LICENSE.txt) |
+| JavaScript scope checks | [Acorn](https://github.com/acornjs/acorn) 8.19.2, [MIT](licenses/acorn-LICENSE.txt) |
+| Local JavaScript checks | [QuickJS WebAssembly](https://github.com/justjake/quickjs-emscripten) 0.32.0, [wrapper and engine](licenses/quickjs-LICENSE.txt), [core and FFI types](licenses/quickjs-core-LICENSE.txt), MIT |
 | Icon geometry in `src/ui/vendor/icons.mjs` | [Lucide](https://github.com/lucide-icons/lucide) and Feather-derived artwork, [license and attribution](licenses/lucide.txt) |
 | Bundled renderer in `src/ui/vendor/markdown.mjs` | [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3, [MIT](licenses/markdown-it-LICENSE.txt) |
 | Windows object detection | [YOLOX-S 640](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox) from OpenCV Zoo, [Apache-2.0](licenses/yolox-LICENSE.txt), unmodified ONNX weights in the Windows installer |

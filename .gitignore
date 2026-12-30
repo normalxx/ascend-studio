@@ -7,6 +7,7 @@ runtime/ascend/
 runtime/profiles/
 runtime/semantic/model/
 runtime/studio-tools/tools.cjs*
+runtime/studio-tools/checks.cjs*
 runtime/studio-tools/modules.json
 *.gguf
 *.ascend

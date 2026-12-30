@@ -10,8 +10,8 @@ import tempfile
 def verify_desktop_helper(helper, root):
     sources = list((root/'src/platform/windows').glob('*.cs'))
     if not sources or helper.stat().st_mtime_ns < max(p.stat().st_mtime_ns for p in sources):
-        raise ValueError('Stale Windows helper. Run npm run build:desktop and restage the executable.')
-    built = root / 'runtime/ascend/ascend-desktop.exe'
+        raise ValueError(f'Stale {helper.name}. Run npm run build:desktop and restage the executable.')
+    built = root / 'runtime/ascend' / helper.name
     if built.is_file() and hashlib.sha256(built.read_bytes()).digest() != hashlib.sha256(helper.read_bytes()).digest():
         raise ValueError('Staged Windows helper differs from the local production build.')
 
@@ -41,6 +41,11 @@ def main():
                  stage/'resources/runtime/node/node.exe', stage/'resources/runtime/python/python.exe']:
         if not path.is_file():
             raise FileNotFoundError(path)
+    if (stage/'resources/app/src/tools/project-check.mjs').is_file():
+        launcher = stage / 'resources/runtime/ascend/ascend-job.exe'
+        if not launcher.is_file():
+            raise ValueError('Missing check launcher. Run npm run build:desktop.')
+        verify_desktop_helper(launcher, Path(__file__).resolve().parents[1])
     if (stage/'resources/app/src/tools/desktop.mjs').is_file():
         helper = stage / 'resources/runtime/ascend/ascend-desktop.exe'
         if not helper.is_file():
