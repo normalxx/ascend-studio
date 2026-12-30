@@ -1084,6 +1084,14 @@ $('import-vision').onclick=async()=>{
     refreshLimits()
   }
 }
+function runningDevice(active,brief=false) {
+  const label=backendNames[active.backend]?.label || active.backend.toUpperCase()
+  const path=[label,active.tuning?.hipProfile,active.selection?.fallback && tr('已回退')]
+  if(!brief)path.push(active.tuning?.gpu || active.gpu,
+    active.selection?.withoutDraft && tr('未使用草稿头'),
+    active.context && tr('上下文窗口')+' '+active.context.toLocaleString())
+  return path.filter(Boolean).join(' · ')
+}
 async function editLimits(id, local) {
   closePicker()
   if (state.running || state.loading) return
@@ -1112,6 +1120,8 @@ async function editLimits(id, local) {
   $('backend-field').hidden=!local || Object.keys(choices).length<2
   opts($('backend-choice'),choices)
   $('backend-choice').value=placement
+  $('backend-status').hidden=!active
+  $('backend-status').textContent=active ? tr('当前运行')+' · '+runningDevice(active) : ''
   const visionId=local&&row.visionId||''
   $('vision-field').hidden=!profile?.projectors&&!visionId
   projectors(profile?.projectors??[],visionId)
@@ -1262,7 +1272,7 @@ function drawPicker() {
   }
   for (const model of state.models) {
     const loaded = state.selectedModel===model.id && state.engine || state.helperId===model.id && state.helper
-    add(model.label, loaded ? loaded.backend.toUpperCase() : tr('点击加载'), 'ModelStack', 'local', model.id)
+    add(model.label, loaded ? runningDevice(loaded,true) : tr('点击加载'), 'ModelStack', 'local', model.id)
   }
   for (const c of state.connections) {
     add(
@@ -2280,7 +2290,7 @@ function renderModels() {
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : '') +
-          (active||helping ? ' · '+(active ? state.engine : state.helper).backend.toUpperCase() : ''),
+          (active||helping ? ' · '+runningDevice(active ? state.engine : state.helper,true) : ''),
         '',
         [limitsButton(model.id,true), remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
       )

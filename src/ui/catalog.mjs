@@ -87,13 +87,12 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
         $('catalog-note').textContent=tr('本机使用原始 GGUF，跳过 NVFP4 转换。优先选择 Q4_K_M。')
         $('catalog-draft-note').textContent=tr('本机直接使用 GGUF 主模型，已跳过草稿头。')
       }
-      if (!hw.cuda && !root.macOS) $('catalog-note').textContent = tr('GGUF 使用 Vulkan 加载，自动检测可用设备。')
-      if (hw.vulkan && !root.macOS && !hw.shared && data.models.some(m=>m.id===data.suggested && m.graph))
-        note.textContent=tr('根据当前空闲显存推荐模型，Vulkan 会自动分配模型层。')
+      if (!root.macOS && !original)
+        note.textContent=tr('加载时根据模型和可用显存自动选择设备。启动失败时会尝试其他兼容后端。')
       const memory = (title,free,total) => tr(title) + ' ' + capacity(free) + ' / ' + capacity(total)
       $('catalog-hardware').textContent = [
         root.macOS ? tr('统一内存') + ' ' + capacity(hw.ram) : memory('可用内存',hw.available,hw.ram),
-        !hw.shared && hw.gpu && memory('可用显存',hw.gpu.free,hw.gpu.total),
+        hw.gpu && (!hw.shared || hw.gpu.total>hw.ram) && memory('可用显存',hw.gpu.free,hw.gpu.total),
         tr('可用磁盘') + ' ' + capacity(hw.disk),
       ].filter(Boolean).join(' · ')
       folder.textContent = tr('更改目录') + ' · ' + result.folder
@@ -144,6 +143,8 @@ export function setupCatalog({$, root, el, button, toast, invoke}) {
         const memory = !m.draft && m.fit === 'memory' && reason !== fit.memory
         body.append(el('small',ok?'recommended':'', (ok && m.packed ? tr('高速模式 · ') : '') + (memory ? tr(fit.memory) + ' ' : '') + summary))
       }
+      if(m.direct && m.enough && !m.conflict)
+        body.append(el('small','',tr('缓存空间不足时可直接加载 GGUF。')))
       if (current?.active) {
         const bar = el('progress')
         bar.dataset.count = m.count

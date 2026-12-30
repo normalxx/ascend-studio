@@ -56,7 +56,7 @@ import { AscendCore } from '../models/engine.mjs'
 import {addProjector,projectorChoices,withProjector} from './vision-files.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
-import {matchingGGUF} from '../models/qwen4-device.mjs'
+import {matchingGGUF,uniqueMain} from '../models/qwen4-device.mjs'
 import {packFamily} from '../models/qwen4-pack.mjs'
 import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
@@ -1319,6 +1319,7 @@ const actions = {
     ) {
       throw new Error('检查模型、后端或上下文配置。')
     }
+    const requestedId=id
     if (model.family===packFamily && backend==='auto' && (!model.placement || model.placement==='auto')) {
       const gpu=await platform.cudaMemory?.()
       idle()
@@ -1331,20 +1332,32 @@ const actions = {
     if (backend==='auto' && model.placement) [backend,device] = model.placement.split('/')
     if (backend!=='auto' && !platform.backends.includes(backend)) throw Error('所选推理设备不可用。')
     const launch = launchProfile({...model,device},backend)
+    // A packed model cannot be executed by a GGUF worker. Only allow a
+    // single known, unpinned main model outside the other running slot.
+    const spare=model.family===packFamily && backend==='auto' && uniqueMain(data.models)
+    const occupied=helper ? engine.active && data.selectedModel : helperEngine.active && data.helperId
+    if(spare && spare.id!==occupied && (!spare.placement || spare.placement==='auto') && !spare.visionId)
+      launch.ggufFallback={path:spare.path,label:spare.label}
+    const switchTo=async(runner,priorId)=>{
+      const loaded=await runner.switchModel(launch,backend,context,modelFor(priorId))
+      if(loaded.selection?.fromPack)id=spare.id
+      if(id!==requestedId)
+        loaded.selection={...loaded.selection,fallback:true,fromPack:true}
+    }
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
       if (helper) {
         if (engine.active && data.selectedModel === id)
           throw Error('请选择另一份模型作为协作模型。')
-        await helperEngine.switchModel(launch, backend, context, modelFor(data.helperId))
+        await switchTo(helperEngine,data.helperId)
         data.helperId = id
         await save()
         return snapshot()
       }
       if (helperEngine.active && data.helperId === id)
         throw Error('请先停止该模型的协作实例。')
-      await engine.switchModel(launch, backend, context, modelFor(data.selectedModel))
+      await switchTo(engine,data.selectedModel)
       if (!keepDefault) {
         data.preferred = 'local'
         data.defaultLocalId = id

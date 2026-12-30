@@ -50,7 +50,7 @@ async function serve(){
     if(stopping)return
     out({type:'ready',baseURL:active.endpoint+'/v1',model:'ascend-local',context:active.context,
       backend:active.backend,device:active.device,vision:!!active.tuning?.vision,route:active.executionPath,layers:active.tuning?.layers,
-      hipProfile:active.tuning?.hipProfile,experts:active.tuning?.experts})
+      hipProfile:active.tuning?.hipProfile,experts:active.tuning?.experts,selection:active.selection})
   }catch(error){
     if(stopping)return
     await stop()

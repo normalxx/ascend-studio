@@ -5,9 +5,10 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { loopbackPort, ownedProcess } from '../core/process.mjs'
 import { prepareMtp } from './mtp.mjs'
 import {packBudget,ggufContext} from './vram.mjs'
-import {qwen4Device} from './qwen4-device.mjs'
+import {qwen4Device,cacheAvailable} from './qwen4-device.mjs'
 import { packFamily } from './qwen4-pack.mjs'
 import {preferMeasured} from './device-comparison.mjs'
+import {autoDevices,retryableStart} from './auto-devices.mjs'
 import {GraphWorker} from './graph-worker.mjs'
 import {hipRoutes} from './hip-profile.mjs'
 import {graphPath,graphContext,graphOptions} from '../platform/graph.mjs'
@@ -146,32 +147,72 @@ export class AscendCore {
       throw Error('上下文长度超出模型支持的范围。')
     if (profile.family === packFamily) {
       if (!platform.qwen4Host || !['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
-      return this.startPacked(profile,context)
+      try {
+        const packed=await this.startPacked(profile,context)
+        packed.selection={mode:selected==='auto'?'auto':'manual',requestedContext:context,fallback:false}
+        return packed
+      } catch(error) {
+        if(epoch!==this.generation || selected!=='auto' || model.device ||
+           !model.ggufFallback || !retryableStart(error))throw error
+        await this.stopWorkers()
+        const alternate=await readModelProfile(model.ggufFallback.path)
+        if(epoch!==this.generation)throw Error('Startup cancelled')
+        if(alternate.family!=='qwen4'||alternate.draft||alternate.projector)throw error
+        this.report({type:'diagnostic',message:'DFlash2 unavailable. Retrying the registered Qwen4 GGUF.'})
+        const active=await this.#start(model.ggufFallback,'auto',Math.min(context,alternate.limit||context),alternate)
+        active.selection={...active.selection,requestedContext:context,fromPack:true,fallback:true}
+        return active
+      }
     }
+    if(selected==='auto' && model.device)throw Error('Select a backend with the device.')
     if(selected==='openvino'&&!model.device)throw Error('Select an explicit OpenVINO device.')
     const qwen=profile.family==='qwen4'
     const gpu=qwen && platform.windowsIntegrations ? await this.cudaInfo():null
     const mode=qwen && platform.windowsIntegrations ? qwen4Device(gpu):null
+    const automatic=selected==='auto' && !model.device
+    const wantedDraft=!!model.mtp
     // Ada runs the original routed quantization. An NVFP4 draft is not portable.
     if (qwen && mode && mode!=='nvfp4') {
       model={...model,mtp:undefined,directGGUF:true}
     }
     let candidates = (await this.devices()).filter(d =>
       !(d.backend==='cuda' && mode==='portable' && !d.adapters?.length) &&
-      d.names.length && (!model.mtp || d.backend === 'cuda') &&
+      d.names.length && (automatic || !model.mtp || d.backend === 'cuda') &&
       (selected === 'auto' || d.backend === selected) &&
       (d.backend!=='openvino' || selected==='openvino'))
     if (!candidates.length)
       throw Error('所选推理后端不可用，请检查运行时与 GPU。')
-    // Dense GGUFs do not have routed experts. Their graph worker is independent
-    // of the native CUDA / streamed MoE runtime.
-    if (selected === 'auto' && !model.mtp && profile.architecture && !profile.experts &&
-        profile.family === 'auto') candidates.sort((a,b) =>
-          Number(a.backend==='cpu')-Number(b.backend==='cpu') ||
-          Number(!!b.adapters?.length)-Number(!!a.adapters?.length))
-    if(selected==='auto' && !model.mtp && !model.device && model.calibration)
-      candidates=await preferMeasured(candidates,model.calibration,this.runtime,profile,context)
-    const failed = []
+    if(automatic){
+      candidates=autoDevices(candidates,profile,context,mode)
+      if(!model.mtp && model.calibration)
+        candidates=await preferMeasured(candidates,model.calibration,this.runtime,profile,context)
+    }
+    const failed=[]
+    const ready=active=>{
+      if(active && active===this.active){
+        const withoutDraft=wantedDraft&&!active.mtp
+        active.selection={mode:automatic?'auto':'manual',requestedContext:context,
+          fallback:!!(failed.length || active.tuning?.hipFallback || withoutDraft),withoutDraft}
+      }
+      return active
+    }
+    // MTP accelerates the selected main GGUF. In automatic mode a missing
+    // converter, incompatible draft or failed worker must not strand it.
+    if(automatic && model.mtp){
+      const cuda=candidates.find(d=>d.backend==='cuda')
+      if(cuda && executionRoutes(cuda,cuda.adapters?.[0],profile,model,mode).includes('native')){
+        if(epoch!==this.generation)throw Error('Startup cancelled')
+        try{
+          return ready(await this.startCoreBackend('cuda',model,profile,ggufContext(gpu,context),undefined,true))
+        }catch(error){
+          await this.stopWorkers()
+          if(epoch!==this.generation || !retryableStart(error))throw error
+          failed.push('CUDA MTP · '+error.message)
+        }
+      }
+      this.report({type:'diagnostic',message:'MTP unavailable. Retrying the selected GGUF without a draft.'})
+      model={...model,mtp:undefined}
+    }
     for (const device of candidates) {
       const {backend,adapters} = device
       const adapter = model.device
@@ -190,13 +231,12 @@ export class AscendCore {
       for (const {route,target} of attempts) {
         if (epoch !== this.generation) throw Error('Startup cancelled')
         try {
-          if (route==='graph') return await this.startGraph(backend,target,profile,context)
+          if (route==='graph') return ready(await this.startGraph(backend,target,profile,context,automatic))
           const effective=qwen && backend==='cuda'?ggufContext(gpu,context):context
-          return await this.startCoreBackend(backend,model,profile,effective,backend==='vulkan'?adapter:undefined)
+          return ready(await this.startCoreBackend(backend,model,profile,effective,backend==='vulkan'?adapter:undefined,automatic))
         } catch (error) {
           await this.stopWorkers()
-          if(error.code==='EADDRINUSE')throw error
-          if (epoch !== this.generation) throw error
+          if(!retryableStart(error) || epoch!==this.generation)throw error
           const tag=route==='graph'?route+'/'+target.name:route
           failed.push(backend.toUpperCase() + ' (' + tag + ') ' + error.message)
           this.report({type:'diagnostic',message:failed.at(-1)})
@@ -206,7 +246,7 @@ export class AscendCore {
     throw Error(failed.join('\n'))
   }
 
-  async startGraph(backend, adapter, profile, requested) {
+  async startGraph(backend, adapter, profile, requested, automatic=false) {
     const context=graphContext(profile,adapter,requested,backend)
     const epoch = this.generation
     const variants=backend==='hip'?hipRoutes(profile,adapter,context):['']
@@ -219,11 +259,25 @@ export class AscendCore {
       const worker=new GraphWorker(host,graphOptions(host,backend,adapter),logFile,this.snapshots)
       try {
         return await this.startWorker({worker,backend,profile,context,logFile,epoch,
-          executionPath:'ascend-graph-'+backend,setup:()=>worker.start(profile,context,backend,adapter,variant)})
+          executionPath:'ascend-graph-'+backend,setup:async()=>{
+            const info=await worker.start(profile,context,backend,adapter,variant)
+            // A driver can enumerate a device whose kernels cannot run.
+            // Exercise the loaded graph before making its endpoint visible.
+            // The optimized HIP worker performs its own native warm-up.
+            if(automatic && platform.windowsIntegrations && platform.backends.includes(backend) &&
+               !variant && backend!=='cpu'){
+              const prompt=worker.prompt({messages:[{role:'user',content:'1'}]})
+              await worker.generate({prompt,max:2,temperature:0,allowLookup:false},
+                {signal:AbortSignal.timeout(90000)})
+              info.preflight=true
+            }
+            if(variant!==variants[0])info.hipFallback=true
+            return info
+          }})
       } catch(error) {
         // startWorker has awaited close(). Do not retry after cancellation,
         // a port conflict, or when explicitly measuring a particular build.
-        if(epoch!==this.generation || error.code==='EADDRINUSE' || variant===variants.at(-1))throw error
+        if(epoch!==this.generation || !retryableStart(error) || variant===variants.at(-1))throw error
         this.report({type:'diagnostic',message:'HIP '+variant+' unavailable. Retrying standard HIP on '+adapter.name+'.'})
       }
     }
@@ -285,7 +339,7 @@ export class AscendCore {
     return prepareMtp(options)
   }
 
-  async startCoreBackend(backend, model, profile, context, adapter) {
+  async startCoreBackend(backend, model, profile, context, adapter, automatic=false) {
     const epoch = this.generation
     const host = this.resolveCoreHost(backend)
     const path = profile.path ?? await realpath(modelGroup(model.path).first)
@@ -297,6 +351,12 @@ export class AscendCore {
       mkdir(logDir, { recursive: true }),
     ])
     if (epoch !== this.generation) throw Error('Startup cancelled')
+    if (automatic && backend==='cuda' && profile.family==='qwen4' && !model.directGGUF &&
+        !(await cacheAvailable(this.state))) {
+      if(model.mtp)throw Error('Not enough disk space for a new expert cache and draft.')
+      model={...model,directGGUF:true}
+    }
+    if(epoch!==this.generation)throw Error('Startup cancelled')
     let draft
     if (model.mtp) {
       if (backend !== 'cuda' || profile.family !== 'qwen4') throw Error('MTP requires Qwen4 CUDA')

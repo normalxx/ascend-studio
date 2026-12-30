@@ -59,18 +59,22 @@ function output(res, responses, stream, tools) {
 
   // Emit ordinary prose immediately even when the agent advertises tools.
   // Keep only a possible marker suffix until the next token resolves it.
-  const marker = '<tool_call>'
+  const markers = ['<tool_call>','<function_calls>']
+  const markerAt=value=>value.search(/<tool_call>|<function_calls>/)
   let pending = '', held = false
   function onText(chunk) {
     if (!stream || held) return
     if (!tools.length) return text(chunk)
     pending += chunk
-    let cut = pending.indexOf(marker)
+    let cut = markerAt(pending)
     if (cut >= 0) held = true
     else {
-      let n = Math.min(marker.length-1,pending.length)
-      while (n && !pending.endsWith(marker.slice(0,n))) n--
-      cut = pending.length-n
+      cut=pending.length
+      for (const marker of markers) {
+        let n = Math.min(marker.length-1,pending.length)
+        while (n && !pending.endsWith(marker.slice(0,n))) n--
+        cut=Math.min(cut,pending.length-n)
+      }
     }
     if (cut) text(pending.slice(0,cut))
     pending = pending.slice(cut)
@@ -78,7 +82,7 @@ function output(res, responses, stream, tools) {
 
   function finish(result) {
     const calls = result.finish_reason === 'stop' ? parseToolCalls(result.text,tools) : []
-    const content = calls.length ? (result.text.split(marker,1)[0] || null) : result.text
+    const content = calls.length ? (result.text.slice(0,markerAt(result.text)) || null) : result.text
     const reason = calls.length ? 'tool_calls' : result.finish_reason
     const {prompt_n:input, predicted_n:generated} = result.timings
     if (stream) {

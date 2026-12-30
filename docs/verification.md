@@ -1,5 +1,9 @@
 # Preview verification · 预览版验证
 
+For the unified Windows installer, see [installed build checks](windows-unified.md#installed-build-checks).
+
+Windows 统一安装包请查看[安装与验证说明](windows-unified.md#中文说明)。
+
 These worker checks precede the earlier Windows preview and graph results. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.

@@ -1,10 +1,21 @@
 Unicode true
 RequestExecutionLevel user
-!ifdef FAST_BUILD
-  SetCompressor /SOLID zlib
+; Keep the unified payload independently seekable. Solid extraction
+; would buffer a second full copy of the expanded runtime in %TEMP%.
+!ifdef UNIFIED
+  !ifdef FAST_BUILD
+    SetCompressor zlib
+  !else
+    SetCompressor lzma
+    SetCompressorDictSize 16
+  !endif
 !else
-  SetCompressor /SOLID lzma
-  SetCompressorDictSize 32
+  !ifdef FAST_BUILD
+    SetCompressor /SOLID zlib
+  !else
+    SetCompressor /SOLID lzma
+    SetCompressorDictSize 32
+  !endif
 !endif
 !include "MUI2.nsh"
 !include "x64.nsh"

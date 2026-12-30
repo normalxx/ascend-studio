@@ -38,6 +38,12 @@ for(const capability of [8.9,12])for(const totalMiB of [8151,16343]) {
 }
 console.log('PASS Ada and Blackwell at 8 and 16 GiB, including memory pressure')
 const GiB=2**30
+const reserved={ram:16*GiB,available:9*GiB,shared:true,graph:true,
+  graphGpu:{integrated:true,total:54*GiB,free:52*GiB}}
+const full=catalog.find(m=>m.quant==='UD-Q4_K_M')
+assert.equal(suitability(full,reserved),'recommended')
+assert.equal(suitability(full,{...reserved,graphGpu:{...reserved.graphGpu,free:24*GiB}}),'busy')
+assert.equal(suitability(full,{...reserved,graphGpu:{...reserved.graphGpu,total:10*GiB,free:9*GiB}}),'memory')
 function candidate(gpu,extra={}) {
   const hw={cuda:true,vulkan:true,packed:true,gpu,graphGpu:gpu,ram:32*GiB,available:24*GiB,...extra}
   const rows=catalog.map(m=>({...m,fit:suitability(m,hw),size:m.parts.reduce((n,p)=>n+p.size,0),enough:true,room:true}))

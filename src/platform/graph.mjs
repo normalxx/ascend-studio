@@ -31,6 +31,13 @@ export function graphOptions(file,backend,adapter) {
   const key=Object.keys(env).find(k=>k.toLowerCase()==='path')??'PATH'
   // On Windows, HIP SDK installs can expose only a root variable.
   // Limit this search path to the HIP child, after any bundled runtime.
+  const bundled=backend==='hip' && existsSync(join(dirname(file),'gfx1151-only'))
+  if(bundled){
+    // Resolve architecture data and BLAS from this distribution, never
+    // combine a packaged library with a different user's SDK data.
+    for(const k of Object.keys(env))
+      if(/^(ROCM_PATH|HIP_PATH|ROCBLAS_TENSILE_LIBPATH|HIPBLASLT_TENSILE_LIBPATH)$/i.test(k))delete env[k]
+  }
   const sdk=backend==='hip' && process.platform==='win32' && (env.ROCM_PATH || env.HIP_PATH)
   const vendor=sdk && isAbsolute(sdk) && !sdk.includes(delimiter) && join(sdk,'bin')
   env[key]=[join(dirname(file),'runtime'),dirname(file),vendor,env[key]].filter(Boolean).join(delimiter)
@@ -60,9 +67,14 @@ export async function graphDevices(runtime,ids) {
 
 // Some iGPU drivers report shared address space instead of the OS budget.
 // Leave room for the app, staging and unrelated foreground programs.
-export function sharedBudget(adapter,available=freemem()) {
+export function sharedBudget(adapter,available=freemem(),hostTotal=0) {
   if(!adapter.integrated || !Number.isSafeInteger(available) || available<0)return adapter
-  const budget=Math.max(0,available-Math.max(512*2**20,Math.floor(available/10)))
+  // With a firmware GPU reservation, Windows can expose *less* physical
+  // RAM than the free device heap. Subtract even the entire system pool
+  // before trusting that excess. Never add shared and reserved capacity.
+  const reserved=Number.isSafeInteger(hostTotal) && hostTotal>=available && hostTotal>0 &&
+    adapter.free<=adapter.total ? adapter.free-hostTotal : 0
+  const budget=Math.max(0,reserved,available-Math.max(512*2**20,Math.floor(available/10)))
   const limit=Math.min(adapter.total || budget,adapter.free ?? budget,budget)
   return {...adapter,free:limit,hostLimited:true}
 }
@@ -85,7 +97,8 @@ export async function probeGraph(runtime, backend) {
     const output = await capture(file,['--probe'],graphOptions(file,backend))
     const adapters = graphAdapters(JSON.parse(output),backend)
     if(new Set(adapters.map(d=>d.name)).size!==adapters.length)throw Error('Ambiguous adapter ID')
-    if(backend==='hip' && adapters.length===1 && process.env.ASCEND_HIP_PROFILE!=='generic'){
+    const restricted=backend==='hip' && existsSync(join(dirname(file),'gfx1151-only'))
+    if(backend==='hip' && adapters.length===1 && (restricted || process.env.ASCEND_HIP_PROFILE!=='generic')){
       const companion=graphPath(runtime,backend,'gfx1151')
       if(existsSync(companion))try{
         const extra=await capture(companion,['--probe'],graphOptions(companion,backend))
@@ -93,9 +106,13 @@ export async function probeGraph(runtime, backend) {
         if(match)adapters[0]=match
       }catch{/* A missing runtime dependency must not disable generic HIP. */}
     }
+    // Other AMD targets are supported by portable backends. A generic
+    // HIP runtime installed separately may cover additional architectures.
+    if(restricted && !adapters[0]?.hipProfile)return {installed:true, adapters:[]}
     if(backend==='cpu')for(const cpu of adapters)Object.assign(cpu,{integrated:true,total:totalmem(),free:freemem()})
+    const hostTotal=process.platform==='win32' && backend==='vulkan' ? totalmem() : 0
     const bounded=['vulkan','opencl','openvino'].includes(backend)
-      ? adapters.map(adapter=>sharedBudget(adapter)) : adapters
+      ? adapters.map(adapter=>sharedBudget(adapter,freemem(),hostTotal)) : adapters
     return {installed:true, adapters:bounded}
   } catch {
     return {installed:true, adapters:[], probeFailed:true}
@@ -114,7 +131,7 @@ export function graphRoom(free,context,kvBytes=96*1024) {
 // Leave at least one block and compute scratch on a discrete GPU. A
 // constrained device can still serve a shorter context and host layers.
 export function graphContext(profile,adapter,requested,backend) {
-  if(adapter?.hostLimited && profile.size)
+  if((adapter?.hostLimited || (backend==='hip' && adapter?.integrated)) && profile.size)
     return fitContext(requested,adapter.free-profile.size-384*2**20,profile.kvBytes||96*1024)
   if(backend==='cpu' && adapter?.free && profile.size)
     return fitContext(requested,adapter.free-profile.size-512*2**20,profile.kvBytes||96*1024)

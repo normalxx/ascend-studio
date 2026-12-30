@@ -143,9 +143,11 @@ function uniqueJson(source) {
   return parsed
 }
 
-function xmlArgs(source, schema) {
+function xmlArgs(source, schema, named=false) {
   const args = Object.create(null)
-  const parameter = /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
+  const parameter = named
+    ? /\s*<parameter name="([^\s<>"'&]+)">([\s\S]*?)<\/parameter>/y
+    : /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
   let offset = 0
   while (offset < source.length) {
     parameter.lastIndex = offset
@@ -155,7 +157,7 @@ function xmlArgs(source, schema) {
       throw Error('Incomplete arguments')
     }
     const [,key,raw] = match
-    if (Object.hasOwn(args,key) || /<\/?(?:parameter|function|tool_call)(?:[=>\s]|$)/.test(raw))
+    if (Object.hasOwn(args,key) || /<\/?(?:parameter|function|tool_call|invoke|function_calls)(?:[=>\s]|$)/.test(raw))
       throw Error('Invalid argument')
     const value = raw.replace(/^\r?\n|\r?\n$/g,'')
     const kind = schema?.properties?.[key]?.type
@@ -186,8 +188,39 @@ function topLevelMarker(prefix) {
     inline.children.at(-1).content.endsWith(marker)
 }
 
+function checkedCall(tool,args) {
+  if(!validArguments(tool,args))throw Error('Invalid tool arguments')
+  return {id:'call_'+randomUUID(),type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}
+}
+
+// Some Qwen packs generate an invocation envelope even with the ChatML
+// template. Accept only a whole, standalone envelope. No example prose,
+// quoted blocks, mixed formats or valid prefix of an invalid batch.
+function invocations(text,tools) {
+  const open='<function_calls>',close='</function_calls>'
+  const prefix=text.slice(0,text.indexOf(open))
+  const block=text.trim()
+  if(prefix.trim() || !topLevelMarker(prefix) || !block.startsWith(open) || !block.endsWith(close))return []
+  const source=block.slice(open.length,-close.length).trim()
+  const invoke=/\s*<invoke name="([^\s<>"'&]+)">([\s\S]*?)<\/invoke>/y
+  const calls=[]
+  while(invoke.lastIndex<source.length){
+    const match=invoke.exec(source)
+    if(!match)return []
+    const tool=tools.find(t=>t.name===match[1])
+    if(!tool)return []
+    calls.push(checkedCall(tool,xmlArgs(match[2],tool.parameters,true)))
+  }
+  return calls
+}
+
 export function parseToolCalls(text, tools) {
-  if (!tools.length || !text.includes('<tool_call>')) return []
+  if (!tools.length) return []
+  if (/<\/?(?:function_calls|invoke)(?=[\s>]|$)/.test(text)){
+    if(!text.includes('<function_calls>') || text.includes('<tool_call>'))return []
+    try { return invocations(text,tools) } catch { return [] }
+  }
+  if (!text.includes('<tool_call>')) return []
   // A tool batch must consume the entire suffix. Fail closed on Markdown
   // examples, orphan delimiters, malformed siblings and unknown functions.
   const [prefix,...blocks] = text.split('<tool_call>')
@@ -206,8 +239,7 @@ export function parseToolCalls(text, tools) {
       if (!tool) return []
       const args = xml ? xmlArgs(xml[2],tool.parameters) :
         typeof data.arguments==='string' ? uniqueJson(data.arguments) : data.arguments
-      if (!validArguments(tool,args)) return []
-      calls.push({id:'call_'+randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}})
+      calls.push(checkedCall(tool,args))
     }
   } catch { return [] }
   return calls
