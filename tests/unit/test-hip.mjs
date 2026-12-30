@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {basename,join} from 'node:path'
 import {graphPath,matchHipAdapter,graphOptions} from '../../src/platform/graph.mjs'
@@ -25,11 +25,14 @@ assert.throws(()=>graphPath('runtime','hip','../gfx1151'))
 assert.match(basename(graphPath('runtime','hip','gfx1151')),/^ascend-graph-gfx1151(\.exe)?$/)
 
 if(process.platform==='win32'){
+  // An installed release may already have a restricted HIP bundle.
+  // Exercise both layouts without consulting or changing the developer's runtime.
+  const runtime=await mkdtemp(join(tmpdir(),'ascend-hip-env-'))
   const before=process.env.ROCM_PATH
   try{
-    const path=join(tmpdir(),'ascend-sdk')
+    const path=join(runtime,'sdk')
     const childPath=backend=>{
-      const {env}=graphOptions(graphPath('runtime',backend),backend)
+      const {env}=graphOptions(graphPath(runtime,backend),backend)
       return Object.entries(env).find(([key])=>key.toLowerCase()==='path')[1].split(';')
     }
     process.env.ROCM_PATH=path
@@ -37,9 +40,19 @@ if(process.platform==='win32'){
     assert.ok(!childPath('cuda').includes(join(path,'bin')))
     process.env.ROCM_PATH='relative'
     assert.ok(!childPath('hip').includes(join('relative','bin')))
+    process.env.ROCM_PATH=path
+    const hip=join(runtime,'ascend','hip')
+    await mkdir(hip,{recursive:true})
+    await writeFile(join(hip,'gfx1151-only'),'')
+    const {env}=graphOptions(graphPath(runtime,'hip'),'hip')
+    assert.equal(env.ROCM_PATH,undefined)
+    assert.equal(process.env.ROCM_PATH,path)
+    assert.deepEqual(childPath('hip').slice(0,2),[join(hip,'runtime'),hip])
+    assert.ok(!childPath('hip').includes(join(path,'bin')))
   }finally{
     if(before===undefined)delete process.env.ROCM_PATH
     else process.env.ROCM_PATH=before
+    await rm(runtime,{recursive:true,force:true})
   }
 }
 

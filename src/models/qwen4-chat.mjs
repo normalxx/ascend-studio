@@ -123,7 +123,8 @@ export function chatPrompt(body, templateTurns = false, vision = false) {
     append('<|im_end|>\n')
   }
   append('<|im_start|>assistant\n'+assistantStart)
-  return {text,plain,tools,...(image?{image}:{}),...(templateTurns ? {turns} : {})}
+  if (image) return {text,plain,tools,image,...(templateTurns ? {turns} : {})}
+  return {text,plain,tools,...(templateTurns ? {turns} : {})}
 }
 
 // JSON.parse silently keeps the last duplicate key. Reject the whole batch
@@ -143,11 +144,16 @@ function uniqueJson(source) {
   return parsed
 }
 
-function xmlArgs(source, schema, named=false) {
+function xmlArgs(source, schema) {
+  return parseParameters(source,schema,/\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y)
+}
+
+function namedXmlArgs(source, schema) {
+  return parseParameters(source,schema,/\s*<parameter name="([^\s<>"'&]+)">([\s\S]*?)<\/parameter>/y)
+}
+
+function parseParameters(source, schema, parameter) {
   const args = Object.create(null)
-  const parameter = named
-    ? /\s*<parameter name="([^\s<>"'&]+)">([\s\S]*?)<\/parameter>/y
-    : /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
   let offset = 0
   while (offset < source.length) {
     parameter.lastIndex = offset
@@ -209,7 +215,7 @@ function invocations(text,tools) {
     if(!match)return []
     const tool=tools.find(t=>t.name===match[1])
     if(!tool)return []
-    calls.push(checkedCall(tool,xmlArgs(match[2],tool.parameters,true)))
+    calls.push(checkedCall(tool,namedXmlArgs(match[2],tool.parameters)))
   }
   return calls
 }
