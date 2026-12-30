@@ -50,6 +50,7 @@ import {GraphCache,snapshotKey} from '../models/graph-cache.mjs'
 import {recordCache} from '../core/cache.mjs'
 import {compareDevices} from '../models/device-comparison.mjs'
 import { AscendCore } from '../models/engine.mjs'
+import {addProjector,projectorChoices,withProjector} from './vision-files.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
 import {matchingGGUF} from '../models/qwen4-device.mjs'
@@ -116,12 +117,13 @@ const downloads = new ModelDownloads({
   cacheRoot:statePath,
   packed: () => !!platform.qwen4Host && existsSync(platform.qwen4Host(runtime)),
   directory: () => data.downloadDirectory || join(statePath, 'models'),
-  models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
-  register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
+  models: () => [...data.models,...(data.visionFiles||[]), ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
+  register: (paths, draft, vision) => vision ? registerVision(paths[0],vision)
+    : draft ? registerDraft(paths[0]) : registerModels(paths),
   broadcast,
 })
 function snapshot() {
-  const {downloadDirectory, qwen4Draft, clientFiles, githubAccount, ...visible} = data
+  const {downloadDirectory, qwen4Draft, visionFiles, clientFiles, githubAccount, ...visible} = data
   return {
     ...visible,
     github:githubAccount ? {repo:githubAccount.repo,login:githubAccount.login} : null,
@@ -158,7 +160,16 @@ async function save() {
 }
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
+function registerVision(path,source){
+  return updateDraft(async()=>{
+    const id=await addProjector(data.visionFiles??=[],path,source)
+    await save()
+    return id
+  })
+}
+
 function launchProfile(model, backend) {
+  if(model?.visionId)return withProjector(data.visionFiles??[],model)
   if (model?.device || !platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
     return model
   return {...model, mtp:data.qwen4Draft}
@@ -1133,6 +1144,18 @@ const actions = {
   },
   downloadModel: args => downloads.start(args),
   pauseDownload: () => downloads.pause(),
+  async importVision({id}){
+    const model=modelFor(id)
+    if(!model)throw Error('请重新选择模型。')
+    const result=await dialog.showOpenDialog(win,{
+      properties:['openFile'],filters:[{name:'Qwen3.5 mmproj GGUF',extensions:['gguf']}],
+    })
+    if(result.canceled)return
+    const profile=await readModelProfile(model.path)
+    const path=result.filePaths[0]
+    const selected=await registerVision(path,{vision:profile.embedding})
+    return {selected,choices:projectorChoices(data.visionFiles,profile)}
+  },
   async importDraft() {
     const result = await dialog.showOpenDialog(win, {
       properties:['openFile'], filters:[{name:'Qwen4 MTP GGUF',extensions:['gguf']}],
@@ -1195,7 +1218,7 @@ const actions = {
     }
   },
   cancelComparison(){comparison?.controller.abort()},
-  async saveLimits({id, local, context, max, autoContinue, effort, placement, calibration}) {
+  async saveLimits({id, local, context, max, autoContinue, effort, placement, calibration, visionId}) {
     await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
@@ -1210,7 +1233,11 @@ const actions = {
         const choice = placement ?? row.placement ?? 'auto'
         if (typeof choice !== 'string' || choice.length>64) throw Error('所选推理设备不可用。')
         const [backend,device] = choice.split('/')
-        const changed = choice !== (row.placement ?? 'auto')
+        const nextVision=visionId===undefined?row.visionId:visionId
+        if(nextVision!=null&&(typeof nextVision!=='string'||nextVision.length>64))throw Error('请重新选择视觉权重。')
+        if(nextVision)withProjector(data.visionFiles??[],{visionId:nextVision},profile)
+        if(nextVision&&backend==='openvino')throw Error('请使用支持视觉的推理设备。')
+        const changed = choice !== (row.placement ?? 'auto') || (nextVision||'')!==(row.visionId||'')
         if(calibration!=null && (!recommendation || recommendation.receipt!==calibration ||
           id!==recommendation.id || choice!=='auto'||recommendation.choice.context!==context ||
           recommendation.identity!==profile.identity))throw Error('测速结果已失效，请重新测速。')
@@ -1223,11 +1250,13 @@ const actions = {
         }
         if (runner && (changed || context !== runner.active.context)) {
           broadcast({type:'studio:state',data:snapshot()})
-          const launch = launchProfile({...row,device},backend)
+          const launch = launchProfile({...row,visionId:nextVision,device},backend)
           await runner.switchModel(launch,backend,context,row)
         }
         if(calibration!=null)row.calibration=recommendation.choice
         else if(calibration===null||row.calibration?.context!==context)delete row.calibration
+        if(nextVision)row.visionId=nextVision
+        else delete row.visionId
         row.placement=choice
         row.limits=settings
       } else {
@@ -1243,7 +1272,10 @@ const actions = {
   async modelProfile({ id }) {
     const model = modelFor(id)
     if (!model) throw new Error('模型已删除。')
-    return readModelProfile(model.path)
+    const profile=await readModelProfile(model.path)
+    if(profile.architecture==='qwen35'&&profile.embedding&&!profile.experts&&!profile.draft)
+      profile.projectors=projectorChoices(data.visionFiles??[],profile)
+    return profile
   },
   async removeModel({ id }) {
     if (

@@ -64,12 +64,23 @@ export const catalog = [
 ]
 
 // Packed and draft formats require the Windows CUDA runtime.
+// Keep auxiliary weights out of the list of executable models. A shared
+// pinned repository and revision ensure each projector matches its base.
+export const projectors=[
+  [4,2560,672423616,'cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864'],
+  [9,4096,918166080,'f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f'],
+].map(([size,vision,bytes,sha256])=>{
+  const {name,repository,revision}=catalog.find(m=>m.id==='qwen35-'+size+'b-q4km')
+  return {id:'qwen35-'+size+'b-vision',name,repository,revision,graph:true,vision,quant:'mmproj F16',
+    parts:[{name:'mmproj-F16.gguf',size:bytes,sha256}]}
+})
+
 export function downloadable(model, cuda = platform.backends.includes('cuda')) {
   return cuda || (!model.draft && !model.packed)
 }
 
 export function resolveDownload(id, source) {
-  const model = catalog.find(m => m.id === id)
+  const model = [...catalog,...projectors].find(m => m.id === id)
   if (!model || !Object.hasOwn(sources, source)) throw Error('Unknown model or source')
   if (model.packed) {
     const url = sources[source]+'/jesdga/Qwen4-35B-A3B-Basalt/resolve/'+
@@ -135,7 +146,7 @@ export function suitability(model, hw) {
 
 // Prefer models that fit now. A partial GPU offload is a fallback only.
 export function suggestedModel(rows) {
-  const good=rows.filter(m=>!m.draft && m.enough && m.room && !m.conflict)
+  const good=rows.filter(m=>!m.draft && !m.vision && m.enough && m.room && !m.conflict)
   const fits=good.filter(m=>m.fit==='recommended')
   return fits.find(m=>m.packed) ?? fits[0] ??
     good.filter(m=>m.fit==='partial').sort((a,b)=>a.size-b.size)[0]
@@ -152,15 +163,16 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
   const hw = {packed,cpu:ready('cpu'),graph:!!adapter, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
     vulkan: ready('vulkan'), gpu:cudaGpu ?? adapter ?? null, disk: disk.bavail * disk.bsize,
     cache: cache.bavail * cache.bsize}
-  const models = await Promise.all(catalog.filter(m=>downloadable(m)).map(async model => {
+  const assets=[...catalog,...projectors].filter(m=>downloadable(m))
+  const models = await Promise.all(assets.map(async model => {
     const {id, name, quant, parts} = model
     const status = await inventory(join(directory,id), parts)
     // Cache estimates include room to convert the draft before publication.
     const extra = model.packed || model.graph || !hw.cuda || !(cudaGpu?.capability>=12 && cudaGpu.capability<13) ? 0 : model.draft ? 2 : 17
     const shared = target.dev === root.dev
     const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
-    return {id, name, quant, graph:!!model.graph, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
-      fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
+    return {id, name, quant, vision:model.vision, graph:!!model.graph, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
+      fit: model.vision ? 'vision' : model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
       ...status, enough: status.required <= hw.disk}
   }))
   return {hw, models, suggested:suggestedModel(models)?.id}

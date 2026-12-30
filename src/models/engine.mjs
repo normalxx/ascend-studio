@@ -106,7 +106,7 @@ export class AscendCore {
     } catch (error) {
       if (previous && priorModel && epoch === this.generation) {
         try {
-          await this.#start({...priorModel,device:previous.device,mtp:previousDraft,projectorPath:previous.profile?.vision?.path}, previous.backend, previous.context)
+          await this.#start({...priorModel,device:previous.device,mtp:previousDraft,projectorPath:previous.profile?.vision?.path,projectorIdentity:previous.profile?.vision?.identity}, previous.backend, previous.context)
         } catch (restore) {
           throw Error(error.message + '\n恢复原模型失败，' + restore.message)
         }
@@ -133,8 +133,11 @@ export class AscendCore {
     if (profile.draft||profile.projector) throw Error('请选择主模型。')
     if (model.projectorPath!=null) {
       const vision=await readVisionProfile(profile,model.projectorPath)
+      if(model.projectorIdentity&&vision.identity!==model.projectorIdentity)throw Error('请重新选择视觉权重。')
       if (epoch!==this.generation) throw Error('Startup cancelled')
-      profile={...profile,vision}
+      // Keep the auxiliary file path private to this process during
+      // renderer snapshots and broadcast events. Rollback still needs it.
+      profile=Object.defineProperty({...profile},'vision',{value:vision})
     }
     const context = customContext ?? profile.context
     if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))

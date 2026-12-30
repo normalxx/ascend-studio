@@ -2669,6 +2669,10 @@ html[lang=en] .pair > * { min-width:0 }
 #limits-presets {display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:var(--subtle);border-radius:13px}
 #limits-presets button {flex:1 0 40px;min-width:0;padding:6px 2px;border:0;background:none;color:var(--muted);font-size:12px}
 #limits-presets button[aria-pressed=true] {background:var(--surface);color:var(--accent);box-shadow:0 1px 5px #17255b19;font-weight:650}
+#vision-field {display:grid;gap:6px}
+.vision-choice {display:flex;align-items:center;gap:8px}
+.vision-choice select {min-width:0;flex:1}
+.vision-choice button {white-space:nowrap}
 #limits-reset {margin-right:auto}
 #limits-dialog {scroll-padding-bottom:76px}
 #limits-form .dialog-foot {position:sticky;bottom:-24px;background:var(--surface);margin-bottom:-16px;padding:12px 0 16px;z-index:1}

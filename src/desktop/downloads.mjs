@@ -49,7 +49,7 @@ export class ModelDownloads {
     }
     this.pending = downloadModel(model, directory, {signal, progress}).then(async paths => {
       signal.throwIfAborted()
-      if (platform.managedInference) await this.register(paths, model.draft)
+      if (platform.managedInference) await this.register(paths, model.draft, model.vision ? model : null)
       return 'done'
     }).catch(error => {
       if (signal.aborted) return 'paused'

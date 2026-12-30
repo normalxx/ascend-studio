@@ -1053,10 +1053,26 @@ function refreshLimits() {
     btn.setAttribute('aria-pressed',String(btn.value===output.value))
   }
   const restart=active && valid && (active.context!==size ||
-    $('backend-choice').value !== editingLimits.placement)
+    $('backend-choice').value !== editingLimits.placement ||
+    $('projector-choice').value !== editingLimits.visionId)
   $('limits-warning').textContent=restart ? tr('将重新加载模型。增大上下文会占用更多内存。')
     : local ? tr('应用于使用此模型的所有对话。') : tr('应用于使用此连接的所有对话。请按服务端实际容量填写。')
   $('limits-save').textContent=restart ? tr('保存并重载') : tr('保存')
+}
+function projectors(rows,id){
+  const options=Object.fromEntries([['',tr('仅文字')],...rows.map(row=>[row.id,displayText(row.label)])])
+  if(id&&!Object.hasOwn(options,id))options[id]=tr('已不可用，请重新选择')
+  opts($('projector-choice'),options)
+  $('projector-choice').value=id||''
+}
+$('import-vision').onclick=async()=>{
+  const current=editingLimits
+  if(!current?.local || deviceComparison.running)return
+  const result=await invoke('importVision',{id:current.id},$('import-vision'))
+  if(result && editingLimits===current){
+    projectors(result.choices,result.selected)
+    refreshLimits()
+  }
 }
 async function editLimits(id, local) {
   closePicker()
@@ -1086,13 +1102,17 @@ async function editLimits(id, local) {
   $('backend-field').hidden=!local || Object.keys(choices).length<2
   opts($('backend-choice'),choices)
   $('backend-choice').value=placement
-  editingLimits={id,local,active,initial,placement}
+  const visionId=local&&row.visionId||''
+  $('vision-field').hidden=!profile?.projectors&&!visionId
+  projectors(profile?.projectors??[],visionId)
+  editingLimits={id,local,active,initial,placement,visionId}
   $('limits-model').textContent=diagnostic(row.label)
   $('window-size').max=maxWindow(local,profile?.limit)
   $('window-size').value=active?.context ?? values?.context ?? initial
   const output=$('output-limit')
   output.value=values?.explicitMax ? values.max : ''
   $('auto-continue').checked=values?.autoContinue!==false
+  $('continuation-help').textContent=local||row.local ? tr('有正文且预算充足时最多续写两次。简短模式不自动续写。') : tr('有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。')
   $('think-effort').value=values?.effort ?? 'off'
   $('effort-field').hidden=local || row.protocol!=='chat' || new URL(row.base).hostname!=='api.deepseek.com'
   $('limits-presets').replaceChildren(...['',1024,2048,4096,8192,16384,32768,65536,98304].map(value=>{
@@ -1118,6 +1138,7 @@ $('limits-form').oninput=refreshLimits
 $('limits-reset').onclick=()=>{
   deviceComparison.reset()
   $('backend-choice').value='auto'
+  $('projector-choice').value=''
   $('window-size').value=editingLimits.initial
   $('output-limit').value=''
   $('auto-continue').checked=true
@@ -1129,7 +1150,7 @@ $('limits-form').onsubmit=async e=>{
   if(deviceComparison.running)return
   const {id,local}=editingLimits
   const field=$('output-limit')
-  const ok=await invoke('saveLimits',{id,local,calibration:deviceComparison.selection(),placement:local ? $('backend-choice').value : undefined,
+  const ok=await invoke('saveLimits',{id,local,calibration:deviceComparison.selection(),visionId:local?$('projector-choice').value:undefined,placement:local ? $('backend-choice').value : undefined,
     context:$('window-size').valueAsNumber,
     max:field.value==='' ? null : field.valueAsNumber,
     autoContinue:$('auto-continue').checked,
@@ -2242,7 +2263,8 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') +
+          (model.visionId ? ' · '+tr('视觉') : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : '') +

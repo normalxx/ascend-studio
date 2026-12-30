@@ -271,6 +271,7 @@
             <div id="catalog-kinds" role="group" aria-label="下载类型">
               <button id="catalog-main" aria-pressed="true" aria-controls="catalog-rows">主模型</button>
               <button id="catalog-draft" aria-pressed="false" aria-controls="catalog-rows">草稿头</button>
+              <button id="catalog-vision" aria-pressed="false" aria-controls="catalog-rows">视觉权重</button>
             </div>
             <label id="catalog-variants"><input type="checkbox" id="catalog-all" />显示所有规格</label>
           </div>
@@ -288,6 +289,7 @@
           <p id="catalog-note" class="muted">DFlash2 默认使用 66,661 上下文，GGUF 默认使用 8K。</p>
           <p id="catalog-cache" class="muted">GGUF 首次转换建议额外预留 17 GiB。</p>
           <p id="catalog-draft-note" class="muted" hidden>草稿头不能独立运行。MTP 转换需额外 2 GiB。DFlash2 已包含草稿头。</p>
+          <p id="catalog-vision-note" class="muted" hidden>请下载与主模型同规格的视觉权重，再到模型参数中启用。</p>
         </section>
         <div class="surface engine-config">
           <div>
@@ -490,6 +492,14 @@
         <div id="limits-presets" role="group" aria-label="输出上限预设"></div>
         <p id="limits-help">单位为 token。输入、工具和输出共享上下文，剩余空间不足时会降低本次上限。</p>
         <label id="backend-field" hidden>推理设备<select id="backend-choice"></select></label>
+        <div id="vision-field" hidden>
+          <label for="projector-choice">图片输入</label>
+          <div class="vision-choice">
+            <select id="projector-choice"></select>
+            <button type="button" id="import-vision" class="secondary">导入视觉权重</button>
+          </div>
+          <small id="vision-help" class="muted">选择配套的 mmproj 文件，或从模型空间下载。</small>
+        </div>
         <div id="measure-field" hidden>
           <button type="button" id="measure-device">本机测速</button>
           <small class="muted">依次加载到各设备，用相同测试题比较。可随时停止。</small>
@@ -501,7 +511,7 @@
         </select></label>
         <div>
           <label class="tick"><input id="auto-continue" type="checkbox" />达到上限后自动续写</label>
-          <p>有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。</p>
+          <p id="continuation-help">有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。</p>
         </div>
         <p id="limits-warning" role="status"></p>
         <div class="dialog-foot">

@@ -43,6 +43,16 @@ and rotate to the desired orientation before sending. Unsupported images,
 URLs, filesystem references, multiple images and tool access in the same
 request are rejected.
 
+## Studio model settings
+
+In **Model catalog → Vision projectors**, download the matching 4B or 9B
+file. The source selector applies to both models and projectors. Studio pins
+the same repository revision as the catalog model and verifies the digest.
+In **Model settings → Image input**, select the projector or import a trusted
+local file. Saving while the model is active reloads it. Select **Text only**
+to release the projector. Session models are never silently opted in.
+Changing a file in place may require importing it again.
+
 ## Execution and isolation
 
 The worker uses [mtmd](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf/tools/mtmd)
@@ -99,7 +109,7 @@ accuracy or reliability on arbitrary websites.
 
 ## 中文说明
 
-主模型和视觉权重要匹配。服务可通过 `--projector` 指定权重。每次只能提交
+主模型和视觉权重要匹配。在「模型空间 → 视觉权重」分别下载，再到「模型参数 → 图片输入」选择。也可直接导入本地文件，选择「仅文字」即可关闭。服务可通过 `--projector` 指定权重。每次只能提交
 一张本地编码的 PNG 或 JPEG，图片不会触发工具调用。查看 `/props` 确认
 视觉能力，查看 `timings.image_n` 确认本次实际处理的图片 token 数。
 显存不足时可以由 CPU 编码图片。点阵小字有识别错误，关键数据请对照原文。
