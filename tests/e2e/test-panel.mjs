@@ -57,6 +57,10 @@ const local=createServer(async(req,res)=>{
    id:'write-1',type:'function',function:{name:'write_file',
    arguments:JSON.stringify({path:'stock.md',content:md})}
  }]}:{role:'assistant',content:'The report is ready.'}
+ if (edit && last.includes('New stock report')) message.tool_calls.push({
+   id:'write-2',type:'function',function:{name:'write_file',
+   arguments:JSON.stringify({path:'second.md',content:'must not run'})}
+ })
  res.writeHead(200,{'content-type':'application/json'})
  res.end(JSON.stringify({id:'demo',model:'demo',created:1,
    choices:[{index:0,message,finish_reason:edit?'tool_calls':'stop'}]}))
@@ -356,7 +360,15 @@ console.log('PASS short Chinese and English review requests use both configured 
 await invoke('modifySession',{id:sid,roster:[],budget:6,tools:[],policy:'build',title:'Stock report'})
 await send('Create the stock report as a Markdown table.')
 await $('#pending-approvals .primary').waitFor()
-assert.match(await $('#pending-approvals').innerText(),/stock.md/)
+assert.match(await $('#pending-approvals').innerText(),/新建 stock.md/)
+assert.equal(await $('.review-details .added').innerText(),'+6')
+assert.match(await $('.review-scope').innerText(),/变更.*有效至/s)
+await $('.review-details summary').click()
+assert.equal(await $('.review-details pre').isVisible(),false)
+await $('.review-details summary').click()
+await $('.review-details pre').press('Escape')
+assert.equal(await w.evaluate(()=>document.activeElement.id),'prompt')
+await shot('tool-review-zh')
 await $('#pending-approvals .primary').click()
 await wait(s=>!s.running)
 await $('.file-card').click()
@@ -440,12 +452,47 @@ assert.equal((await invoke('state')).sessions[0].queue.length,0)
 console.log('PASS stop preserved item without sending, reload and remove')
 
 await invoke('modifySession',{id:sid,policy:'build'})
+await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(900,660))
+const beforeDenial=calls
+await $('#dock-toggle').click()
+await $('#work-dock').waitFor()
 await send('New stock report please')
 await $('#pending-approvals .primary').waitFor()
 await send('blocked-after-rejection')
 await wait(s=>s.sessions[0].queue?.length===1)
-const approval=(await invoke('state')).approvals[0]
-await invoke('approve',{id:approval.id,allow:false})
+assert.equal(await $('.review-position').innerText(),'1 / 2')
+assert.equal(await $('#work-dock').isVisible(),false)
+assert.match(await $('.review-heading').innerText(),/Create stock.md/)
+const deny=$('.review-card .secondary')
+assert.equal(await deny.innerText(),'Deny and stop')
+assert.equal(await $('.review-card').evaluate(el=>{
+  const rect=el.querySelector('.primary').getBoundingClientRect()
+  const container=el.parentElement
+  return rect.bottom<=container.getBoundingClientRect().bottom+1 &&
+    rect.right<=window.innerWidth && el.scrollWidth<=el.clientWidth+1
+}),true)
+assert.match(await $('.review-details pre').innerText(),/^\+# Inventory/)
+assert.equal(await $('#live-strip').isVisible(),false)
+await shot('tool-review-en')
+if (!macOS) {
+  await $('#theme').click()
+  for (const zoom of [1.25,1.5,1]) {
+    await electron.evaluate(({BrowserWindow},factor)=>
+      BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(factor),zoom)
+    await w.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth &&
+      document.documentElement.scrollHeight<=innerHeight)
+    for (const button of [deny,$('.review-card .primary')]) {
+      await button.click({trial:true})
+      assert.ok(await button.evaluate(b=>{
+        const r=b.getBoundingClientRect()
+        return r.top>=0 && r.left>=0 && r.bottom<=innerHeight && r.right<=innerWidth
+      }))
+    }
+  }
+  await shot('tool-review-dark')
+  await $('#theme').click()
+}
+await deny.click()
 await wait(s=>!s.running)
 await w.waitForTimeout(400)
 const after=(await invoke('state')).sessions[0]
@@ -453,7 +500,21 @@ assert.equal(after.queue.length,1)
 assert.equal(after.queuePaused,true)
 assert.ok(!prompts.some(p=>p.includes('blocked-after-rejection')))
 await assert.rejects(stat(join(root,'stock.md')))
-console.log('PASS rejection paused the queue')
+assert.equal(calls,beforeDenial+1)
+assert.equal(after.messages.at(-1).state,'partial')
+assert.deepEqual(after.messages.at(-1).tools.map(t=>t.status),['declined'])
+assert.match(await $('.review-stopped').last().innerText(),/Skipped 1 more operation/)
+await assert.rejects(stat(join(root,'second.md')))
+await send('Create the stock report again')
+await $('#pending-approvals .primary').waitFor()
+await $('#stop').click()
+await wait(s=>!s.running)
+const interrupted=(await invoke('state')).sessions[0].messages.at(-1)
+assert.equal(interrupted.state,'interrupted')
+assert.equal(interrupted.tools.at(-1).status,'interrupted')
+await assert.rejects(stat(join(root,'stock.md')))
+await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1330,850))
+console.log('PASS reviewed file diff, stop and denial in a batch, no queued replay')
 await invoke('queuePrompt',{id:sid,action:'remove',key:after.queue[0].id})
 await invoke('modifySession',{id:sid,policy:'chat'})
 await send('code-scroll-check')
