@@ -692,7 +692,7 @@ struct Graph {
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
-                           {"image_n",image.patches},{"image_width",image.w},{"image_height",image.h},
+                           {"image_n",image.patches},{"image_width",image.w},{"image_height",image.h},{"image_uniform",image.uniform},
                            {"expert_row_ops",ascend_completed_rows()-row_start},
                            {"direct_replay_graph",ascend_uses_direct_graph()},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},

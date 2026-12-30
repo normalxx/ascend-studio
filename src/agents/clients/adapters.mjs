@@ -52,6 +52,11 @@ export function browserEntry(
       '--browser',
       channel,
       '--isolated',
+      // Windows SSH jobs run outside the interactive desktop. Accelerated
+      // Canvas2D can read back correctly but capture as a blank viewport.
+      ...(process.platform==='win32' && process.env.SSH_CONNECTION &&
+        ['chrome','msedge','chromium'].includes(channel)
+        ? ['--config',join(source,'windows-canvas.json')] : []),
       '--headless',
       '--output-dir',
       join(state, 'browser'),

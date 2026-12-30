@@ -1,0 +1,7 @@
+{
+  "browser": {
+    "launchOptions": {
+      "args": ["--disable-accelerated-2d-canvas"]
+    }
+  }
+}

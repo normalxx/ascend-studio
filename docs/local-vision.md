@@ -53,6 +53,39 @@ local file. Saving while the model is active reloads it. Select **Text only**
 to release the projector. Session models are never silently opted in.
 Changing a file in place may require importing it again.
 
+## Ask about a picture in Studio
+
+Load the local model and projector, then use the paperclip or paste an image
+into the composer. A thumbnail shows which image is attached. Ask the question
+in the same turn. Remove the thumbnail to return to text, or wait for this turn
+to finish before sending another image. Changing chat or reloading the model
+drops the pending image. A picture cannot be queued, sent to a connected API,
+or used with tools. Only the typed question and reply, plus ordinary tool and
+usage metadata, enter the local transcript. They are excluded from future
+model history and automatic memory. The original file remains where you put it.
+
+For a page already open in this chat's **isolated Studio browser**, enable its
+browser tools and ask “Read the current page screenshot. What color is the
+header?” The default access setting asks permission before capture. Full access
+can skip this prompt for a direct request. Offline, read-only, chat-only and
+disabled browser settings prevent capture. Playwright MCP also saves its
+screenshot in the chat's browser output directory. The agent uses the inline
+image returned by that same tool call. It does not open a screenshot path,
+a desktop window, or a personal browser profile. A text-only model can only
+inspect the accessibility tree and will report a partial result.
+
+Use `node tests/hardware/vision-browser.mjs MODEL PROJECTOR` to test two real
+isolated Chrome sessions on loopback. Select the device with `ASCEND_BACKEND`
+and `ASCEND_DEVICE`. With the same Windows hardware below, three 4B CUDA runs
+and three 9B Vulkan runs each read two distinct 640 × 320 canvas-only pages
+in A–B–A order. All 18 answers matched. Each used 280 input tokens including
+200 image tokens, five generated tokens and no cached tokens. Each run also
+checked denial, an empty accessibility tree and a solid-color page. Chrome
+under Windows SSH had intermittently returned blank images. Studio disables
+accelerated Canvas 2D for that environment and retries only the specific
+transient screenshot protocol error, up to twice. This test exercises a
+controlled chart, not general screen operation.
+
 ## Execution and isolation
 
 The worker uses [mtmd](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf/tools/mtmd)
@@ -112,4 +145,8 @@ accuracy or reliability on arbitrary websites.
 主模型和视觉权重要匹配。在「模型空间 → 视觉权重」分别下载，再到「模型参数 → 图片输入」选择。也可直接导入本地文件，选择「仅文字」即可关闭。服务可通过 `--projector` 指定权重。每次只能提交
 一张本地编码的 PNG 或 JPEG，图片不会触发工具调用。查看 `/props` 确认
 视觉能力，查看 `timings.image_n` 确认本次实际处理的图片 token 数。
+在输入框点击回形针或粘贴一张图片，输入问题后发送。缩略图只供当前会话的本轮本地推理使用，
+切换会话或重载模型会清除附件。对话记录保留文字和调用信息，不保存附件字节。
+已在本会话内置浏览器打开页面后，可输入「识别当前网页截图，顶栏是什么颜色？」。
+默认权限会先询问，浏览器会在本会话的输出目录留下截图。没有画面或只能读到页面文字时会说明限制。
 显存不足时可以由 CPU 编码图片。点阵小字有识别错误，关键数据请对照原文。

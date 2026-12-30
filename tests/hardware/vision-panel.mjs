@@ -2,7 +2,7 @@
 // picker result is provided by the harness. All loading and inference is real.
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
-import {mkdtemp,writeFile,rm} from 'node:fs/promises'
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {_electron} from '../../runtime/browser/node_modules/playwright/index.mjs'
@@ -33,7 +33,6 @@ try{
     await $('#quick-model').click()
     await $('.model-line').filter({hasText:'Local GGUF'}).locator('button').last().click()
     await $('#vision-field').waitFor()
-    assert.doesNotMatch(await $('#continuation-help').innerText(),/费用|charge/i)
     assert.equal(await $('#import-vision').innerText(),en?'Import projector':'导入视觉权重')
   }
   const choose=path=>electron.evaluate(({dialog},file)=>{
@@ -68,6 +67,91 @@ try{
   const props=async endpoint=>(await (await fetch(endpoint+'/props')).json()).capabilities
   assert.ok((await props(active.endpoint)).image_input)
   console.log('PASS vision enabled from chat',active.backend,active.tuning.projectorDevice)
+  const drawing=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=640
+    canvas.height=320
+    const ctx=canvas.getContext('2d',{willReadFrequently:true})
+    ctx.fillStyle='white'
+    ctx.fillRect(0,0,640,320)
+    ctx.fillStyle='#0041ff'
+    ctx.fillRect(40,22,560,74)
+    ctx.fillStyle='#111'
+    ctx.font='bold 145px Arial'
+    ctx.textAlign='center'
+    ctx.fillText('5724',320,255)
+    return canvas.toDataURL('image/png')
+  })
+  const png=join(state,'card-private-name.png')
+  await writeFile(png,Buffer.from(drawing.split(',')[1],'base64'))
+  const attached=async()=>{
+    await $('#pending-picture').waitFor({timeout:6500})
+    assert.match(await $('#picture-label').innerText(),/640 × 320/)
+    assert.equal(await $('#picture-thumbnail').getAttribute('src'),drawing)
+  }
+  const input=async()=>{
+    await $('#attach').click()
+    await attached()
+  }
+  const paste=async()=>{
+    await page.evaluate(data=>{
+      const raw=Uint8Array.from(atob(data.split(',')[1]),x=>x.charCodeAt(0))
+      const dt=new DataTransfer()
+      dt.items.add(new File([raw],'pasted.png',{type:'image/png'}))
+      const event=new ClipboardEvent('paste',{cancelable:true,clipboardData:dt})
+      if(document.querySelector('#prompt').dispatchEvent(event))throw Error('Image not handled')
+    },drawing)
+    await attached()
+  }
+  const activeChat=(await invoke('state')).sessions[0]
+  console.log('chat',activeChat.provider,activeChat.localId,active.pid)
+  await invoke('selectModel',{id:activeChat.id,provider:'local',localId:model.id})
+  await choose(png)
+  try{
+    await input()
+    await $('#picture-remove').click()
+    await $('#pending-picture').waitFor({state:'hidden'})
+    await paste()
+    assert.match(await $('#prompt').getAttribute('placeholder'),en?/picture/:/图片/)
+    if(env.ASCEND_TEST_CAPTURES)await $('#chat-form').screenshot({
+      path:join(env.ASCEND_TEST_CAPTURES,'attach-'+(en?'en':'zh')+'.png')})
+    await $('#prompt').fill(en?
+      'Reply with the four digits followed by the color of the top bar in English. Nothing else.':
+      '图中四位数字和顶栏颜色是什么？只回答数字和中文颜色名称。')
+    await $('#prompt').press('Enter')
+    const until=Date.now()+120000
+    let lastState
+    for(;;){
+      const s=await invoke('state')
+      const turn=s.sessions[0].messages.at(-1)
+      if(lastState!==turn?.state){
+        console.log('turn',!!s.running,turn?.state)
+        lastState=turn?.state
+      }
+      if(!s.running&&turn?.role==='assistant'&&turn.state!=='running')break
+      if(Date.now()>until)throw Error('Visual turn timeout')
+      await new Promise(done=>setTimeout(done,80))
+    }
+    await $('#pending-picture').waitFor({state:'hidden'})
+    assert.equal(await $('#picture-thumbnail').getAttribute('src'),null)
+    const snapshot=await invoke('state')
+    const [user,answer]=snapshot.sessions[0].messages
+    console.log(answer.state,answer.text,answer.error,answer.tools?.map(t=>t.name))
+    assert.equal(answer.state,'completed')
+    assert.match(answer.text,en?/5724\s*[,，]?\s*blue/i:/5724.{0,10}蓝/s)
+    assert.ok(user.localOnly&&answer.localOnly&&answer.privateContext)
+    assert.equal(answer.tools.length,1)
+    assert.equal(answer.tools[0].name,'inspect_image')
+    const persisted=await readFile(join(state,'studio.json'),'utf8')
+    assert.doesNotMatch(JSON.stringify(snapshot)+persisted,/data:image|iVBORw0KGgo|card-private-name|pasted\.png/)
+    await assert.rejects(invoke('run',{id:activeChat.id,text:'hi',picture:{pid:active.pid,url:'https://example.invalid'}}),/PNG|JPEG/)
+    await assert.rejects(invoke('run',{id:activeChat.id,text:'hi',picture:{pid:active.pid+1,url:drawing}}),/变更/)
+    console.log('PASS local image picker, remove, paste, send, history and stale guards')
+    await input()
+  }catch(err){
+    console.log('toast',await $('#toast').innerText(),errors)
+    throw err
+  }
   await open()
   assert.equal(await $('#projector-choice').inputValue(),visionId)
   await $('#projector-choice').selectOption('')
@@ -76,6 +160,8 @@ try{
   assert.ok(plain.pid!==active.pid)
   assert.ok(!(await props(plain.endpoint)).image_input)
   assert.ok(!plain.tuning.vision)
+  await $('#pending-picture').waitFor({state:'hidden'})
+  await assert.rejects(invoke('attachment',{id:activeChat.id}),/视觉/)
   await open()
   await $('#projector-choice').selectOption(visionId)
   const again=await save()

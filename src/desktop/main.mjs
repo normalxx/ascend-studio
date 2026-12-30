@@ -1,3 +1,6 @@
+import {inspectImage} from '../models/image-input.mjs'
+import {currentPageImage} from '../core/image-intent.mjs'
+import {pickPicture,takePicture} from './picture.mjs'
 import {openChrome} from '../platform/chrome.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
@@ -436,7 +439,7 @@ async function openRun(session, question, target, english) {
   }
   const pool = [],
     warnings = []
-  const ids = [
+  const ids = run.visual ? ['local'] : [
     session.provider,
     ...(standalone(question) &&
     ['auto', 'build'].includes(session.policy) &&
@@ -449,7 +452,7 @@ async function openRun(session, question, target, english) {
         : []),
   ]
   const offline = session.offline===true || forbidsNetwork(question)
-  const localOnly = offline || session.location==='local' || localInference(question)
+  const localOnly = run.visual || offline || session.location==='local' || localInference(question)
   const backup=!ids.includes('local') && !!localSlots(session).local
   if (backup) ids.push('local')
   const cacheScope=JSON.stringify([scopeKey(session.workspace),run.access,session.policy,offline,
@@ -513,7 +516,7 @@ async function openRun(session, question, target, english) {
     warnings.push('按本轮限制使用本机模型。')
   }
   return openUnified({
-    access:run.access,localOnly,offline,standby,
+    access:run.access,localOnly,offline,standby,image:run.image,english,
     browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
     pool,
@@ -1086,6 +1089,10 @@ const actions = {
     )
     return true
   },
+  checkPicture({id,picture}){
+    const s=getSession(id)
+    return inspectImage(takePicture(s.provider==='local'&&localSlots(s).local,picture))
+  },
   async attachment({ id, skill }) {
     const s = getSession(id)
     const picked = await dialog.showOpenDialog(win, {
@@ -1094,6 +1101,8 @@ const actions = {
       filters: skill ? [{ name: 'Skill', extensions: ['md'] }] : undefined,
     })
     if (picked.canceled) return null
+    if(!skill&&picked.filePaths.some(path=>/\.(?:png|jpe?g)$/i.test(path)))
+      return pickPicture(s.provider==='local'&&localSlots(s).local,picked.filePaths)
     const content = []
     for (const file of picked.filePaths) {
       if (skill && basename(file).toLowerCase() !== 'skill.md')
@@ -1433,7 +1442,7 @@ const actions = {
     await save()
     return true
   },
-  async run({ id, text, english=false }, queuedId) {
+  async run({ id, text, english=false, picture }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
@@ -1442,9 +1451,12 @@ const actions = {
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
+    const image=picture===undefined?undefined:takePicture(
+      session.provider==='local'&&localSlots(session).local,picture,queuedId)
+    const visual=!!image || (session.provider==='local' && currentPageImage(text))
     if (!queuedId && session.queue?.length) session.queuePaused=true
-    const remember = memoryCommand(text)
-    const target=!remember && session.policy!=='chat' &&
+    const remember = !visual && memoryCommand(text)
+    const target=!visual && !remember && session.policy!=='chat' &&
       (projectCheck(text)?{kind:'script'}:githubIntent(text,session.github))
     const needModel=!remember && !target
     if (needModel && session.provider==='disconnected') throw Error('请先选择模型。')
@@ -1533,7 +1545,11 @@ const actions = {
       if (!script && session.messages.length===2)
         session.title=['GitHub',target.repo,target.num?'#'+target.num:target.ref].filter(Boolean).join(' · ')
     }
-    const run = {session,message,access:queuedId && session.access==='full'?'default':session.access}
+    if(visual){
+      session.messages.at(-2).localOnly=true
+      Object.assign(message,{localOnly:true,privateContext:true})
+    }
+    const run = {session,message,image,visual,access:queuedId && session.access==='full'?'default':session.access}
     if (session.access==='full') session.access='default'
     activeRun = run
     try {

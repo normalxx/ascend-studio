@@ -1,3 +1,4 @@
+import {imageComposer} from './composer-image.mjs'
 import {deviceTest} from './device-comparison.mjs'
 import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
@@ -1010,6 +1011,15 @@ const boundModel = (s) =>
 const isLoaded = id => !!id && !!((state.engine && state.selectedModel === id) ||
   (state.helper && state.helperId === id))
 const localReady = session => isLoaded(boundModel(session)?.id)
+const pictures=imageComposer({$,tr,toast,
+  refresh:()=>{$('send').disabled=!canSend(current())},
+  validate:(id,picture)=>root.invoke('checkPicture',{id,picture}),
+  pid:s=>{
+    if(s?.provider!=='local'||!localReady(s))return
+    const worker=boundModel(s).id===state.helperId?state.helper:state.engine
+    return worker?.tuning?.vision?worker.pid:undefined
+  },
+})
 const partnerFor = (s) =>
   s?.provider === 'local' &&
   s.localId &&
@@ -1761,6 +1771,7 @@ function go(next) {
 const current = () => state?.sessions.find((s) => s.id === selected)
 function render() {
   const now = current()
+  pictures.sync(now)
   const pill = $('engine-pill')
   const chat = view === 'workspace' && now
   const target = state.preferred
@@ -1827,6 +1838,7 @@ function canSend(session) {
   return (
     !!session &&
     !!$('prompt').value.trim() &&
+    pictures.ready(session,state.running) &&
     (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember || !!(session.policy!=='chat' && (projectCheck($('prompt').value) || githubIntent($('prompt').value,session.github))) ||
@@ -1932,7 +1944,7 @@ function renderWork(session) {
   $('stop').hidden = state.running !== selected
   $('prompt').readOnly = false
   $('send').disabled = !canSend(session)
-  $('prompt').placeholder = (
+  $('prompt').placeholder = $('prompt').dataset.picture?tr('想了解这张图片的哪些内容？') : (
     session?.provider === 'local'
       ? localReady(session)
       : connection(session?.provider)
@@ -2811,9 +2823,13 @@ $('export').onclick = async () => {
 $('fork').onclick = () => newSession(current())
 $('skill').onclick = () => go('library')
 $('attach').onclick = async () => {
-  const content = await invoke('attachment', { id: selected })
-  if (content) insert(content)
+  const id=selected
+  const content=await invoke('attachment',{id},$('attach'))
+  if(!content||selected!==id)return
+  if(typeof content==='string')insert(content)
+  else await pictures.stage(current(),()=>content)
 }
+$('prompt').addEventListener('paste',e=>pictures.paste(e,current()))
 $('import-skill').onclick = async () => {
   const result = await invoke('importSkill')
   if (result) toast(tr('已保存在技能库'))
@@ -2916,7 +2932,8 @@ $('chat-form').onsubmit = async (e) => {
   e.preventDefault()
   const text = $('prompt').value.trim(),
     id = selected
-  if (!text || $('send').disabled) return
+  if (!text || $('send').disabled || !canSend(current())) return
+  const picture=pictures.take(current())
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
@@ -2924,7 +2941,7 @@ $('chat-form').onsubmit = async (e) => {
   const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
     ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
-    : await invoke('run',{id,text,english})
+    : await invoke('run',{id,text,english,picture})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
@@ -2933,7 +2950,10 @@ $('chat-form').onsubmit = async (e) => {
       ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
-    if (selected === id) $('prompt').value = text
+    if (selected === id) {
+      $('prompt').value = text
+      if(picture)await pictures.stage(current(),()=>picture)
+    }
   }
   render()
 }

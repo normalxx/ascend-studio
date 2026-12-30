@@ -58,6 +58,7 @@ struct ImageEncoder {
     struct Input {
         mtmd::input_chunks_ptr chunks;
         int w=0, h=0, count=0;
+        bool uniform=false;
         size_t patches=0;
         llama_pos position=0;
     };
@@ -74,6 +75,10 @@ struct ImageEncoder {
         std::unique_ptr<unsigned char,decltype(&wuffs_image_free)> pixels(
             wuffs_image_load_rgb_from_memory(bytes.data(),bytes.size(),&x,&y),wuffs_image_free);
         if (!pixels || x!=out.w || y!=out.h) throw std::runtime_error("image");
+        // A failed compositor can supply a perfectly valid solid rectangle.
+        // Report this using the already decoded raster, never a PNG-size guess.
+        const auto * rgb=pixels.get();
+        out.uniform=std::equal(rgb+3,rgb+size_t(x)*y*3,rgb);
         mtmd::bitmap_ptr bitmap(mtmd_bitmap_init(x,y,pixels.get()));
         if (!bitmap) throw std::runtime_error("image");
 

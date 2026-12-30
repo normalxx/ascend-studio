@@ -170,6 +170,11 @@
           <section id="followups" hidden aria-label="消息队列"></section>
           <button type="button" id="live-strip" hidden></button>
           <form id="chat-form">
+            <div id="pending-picture" hidden>
+              <img id="picture-thumbnail" alt="">
+              <span id="picture-label" role="status"></span>
+              <button type="button" id="picture-remove" aria-label="移除图片" title="移除图片">×</button>
+            </div>
             <label class="visually-hidden" for="prompt">输入任务</label
             ><textarea
               id="prompt"

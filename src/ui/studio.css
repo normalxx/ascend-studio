@@ -2158,6 +2158,21 @@ body {
     0 8px 30px #252d6209,
     0 1px 4px #282f6408;
 }
+#pending-picture {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  padding: 5px 6px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  font-size: 12px;
+}
+#picture-thumbnail { width: 50px; height: 36px; border-radius: 8px; object-fit: contain; }
+#picture-remove { width: 28px; height: 28px; min-height: 0; font-size: 18px; padding: 0; }
 #chat-form:focus-within {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   box-shadow:
