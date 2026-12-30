@@ -404,6 +404,7 @@ async function publishChanges(opts, original, merged) {
   if (
     !(await ask({
       title: '验证通过 · 合并 ' + changes.length + ' 份文件',
+      changeSet: changes.map(([path],i)=>({path,create:!original.has(path),length:patches[i].length})),
       detail: patches.join('\n'),
     }))
   )

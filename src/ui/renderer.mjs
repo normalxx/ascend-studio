@@ -1,7 +1,7 @@
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
-import {reviewHeader,reviewActions,declinedNote} from './tool-review.mjs'
+import {reviewHeader,reviewGroup,groupCount,reviewActions,declinedNote} from './tool-review.mjs'
 import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
@@ -1936,7 +1936,11 @@ function renderWork(session) {
       const form = el('form')
       const decide=reviewActions(form,row,invoke)
       card.setAttribute('aria-labelledby','approval-heading')
-      if (row.batch || row.fileReview) {
+      const groupSize=groupCount(row)
+      if (groupSize) {
+        card.classList.add('review-card','review-group')
+        form.append(...reviewGroup(row,{el,icon,coloredPatch}))
+      } else if (row.batch || row.fileReview) {
         card.classList.add('review-card')
         form.append(...reviewHeader(row,{el,icon,coloredPatch}))
       } else form.append(
@@ -2025,7 +2029,8 @@ function renderWork(session) {
       const confirm = el(
         'button',
         'primary',
-        questions.length ? tr('提交回答') : tr(row.confirm || '允许一次'),
+        groupSize ? (english?'Write '+groupSize+(groupSize===1?' file':' files'):'写入 '+groupSize+' 个文件') :
+          questions.length ? tr('提交回答') : tr(row.confirm || '允许一次'),
       )
       confirm.type = 'submit'
       actions.append(confirm)
