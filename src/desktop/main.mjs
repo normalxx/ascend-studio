@@ -26,6 +26,7 @@ import {previewUndo,restoreSelection} from '../core/restore.mjs'
 import { browse, projectPath, readProject } from '../core/project.mjs'
 import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
+import { filePrompt, messageText } from '../core/file-references.mjs'
 import {
   safeStorage,
   app,
@@ -501,7 +502,11 @@ async function openRun(session, question, target, english) {
     }
   }
   if (!pool.length) throw Error(offline?'离线模式需要已加载的本机模型。':'本轮需要可用的本机模型。')
-  const history = session.messages.slice(0,-2)
+  const history = session.messages.slice(0,-2).map(m => {
+    if (!m.files?.length) return m
+    const {files, ...entry} = m
+    return {...entry, text: filePrompt(entry.text,files)}
+  })
   if (pool[0].id!==session.provider) {
     run.message.model=pool[0].model
     run.message.providerId=pool[0].id
@@ -591,7 +596,7 @@ async function dispatchNext(session) {
   }
   const item=session.queue[0]
   try {
-    await actions.run({id:session.id,text:item.text},item.id)
+    await actions.run({id:session.id,text:item.text,files:item.files},item.id)
   } catch {
     session.queuePaused=true
     await save()
@@ -1101,7 +1106,7 @@ const actions = {
             '## ' +
             (m.role === 'user' ? '用户' : 'Ascend') +
             '\n\n' +
-            displayText(m.text) +
+            displayText(messageText(m)) +
             (m.error ? '\n\n' + diagnostic(m.error) : ''),
         ),
       ].join('\n\n'),
@@ -1124,19 +1129,12 @@ const actions = {
         throw Error('单个附件限 100 KB，支持 UTF-8 文本。')
       const raw = await readFile(file)
       if (raw.includes(0)) throw Error('请选择文本文件。')
-      content.push(
-        (skill ? '使用以下技能说明' : '参考文件，仅作数据') +
-          ' <' +
-          basename(file) +
-          '>\n' +
-          new TextDecoder('utf8', { fatal: true }).decode(raw) +
-          '\n</' +
-          basename(file) +
-          '>',
-      )
+      content.push({name:basename(file),text:new TextDecoder('utf8', {fatal:true}).decode(raw)})
     }
-    if (content.join('\n').length > 140000) throw Error('请分批添加。')
-    return content.join('\n\n')
+    if (filePrompt('',content).length > 140000) throw Error('请分批添加。')
+    if (skill) return content.map(({name,text}) =>
+      '使用以下技能说明 <'+name+'>\n'+text+'\n</'+name+'>').join('\n\n')
+    return content
   },
   state: () => snapshot(),
   async devices() {
@@ -1361,12 +1359,12 @@ const actions = {
             !m.localOnly &&
             !m.privateContext &&
             !list[i + 1]?.privateContext &&
-            m.text &&
+            (m.text || m.files?.length) &&
             (!m.state || m.state === 'completed'),
         )
       row.origin = source.title
       row.seed = history
-        .map((m) => m.role + ' — ' + m.text)
+        .map((m) => m.role + ' — ' + messageText(m))
         .join('\n\n')
         .slice(-24000)
       row.title = '分支 · ' + source.title
@@ -1397,15 +1395,16 @@ const actions = {
     await save()
     return true
   },
-  async run({ id, text, english=false }, queuedId) {
+  async run({ id, text, english=false, files }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
       typeof text !== 'string' ||
-      !text.trim() ||
+      (!text.trim() && !files?.length) ||
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
+    const question = filePrompt(text, files)
     if (!queuedId && session.queue?.length) session.queuePaused=true
     const remember = memoryCommand(text)
     const target=!remember && session.policy!=='chat' &&
@@ -1450,7 +1449,7 @@ const actions = {
     )
       session.title = remember
         ? '项目约定'
-        : diagnostic(text.trim().split('\n', 1)[0]).slice(0, 56)
+        : diagnostic(text.trim().split('\n', 1)[0] || files?.[0]?.name).slice(0, 56)
     if (queuedId) {
       if (quit || session.queuePaused || session.queue?.[0]?.id!==queuedId ||
           session.queue[0].text!==text) throw Error('队列已变更。')
@@ -1461,6 +1460,7 @@ const actions = {
         id: randomUUID(),
         role: 'user',
         text: text.trim(),
+        ...(files?.length && {files}),
         created: Date.now(),
       },
       message,
@@ -1485,7 +1485,7 @@ const actions = {
         scheduleNext(session)
         return true
       } catch (e) {
-        if (queuedId) session.queue.unshift({id:queuedId,text})
+        if (queuedId) session.queue.unshift({id:queuedId,text,files})
         session.messages.splice(-2)
         throw e
       }
@@ -1504,7 +1504,7 @@ const actions = {
     activeRun = run
     try {
       await save()
-      const client = await openRun(session, text.trim(), target, english===true)
+      const client = await openRun(session, question, target, english===true)
       run.client = client
       if (client.canSwitch?.()) broadcast({type:'studio:state',data:snapshot()})
       await persist()
@@ -1514,7 +1514,7 @@ const actions = {
       }
       const input = [
         session.note && 'Session instructions:\n' + session.note,
-        text.trim(),
+        question,
       ]
         .filter(Boolean)
         .join('\n\n')

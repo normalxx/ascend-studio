@@ -66,7 +66,7 @@ Enable the browser tool in the conversation and ask “Will it rain in Shanghai 
 Click **Task panel** beside the chat title or press **Ctrl+J** (**⌘J** on Mac). A file card opens a preview. **Changes** shows the edits and lets you undo the most recent eligible change after confirmation.
 
 - **Results** groups edits to the same file. Read Markdown, CSV and TSV as formatted content or source. HTML opens in an isolated preview.
-- **Files** searches text, file names or symbol definitions. Choose a folder or the workspace, press Enter, then open a matching line. See [search and scoped edits](docs/workspace-search.md). Add selected lines to your draft, or type **@** in the composer to choose a file. Check its contents before sending.
+- **Files** searches text, file names or symbol definitions. Choose a folder or the workspace, press Enter, then open a matching line. See [search and scoped edits](docs/workspace-search.md). Select an excerpt and click **Add to chat**, type **@** to choose a workspace file, or use the paperclip. Icons appear in order at the top left of the composer. Click an icon to preview its contents or hover and click × to remove it. Sending includes the remaining file snapshots or excerpts.
 - **Activity** groups the plan, model usage and tool inputs and outputs by turn.
 - **Tools** lists enabled built-in tools on demand. Open a file first to fill in its path. Review the arguments before running a tool. Add its output to your draft if needed.
 

@@ -79,7 +79,7 @@ function documentPreview(el,md,path,text) {
   return node
 }
 
-// Only a deliberate choice inserts file text. Typing lists workspace names locally.
+// Typing lists names locally. Only an explicit selection captures file contents.
 function setupReferences(ui, openFile) {
   const {el,icon,button,current,invoke,toast}=ui
   const input=$('prompt'), list=el('div','')
@@ -151,7 +151,8 @@ function setupReferences(ui, openFile) {
           }
           return
         }
-        snippet=t('参考文件 ','Reference file ')+diagnostic(path)+'\n'+file.text+'\n'
+        if(!ui.references.add([{name:path,text:file.text}])){hide();return}
+        snippet=''
       }
       hide()
       input.setRangeText(snippet,start,end,'end')
@@ -168,7 +169,7 @@ function setupReferences(ui, openFile) {
       b.append(icon(name.endsWith('/')?'Folder':'FileText'),el('span','path',diagnostic(name)))
       return b
     })
-    list.replaceChildren(el('div','',t('引用到草稿 · 选择后可编辑','Add to draft · Edit before sending')),...items)
+    list.replaceChildren(el('div','',t('引用到草稿 · 点击文件图标可预览','Add to draft · Click a file icon to preview')),...items)
     place()
     list.showPopover()
     highlight(0)
@@ -597,7 +598,7 @@ export function createDock(ui) {
       const value=selected()
       if(!value.trim())return
       if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
-      insert(t('参考文件 ','Reference file ')+diagnostic(path)+'\n'+value)
+      if(!ui.references.add([{name:path,text:value}]))return
       if(innerWidth<1200)close()
     })
     const copy=action('Copy',t('复制','Copy'),async()=>{
@@ -772,12 +773,13 @@ export function createDock(ui) {
         $('queue-input').value=item.text
         $('queue-form').onsubmit=async e=>{
           e.preventDefault()
-          if(owner===sid && $('queue-input').value.trim() &&
+          if(owner===sid && ($('queue-input').value.trim() || item.files?.length) &&
             await operation('edit',item.id,$('queue-input').value))modal.close()
         }
         modal.showModal()
       }
       const name=button((i+1)+'. '+short(item.text.slice(0,96)),edit,'queue-title path')
+      if(item.files?.length)name.prepend(icon('FileText'),String(item.files.length)+' · ')
       name.title=t('编辑这条消息','Edit queued message')
       queue.append(row(name,i>0&&ico('ArrowUp',t('上移','Move up'),()=>operation('move',item.id)),
         ico('Pencil',t('编辑','Edit'),edit),
