@@ -7,14 +7,15 @@
 #include <utility>
 #include <vector>
 
-// Inactive, explicitly keyed local API requests only. The active sequence is
+// Inactive conversations in the current namespace. The active sequence is
 // already in model memory. Do not serialize anything until a client switch.
 // Erase on take so a failed or cancelled replay cannot resurrect stale state.
-class PrefixBank {
+template<class Payload>
+class PrefixQueue {
     using Clock=std::chrono::steady_clock;
     struct Entry {
         std::string scope;
-        std::vector<uint8_t> data;
+        Payload data;
         Clock::time_point saved;
     };
     std::list<Entry> items;
@@ -35,7 +36,17 @@ public:
               now-items.back().saved>=std::chrono::minutes(10)))evict();
     }
     size_t size() const {return used;}
-    std::vector<uint8_t> take(const std::string & key) {
+    template<class Predicate>
+    bool remove_if(Predicate predicate) {
+        const size_t before=used;
+        for(auto i=items.begin();i!=items.end();) {
+            if (!predicate(i->data)) {++i; continue;}
+            used-=i->data.size();
+            i=items.erase(i);
+        }
+        return before!=used;
+    }
+    Payload take(const std::string & key) {
         for(auto i=items.begin();i!=items.end();++i) {
             if(i->scope!=key)continue;
             used-=i->data.size();
@@ -50,9 +61,11 @@ public:
         if(!bytes || in_flight>=budget || bytes>budget-in_flight)return;
         take(key);
         while(!items.empty() && (items.size()>=4 || used>budget-in_flight-bytes))evict();
-        std::vector<uint8_t> data(bytes);
-        if(!save(data))return;
+        Payload data(bytes);
+        if(!save(data) || data.size()!=bytes)return;
         items.push_front({key,std::move(data),Clock::now()});
         used+=bytes;
     }
 };
+
+using PrefixBank=PrefixQueue<std::vector<uint8_t>>;

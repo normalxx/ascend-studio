@@ -140,6 +140,31 @@ export function clientCacheMiB(free=freemem(),value=process.env.ASCEND_GRAPH_PRE
   return Math.min(256,cap,Math.floor((free/2**20-3072)/4))
 }
 
+export function verifyCheckpoint(t,info,keyed){
+  const {checkpoint_device:device,device_cache_n:tokens,checkpoint_mib:mib}=t
+  if(!info.deviceState && device===undefined && tokens===undefined && mib===undefined &&
+     !info.rewind && t.anchor_n===undefined && t.anchor_position===undefined &&
+     t.anchor_device===undefined && t.anchor_mib===undefined &&
+     t.state_trimmed===undefined && t.reparked===undefined)return
+  const {anchor_n:edge=0,anchor_position:position=0}=t
+  if(typeof device!=='boolean'||!Number.isSafeInteger(tokens)||tokens<0||
+    !Number.isSafeInteger(edge)||!Number.isSafeInteger(position)||position<0||edge<0||
+    (position&&(!keyed||!info.rewind||position>=t.prompt_n||position%512))||
+    ((info.rewind || t.anchor_mib!==undefined || t.anchor_device!==undefined) &&
+      (typeof t.anchor_device!=='boolean' || !Number.isSafeInteger(t.anchor_mib) ||
+       t.anchor_mib<0 || t.anchor_mib>128 || !!position!==!!t.anchor_mib ||
+       (t.anchor_device&&(!info.deviceState||!position))))||
+    (edge&&(edge!==position||edge!==t.cache_n||t.disk_n||t.memory_n))||
+    !Number.isSafeInteger(mib)||mib<0||mib>256||
+    (device&&(!info.deviceState||mib<1||mib>128))||
+    (t.state_trimmed!==undefined && typeof t.state_trimmed!=='boolean')||
+    (t.reparked!==undefined && typeof t.reparked!=='boolean')||
+    (t.reparked&&(!info.deviceState||!keyed))|| (t.state_trimmed&&!info.deviceState)||
+    (tokens&&(!info.deviceState||tokens!==t.memory_n))||
+    (!keyed&&(mib||tokens||t.cache_n)))
+    throw Error('Invalid checkpoint counters')
+}
+
 export class GraphWorker {
   constructor(file, options, logFile, snapshots) {
     this.snapshots = snapshots
@@ -204,6 +229,18 @@ export class GraphWorker {
         this.info.projectorDevice=gpu?adapter.name:'CPU'
         if(projector.measure)this.info.projectorBudget={freeMiB:free,requiredMiB:need}
       }else if(ready.vision)throw Error('Unexpected vision projector')
+      if(ready.device_state){
+        if(ready.device_state!==true||!['cuda','vulkan'].includes(backend)||projector||
+            !this.info.prefix||this.info.architecture!=='qwen35'||layers>0)
+          throw Error('Unexpected device checkpoint support')
+        this.info.deviceState=true
+      }
+      if(ready.rewind){
+        if(ready.rewind!==true||projector||!this.info.prefix||this.info.architecture!=='qwen35')
+          throw Error('Unexpected prefix rewind support')
+        this.info.rewind=true
+      }
+      this.agentBank=ready.agent_bank===true && this.info.prefix
       const actual=verifyExpertPlan(expert,ready.expert)
       if(actual)this.info.experts=actual
       if (ready.lookahead != null) {
@@ -269,8 +306,10 @@ export class GraphWorker {
         params={...params,allow_lookup:false,scope:''}
       }
       const cold=this.scope!==params.scope
+      const internal=params.scope?.startsWith('agent-')
       const client=params.scope?.startsWith('client-') ? clientCacheMiB() : 0
-      const disk=params.scope?.startsWith('agent-') && this.disk ? await this.disk.begin(params.scope,cold) : undefined
+      const disk=internal && this.disk ? await this.disk.begin(params.scope,cold) : undefined
+      const agent=internal && this.agentBank && !disk ? clientCacheMiB() : 0
       signal?.throwIfAborted()
       const id = ++this.serial
       const decoder = new StringDecoder('utf8')
@@ -284,7 +323,7 @@ export class GraphWorker {
       try {
         const {text:input,plain,turns} = prompt
         this.send({...params,id,...(image?{image:{w:image.w,h:image.h,offset:image.offset,size:image.bytes.length}}:{}),
-          ...(client?{client_mib:client}:{}),...(turns ? {turns} : {text:input,plain}),
+          ...(client?{client_mib:client}:{}),...(agent?{agent_mib:agent}:{}),...(turns ? {turns} : {text:input,plain}),
           ...(disk ? {restore_bytes:disk.bytes?.length ?? 0,checkpoint_min:disk.min,
             persisted:!cold && this.persisted} : {})})
         if (image)this.job.child.stdin.write(image.bytes)
@@ -333,8 +372,9 @@ export class GraphWorker {
           const end = decoder.end()
           if (end) onText?.(end)
           const hit=t.memory_n??0
-          if(!Number.isSafeInteger(hit)||hit<0||(hit&&(!cold||!client||hit!==t.cache_n||t.disk_n)))
+          if(!Number.isSafeInteger(hit)||hit<0||(hit&&(!cold||(!client&&!agent)||hit!==t.cache_n||t.disk_n)))
             throw Error('Invalid GGUF memory cache count')
+          verifyCheckpoint(t,this.info,!!params.scope)
           const restored=t.disk_n ?? 0
           if (!Number.isSafeInteger(restored) || restored<0 || restored>t.cache_n ||
               (restored && disk?.read!=='candidate')) throw Error('Invalid GGUF cache count')

@@ -141,9 +141,9 @@ function output(res, responses, stream, tools) {
 
 // The public key selects an ephemeral in-memory namespace only. It cannot
 // name a Studio session or ask for a disk checkpoint. Do not log the key.
-function cacheScope(worker,body,req,salt) {
+function cacheScope(worker,body,req,salt,grants) {
   const internal=req.headers['x-ascend-cache-scope']
-  if(typeof internal==='string'&&/^agent-[a-f0-9]{28}$/.test(internal))return internal
+  if(grants.has(internal))return grants.get(internal)
   if(body.prompt_cache_key==null || worker.info?.prefix!==true)return
   const key=body.prompt_cache_key
   if(typeof key!=='string'||!key.trim()||Buffer.byteLength(key)>256||/[\x00-\x1f\x7f]/.test(key))
@@ -151,9 +151,10 @@ function cacheScope(worker,body,req,salt) {
   return 'client-'+createHmac('sha256',salt).update(key).digest('hex').slice(0,32)
 }
 
-async function handle(worker,req,res,salt) {
+async function handle(worker,req,res,salt,grants) {
   const route = req.url.split('?')[0]
-  if (req.headers.origin || !req.headers.host?.startsWith('127.0.0.1:'))
+  if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] ||
+      req.headers.host !== `127.0.0.1:${req.socket.localPort}`)
     return json(res,{error:{message:'Local clients only'}},403)
   if (req.method==='GET') {
     if (route==='/health') return json(res,{status:'ok'})
@@ -178,7 +179,7 @@ async function handle(worker,req,res,salt) {
   const body = await readBody(req)
   const prompt = worker.prompt ? worker.prompt(body) : chatPrompt(body)
   const wire = output(res,route==='/v1/responses',body.stream===true,prompt.tools)
-  const request = {prompt, scope:cacheScope(worker,body,req,salt),
+  const request = {prompt, scope:cacheScope(worker,body,req,salt,grants),
     temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
     top_k:body.top_k ?? 20, seed:body.seed,
     max:body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? Math.min(2048,worker.context-1)}
@@ -189,7 +190,8 @@ async function handle(worker,req,res,salt) {
 
 export async function startLocalApi(worker,port=0) {
   const salt=randomBytes(32)
-  const server = createServer((req,res) => handle(worker,req,res,salt).catch(error=>{
+  const grants=new Map()
+  const server = createServer((req,res) => handle(worker,req,res,salt,grants).catch(error=>{
     if (res.destroyed) return
     if (res.headersSent) return res.destroy()
     if(error.code==='ASCEND_BUSY'){
@@ -203,8 +205,19 @@ export async function startLocalApi(worker,port=0) {
   if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid port')
   server.listen(port,'127.0.0.1')
   await once(server,'listening')
-  return {endpoint:'http://127.0.0.1:'+server.address().port,close(){
-    server.close()
-    server.closeAllConnections()
-  }}
+  return {endpoint:'http://127.0.0.1:'+server.address().port,
+    // A loopback caller cannot turn a public key into an internal scope.
+    // Only the in-process gateway receives a temporary opaque handle.
+    grantMemory(scope){
+      if(!server.listening||!/^agent-[a-f0-9]{28}$/.test(scope))throw Error('Invalid session scope')
+      const id=randomBytes(24).toString('hex')
+      grants.set(id,scope)
+      return {id,revoke:()=>grants.delete(id)}
+    },
+    close(){
+      grants.clear()
+      server.close()
+      server.closeAllConnections()
+    },
+  }
 }

@@ -257,6 +257,7 @@ export class AscendCore {
         identity:profile.identity, model:profile.label, context, profile, logFile,
         kvRoot:join(this.state,'ssd-kv',profile.identity),
         executionPath, mtp:!!tuning.mtpDepth, kvCapability:false, tuning}
+      if (tuning.prefix) Object.defineProperty(this.active,'grantMemory',{value:api.grantMemory})
       if (worker.disk) Object.defineProperty(this.active,'enableSnapshots',{value:worker.disk.grant})
       this.report({type:'engine:ready',...this.active})
       return this.active

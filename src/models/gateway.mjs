@@ -120,7 +120,14 @@ export async function createGateway(
   const jobs = new Set()
   const writes = new Set()
   const path = `agent-${createHash('sha256').update(sessionKey).digest('hex').slice(0, 28)}`
-  const revoke=snapshotOwner && engine.enableSnapshots?.(path,snapshotOwner)
+  const lease=engine.tuning?.prefix ? engine.grantMemory?.(path) : undefined
+  let revoke
+  try {
+    if (snapshotOwner) revoke=engine.enableSnapshots?.(path,snapshotOwner)
+  } catch (error) {
+    lease?.revoke()
+    throw error
+  }
   // The session is already scoped by directory. Ascend Core hex-encodes the cache ID
   // in filenames, so use two bytes here to leave room for the revision on Windows.
   let storageUnavailable = engine.kvCapability === false
@@ -180,7 +187,12 @@ export async function createGateway(
     }
   }
   const server = createServer(async (request, response) => {
-    const route = new URL(request.url, 'http://127.0.0.1').pathname
+    if (request.headers.origin !== undefined || request.headers['sec-fetch-site'] ||
+        request.headers.host !== `127.0.0.1:${request.socket.localPort}`) {
+      response.writeHead(403).end()
+      return
+    }
+    const route = request.url.split('?',1)[0]
     if (!allowed.has(route)) {
       response.writeHead(404).end()
       return
@@ -232,7 +244,7 @@ export async function createGateway(
         ? {
             method: 'POST',
             headers: { 'content-type': 'application/json',
-              ...(engine.tuning?.prefix ? {'x-ascend-cache-scope':path} : {}) },
+              ...(lease ? {'x-ascend-cache-scope':lease.id} : {}) },
             signal,
           }
         : { signal }
@@ -297,7 +309,11 @@ export async function createGateway(
         .end(JSON.stringify({ error: { message: error.message } }))
     }
   }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
+  try{await once(server,'listening')}catch(error){
+    lease?.revoke()
+    revoke?.()
+    throw error
+  }
   return {
     url: `http://127.0.0.1:${server.address().port}/v1`,
     async flush() {
@@ -310,6 +326,7 @@ export async function createGateway(
         await pruneCache(root).catch(() => {})
     },
     async close() {
+      lease?.revoke()
       revoke?.()
       controller.abort()
       await new Promise((resolve) => {

@@ -297,6 +297,56 @@ tokens restored from the bank, `disk_n` counts disk restores and `cache_n`
 includes all reused tokens. Client keys never enable the desktop disk cache.
 Restarting the service clears the bank.
 
+### Conversational checkpoints
+
+For a fully offloaded dense Qwen3.5 model on a discrete CUDA or Vulkan
+device, the worker can keep the recurrent checkpoint on that same device.
+It validates the token prefix, sequence and complete tensor layout on
+restore. The optional fast path requires an exact match with the reviewed
+upstream sources at build time. A different layout uses the host serializer.
+No device pointers are saved to disk.
+
+A separate rewind point at a 512-token batch boundary can retain a long
+system prompt or reference document when you change the final request.
+There must be at least 128 prompt tokens after that boundary, plus the
+final token used to recover logits. The worker can keep this point in RAM
+when GPU memory is tight. It uses at most 128 MiB for this point and
+reserves 1/8 of reported VRAM, clamped to 768–2048 MiB, before allocating
+optional GPU copies. If free VRAM falls below two thirds of the reserve,
+the next request releases optional device copies. The context in use
+stays loaded. A host rewind counts against the inactive budget below,
+evicting an older entry when needed. When the budget is insufficient,
+a missing checkpoint costs more prompt work. It does not reduce the
+input window. Rewind is disabled for disk checkpoint requests and when
+a vision projector is attached.
+
+Both Studio and keyed API clients can resume inactive conversations.
+An in-process gateway uses an opaque, temporary session handle. Only the
+gateway can request this handle. A public cache key cannot select a
+private chat or enable disk storage. Switching namespaces, using an
+anonymous request or starting a disk-backed turn drops the inactive bank.
+Keep local processes trusted. These handles are not user authentication.
+
+For diagnostics, `ASCEND_GRAPH_CHECKPOINT=host` retains the regular host
+checkpoint and disables rewind. Use `ram` for host checkpoints including
+rewind or `active` for just the active device checkpoint with host parking.
+Automatic selection is the default. `ASCEND_GRAPH_PREFIX_MIB=0` disables
+inactive parking and the RAM budget for rewind. Combine it with `host`
+to run the previous single-conversation policy. The encrypted SSD option
+is independent.
+
+| Timing field | Meaning |
+| --- | --- |
+| `cache_n` | All prompt tokens reused on this request |
+| `memory_n` | Tokens restored from a parked conversation |
+| `device_cache_n` | Portion of `memory_n` restored on the device |
+| `anchor_n` | Tokens actually reused from the earlier batch boundary |
+| `anchor_position`, `anchor_mib`, `anchor_device` | Saved rewind point, rounded size and location |
+| `checkpoint_mib`, `checkpoint_device` | Active recurrent checkpoint only, rounded size and location |
+| `state_trimmed`, `reparked` | Optional device state discarded, or an already verified prefix parked without copying it again |
+
+See [measured session switches and prompt revisions](gguf-verification.md#switching-between-local-tasks).
+
 ## Windows diagnostics
 
 The Windows expert runtime can write local model paths in temporary logs

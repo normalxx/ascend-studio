@@ -226,6 +226,76 @@ with the changed final question producing the new answer. An anonymous
 call cleared the parked prefixes. A zero bank budget prevented cross-switch
 hits. These are memory hits while the service is running.
 
+### Switching between local tasks
+
+The following is an internal policy comparison on one GeForce RTX 5060 Ti
+8 GiB in Windows, with dense Qwen3.5 Q4_K_M, one 8192-token context,
+temperature zero, a generation ceiling of 800 tokens and no SSD reuse.
+Each request streams through the Studio gateway, except two anonymous
+requests to the direct API. A new gateway lease is used for each Studio
+turn. The warm-up is excluded. No entries store generated answers.
+
+In each direction the comparison used all three modes, model loads in
+reverse order on the second pass. Baseline used a single host checkpoint,
+host parking added an inactive bank, and auto enabled the default policy.
+Each run had one warm-up and 19 measured calls. For each model and backend
+the driver checked output validity, input and output token counts, and
+the SHA-256 of each entire answer across all six runs. Totals are mean
+sums of HTTP wall time from request to stream end. First-content times
+are medians of the corresponding calls, including prompt processing.
+
+| Backend | Model | Baseline, s | Host parking, s | Auto, s | Switch back, ms, baseline → auto | Rewrite suffix, ms, baseline → auto |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 4B | 12.09 | 12.20 | 10.38 | 110.0 → 20.6 | 558.5 → 155.6 |
+| CUDA | 9B | 18.31 | 18.15 | 15.63 | 167.3 → 25.8 | 880.3 → 240.7 |
+
+| Vulkan | 4B | 24.88 | 24.42 | 23.18 | 134.2 → 32.0 | 566.4 → 180.0 |
+| Vulkan | 9B | 40.69 | 42.60 | 38.52 | 198.2 → 35.2 | 911.4 → 295.5 |
+
+The switching calls edit 15 JavaScript functions (413 input, 372 output)
+and 18 Chinese orders (405 input, 368 output). A follow-up asks for the
+15 names (818 input, 75 output). A second sequence changes the entire
+user turn after a common handbook (2707 or 2699 input). Each rewrite
+resumed at token 2048 under auto. Changing the beginning of the handbook
+or crossing the anonymous API boundary forced a miss. Two additional
+runs forced the RAM path on CUDA 4B and Vulkan 9B. All three rewrites
+per run resumed at token 2048 there too.
+
+Auto restored 10 of 10 switches on device and 6 of 6 repeated handbook
+prefixes per pair. This depends on available memory. Early builds missed
+a rewind under memory pressure. The worker now evicts older inactive
+entries before giving up on a RAM checkpoint. Unrelated prompts may
+take longer. For example, Vulkan cold prompt medians were 134 → 157 ms
+and 199 → 240 ms respectively. Host-only parking on Vulkan 9B had a
+slow run (44.62 s, other run 40.58 s). Both runs are included.
+
+Worker SHA-256 for this measurement was
+`7e1131f0f8013052bfbe4e1886c1cfadf1ee9cc165e5334b8afd3219ebb10a39`
+(CUDA) and
+`e6eff5d2f9dc1d43e6a39ea426c47e1cb9cae178d769108b1d192dab0a033486`
+(Vulkan). Set `ASCEND_GRAPH_RUNTIME` to choose the runtime root. Use
+`ASCEND_REQUIRE_DEVICE_STATE=1` only to assert full device reuse on
+a machine with sufficient headroom.
+
+```powershell
+$env:ASCEND_BACKEND = 'cuda'
+$env:ASCEND_DEVICE = 'CUDA0'
+node tests/hardware/exchange-pair.mjs MODEL.gguf
+$env:ASCEND_BACKEND = 'vulkan'
+$env:ASCEND_DEVICE = 'Vulkan1'
+node tests/hardware/exchange-pair.mjs MODEL.gguf
+```
+
+The test measures time to receive new text and finish real edits. It
+does not measure pure decode throughput or an advantage over another
+engine. Each row covers 120 validated responses including six warm-ups.
+
+切回旧任务时，CUDA 4B 和 9B 的首字中位数分别从 110、167 毫秒降至
+21、26 毫秒。Vulkan 对应为 134、198 毫秒降至 32、35 毫秒。
+这组数据包含切换任务、修改末尾指令和权限隔离检查。四组共 480 次响应，
+每组内部逐条比对全文摘要和 token 数。首次提问有时会变慢，空闲显存
+不足时会回退到内存或重新计算。表中总时长已包含这些请求。
+
 ### Smoke checks and limits
 
 On Vulkan the same GPU ran a three-line discount calculation with the

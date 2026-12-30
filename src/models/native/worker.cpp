@@ -5,6 +5,7 @@
 #include "cpu-team.hpp"
 #include "embedded-head.hpp"
 #include "prefix-bank.hpp"
+#include "active-checkpoint.hpp"
 #include "image-encoder.hpp"
 #ifdef ASCEND_DIRECT_REPLAY
 extern "C" bool ascend_uses_direct_graph();
@@ -191,8 +192,26 @@ struct Graph {
     int context = 0;
     int lookahead = 0;
     bool qwen = false, gemma4 = false, reusable = false, hybrid = false;
-    std::vector<uint8_t> snapshot;
-    PrefixBank bank;
+    ActiveCheckpoint snapshot;
+    // One extra recurrent checkpoint at an existing prefill batch edge.
+    // Attention rows before the edge are still live in the same context.
+    std::unique_ptr<ActiveCheckpoint> anchor;
+    size_t host_anchor() const {
+        return anchor && !anchor->on_device ? anchor->logical : 0;
+    }
+    int anchor_position=0;
+    struct Frame {
+        size_t charge=0;
+        std::vector<uint8_t> bytes;
+        std::unique_ptr<ResidentState> resident;
+        std::vector<llama_token> prefix;
+        Frame()=default;
+        explicit Frame(size_t n):charge(n) {}
+        size_t size() const {return charge;}
+    };
+    PrefixQueue<Frame> bank;
+    Frame retained;
+    bool reparked=false;
     int cache_point = 0;
     int checkpoint = 0;
     std::string scope;
@@ -337,6 +356,8 @@ struct Graph {
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
         reusable = std::string(backend)!="openvino" && llama_get_memory(ctx.get()) && (hybrid ||
             (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
+        snapshot.configure(devices[0],backend,reusable && hybrid && !projector.engine &&
+            !std::strcmp(arch,"qwen35"),offloaded.load()>llama_model_n_layer(model.get()));
         emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
               {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
               {"expert",{{"mode",layout},{"hostGroups",partition.host},{"deviceGroups",partition.gpu},
@@ -345,12 +366,12 @@ struct Graph {
               {"rowSpan",row_span},{"threads",cp.n_threads}, {"pool",attached?poll:-1},
               {"vision",bool(projector.engine)}, {"vision_gpu",projector.accelerator},
               {"vision_free_mib",projector.free_mib},{"vision_need_mib",projector.need_mib},
-              {"mtpDepth",head.depth()}, {"adaptive",head.adapting()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
+              {"mtpDepth",head.depth()}, {"adaptive",head.adapting()}, {"prefix",reusable}, {"device_state",snapshot.device!=nullptr}, {"rewind",snapshot.rewind},{"agent_bank",true}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
     // Tokenize template delimiters as control tokens. User content, including
     // literal control-token examples, is always tokenized as plain text.
-    std::vector<llama_token> encode(const json & request) const {
+    std::vector<llama_token> encode(const json & request,int & first_span) const {
         std::string text;
         json spans;
         if (qwen) {
@@ -424,6 +445,7 @@ struct Graph {
         for (const auto & range : spans) {
             append(range.at(0).get<size_t>(),true);
             append(range.at(1).get<size_t>(),false);
+            if (!first_span) first_span=used;
         }
         append(text.size(),true);
         result.resize(used);
@@ -435,21 +457,13 @@ struct Graph {
     // single checkpoint before the last prompt token supports exact repeats
     // and continuations. Do not seek a recurrent state to an arbitrary offset.
     void save_recurrent(int position) {
-        constexpr auto flags = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
-        checkpoint = 0;
-        const auto size = llama_state_seq_get_size_ext(ctx.get(),0,flags);
-        if (!size || size > 256*1024*1024) return;
-        snapshot.resize(size);
-        if (llama_state_seq_get_data_ext(ctx.get(),snapshot.data(),size,0,flags) == size)
-            checkpoint = position;
+        checkpoint=snapshot.save(ctx.get())?position:0;
     }
 
     int restore_recurrent(int match) {
         if (match == int(previous.size())) return match;
         if (!checkpoint || match < checkpoint) return 0;
-        const auto n = llama_state_seq_set_data_ext(ctx.get(),snapshot.data(),snapshot.size(),0,
-                                                    LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-        return n == snapshot.size() ? checkpoint : 0;
+        return snapshot.restore(ctx.get())?checkpoint:0;
     }
 
     void clear() {
@@ -457,6 +471,9 @@ struct Graph {
         cache_point = 0;
         checkpoint = 0;
         snapshot.clear();
+        anchor_position=0;
+        anchor.reset();
+        retained=Frame{};
         scope.clear();
         previous.clear();
         if (auto memory = llama_get_memory(ctx.get())) llama_memory_clear(memory,true);
@@ -502,11 +519,48 @@ struct Graph {
     void park(size_t in_flight) {
         const int n=cache_point;
         if (n<256 || n>=int(previous.size()) || stopped) return;
+        // Only a validated, successfully consumed prefix can return to
+        // the bank. Keep it in the same byte budget as the inactive frames.
+        if (retained.resident && retained.prefix.size()==size_t(n) &&
+            std::equal(retained.prefix.begin(),retained.prefix.end(),previous.begin())) {
+            bank.put(scope,retained.size(),in_flight,[&](Frame & f){
+                f=std::move(retained);
+                reparked=true;
+                return true;
+            });
+            return;
+        }
+        retained=Frame{};
         if (hybrid && (checkpoint!=n || restore_recurrent(n)!=n)) return;
         if (!llama_memory_seq_rm(llama_get_memory(ctx.get()),0,n,-1)) return;
-        bank.put(scope,prefix_size(n),in_flight,[&](auto & bytes){
-            return save_prefix(bytes,previous,n);
+        const size_t bytes=prefix_size(n);
+        if (!bytes) return;
+        // The cap includes the incoming frame and alignment slack. Fall
+        // back to the standard host serializer on low VRAM or mixed layout.
+        const size_t charge=bytes+(snapshot.clients?ActiveCheckpoint::mib:0);
+        bank.put(scope,charge,in_flight,[&](Frame & frame){
+            if (snapshot.clients && snapshot.on_device && !stopped &&
+                llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0)==n-1) {
+                auto saved=std::make_unique<ResidentState>();
+                if (saved->save(ctx.get(),snapshot.device,false,charge-n*sizeof(llama_token))) {
+                    frame.prefix.assign(previous.begin(),previous.begin()+n);
+                    frame.resident=std::move(saved);
+                    return true;
+                }
+            }
+            frame.bytes.resize(bytes);
+            return save_prefix(frame.bytes,previous,n);
         });
+    }
+
+    int resume(const Frame & frame,const std::vector<llama_token> & prompt) {
+        if (!frame.resident) return restore_prefix(frame.bytes,prompt);
+        const size_t n=frame.prefix.size();
+        if (!n || n>=prompt.size() || !std::equal(frame.prefix.begin(),frame.prefix.end(),prompt.begin())) return 0;
+        if (frame.resident->restore(ctx.get()) &&
+            llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0)==int(n)-1) return int(n);
+        clear();
+        return 0;
     }
 
     void send_checkpoint(int id, const std::vector<llama_token> & prompt, uint32_t n) {
@@ -523,12 +577,13 @@ struct Graph {
         using millis = std::chrono::duration<double,std::milli>;
         const bool visual=req.contains("image");
         ImageEncoder::Input image;
+        int first_span=0;
         std::vector<llama_token> tokens;
         if (visual) {
             if (req.contains("restore_bytes") || !req.value("scope",std::string()).empty() ||
                 req.value("allow_lookup",false)) throw std::runtime_error("image");
             projector.prepare(image,req,disk,context);
-        } else tokens=encode(req);
+        } else tokens=encode(req,first_span);
         const int count=visual ? image.count : int(tokens.size());
         if (req.at("type") == "count") {
             emit({{"type","count"}, {"id",id}, {"tokens",count}});
@@ -543,31 +598,81 @@ struct Graph {
         const float temp = req.at("temperature").get<float>();
         select_sampling(!visual && temp <= 0);
         const auto next = req.value("scope", std::string());
-        // Studio sessions and anonymous calls never enter the client bank.
-        // The parent only sends nonzero capacity for explicit loopback keys.
-        const int mib = reusable && next.rfind("client-",0)==0
-            ? std::clamp(req.value("client_mib",0),0,256) : 0;
-        bank.set_limit(size_t(mib)*1024*1024);
-        std::vector<uint8_t> parked;
+        // Never carry a bank across the public/Studio boundary. Desktop
+        // sessions with disk snapshots keep their separate trusted path.
+        const bool client=next.rfind("client-",0)==0;
+        const bool agent=next.rfind("agent-",0)==0 && !req.contains("checkpoint_min");
+        const int mib=reusable && (client||agent)
+            ? std::clamp(req.value(client?"client_mib":"agent_mib",0),0,256) : 0;
+        const bool same_space=scope.rfind(client?"client-":"agent-",0)==0;
+        bool trimmed=false;
+        if (snapshot.device && (snapshot.slot || anchor || retained.size() || bank.size())) {
+            size_t free=0,total=0;
+            ggml_backend_dev_memory(snapshot.device,&free,&total);
+            if (StateBudget::trim(total,free)) {
+                // Drop only optional copies. The active sequence itself is
+                // still valid for exact continuation. Otherwise recompute.
+                trimmed=bank.remove_if([](const Frame & f){return bool(f.resident);});
+                if (retained.resident) {
+                    retained=Frame{};
+                    trimmed=true;
+                }
+                if (anchor && anchor->on_device) {
+                    anchor.reset();
+                    anchor_position=0;
+                    trimmed=true;
+                }
+                if (snapshot.on_device) {
+                    checkpoint=0;
+                    snapshot.clear();
+                    trimmed=true;
+                }
+                snapshot.slot.reset();
+            }
+        }
+        reparked=false;
+        if (!same_space)bank.set_limit(0);
+        const size_t capacity=size_t(mib)*1024*1024;
+        // A host rewind belongs to the same RAM budget. Release it before
+        // switching scopes or shrinking the bank, never borrow a disk grant.
+        if (anchor && (scope!=next || req.contains("checkpoint_min") || host_anchor()>capacity)) {
+            anchor.reset();
+            anchor_position=0;
+        }
+        const size_t available=capacity-host_anchor();
+        if (!same_space || bank.size()+retained.size()>available)retained=Frame{};
+        bank.set_limit(available);
+        Frame parked;
         if (mib && scope!=next) {
             parked=bank.take(next);
-            if (scope.rfind("client-",0)==0) {
+            if (same_space) {
                 try {park(parked.size());} catch (const std::exception &) {}
             }
         }
-        int keep = 0;
+        int keep = 0, anchor_hit=0;
         if (reusable && !next.empty() && scope == next) {
             // The last input token has to be decoded again to obtain its logits.
             while (keep < count-1 && keep < int(previous.size()) && tokens[keep] == previous[keep]) ++keep;
-            if (hybrid && keep) keep = restore_recurrent(keep);
+            if (hybrid && keep) {
+                if (anchor && anchor_position>0 && keep>=anchor_position &&
+                    keep!=int(previous.size()) && (!checkpoint || keep<checkpoint))
+                    keep=anchor_hit=anchor->restore(ctx.get())?anchor_position:0;
+                else keep=restore_recurrent(keep);
+            }
             if (keep && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,keep,-1)) keep = 0;
         }
-        if (!keep) clear();
+        if (!keep) {
+            anchor_hit=0;
+            clear();
+        }
         const int restored = reusable && !next.empty() && !keep && !disk.empty()
             ? restore_prefix(disk,tokens) : 0;
-        const int memory_hit = !keep && !restored && !parked.empty()
-            ? restore_prefix(parked,tokens) : 0;
-        std::vector<uint8_t>().swap(parked);
+        const int memory_hit = !keep && !restored && parked.size()
+            ? resume(parked,tokens) : 0;
+        const int resident_hit=parked.resident ? memory_hit : 0;
+        const bool retain=resident_hit && resident_hit==count-1;
+        if (!retain)parked=Frame{};
+        if (retained.resident && retained.prefix.size()!=size_t(count-1))retained=Frame{};
         keep += restored+memory_hit;
         const int width = temp <= 0 && req.value("allow_lookup",false) ? lookahead : 0;
         // Prefix checkpoints on disk contain the target state only.
@@ -595,8 +700,33 @@ struct Graph {
             if (stopped) throw std::runtime_error("cancel");
             projector.evaluate(image,ctx.get());
         } else {
-            for (int pos = keep; pos < boundary; pos += 512)
+            // Save one possible rewind without changing the prefill split.
+            // Prefer the system/tool region. For one long user document
+            // retain a full batch before the final editable suffix.
+            int edge=0;
+            if (!keep && !anchor && snapshot.rewind && !next.empty() &&
+                !req.contains("checkpoint_min") && boundary>=(snapshot.device?640:1152)) {
+                const int target=first_span>=512?std::min(boundary-128,first_span):boundary-128;
+                edge=(target/512)*512;
+            }
+            for (int pos = keep; pos < boundary; pos += 512) {
                 decode(tokens.data()+pos, std::min(512, boundary-pos));
+                if (edge && pos+512==edge && !stopped &&
+                    llama_memory_seq_pos_max(llama_get_memory(ctx.get()),0)==edge-1) {
+                    auto saved=std::make_unique<ActiveCheckpoint>();
+                    saved->device=snapshot.device;
+                    // If the device cannot hold another checkpoint, the
+                    // active long prefix takes priority over the oldest
+                    // parked frame. Account for the incoming turn too.
+                    const auto live=retained.size()+parked.size();
+                    const size_t room=capacity>live?capacity-live:0;
+                    if (saved->save(ctx.get(),std::min(room,128*ActiveCheckpoint::mib),
+                        [&](size_t bytes){bank.set_limit(room-bytes);})) {
+                        anchor=std::move(saved);
+                        anchor_position=edge;
+                    }
+                }
+            }
         }
         if (boundary < count) {
             if (hybrid && (keep < boundary || checkpoint != boundary)) {
@@ -675,6 +805,7 @@ struct Graph {
             if (kept < n && !llama_memory_seq_rm(llama_get_memory(ctx.get()),0,int(tokens.size()),-1)) {
                 // Never continue using state containing a rejected token.
                 ++draft.resets;
+                anchor_hit=0;
                 clear();
                 for (int pos = 0; pos < int(tokens.size()); pos += 512)
                     decode(tokens.data()+pos,std::min(512,int(tokens.size())-pos));
@@ -684,15 +815,24 @@ struct Graph {
         if (stopped) throw std::runtime_error("cancel");
         if (reusable && !next.empty()) {
             head.flush(ctx.get());
+            if (retain && !draft.resets) retained=std::move(parked);
             cache_point=mib ? count-1 : 0;
             scope = next;
             previous = std::move(tokens);
-        } else clear();
+        } else {
+            clear();
+            snapshot.slot.reset();
+        }
         const double pre = millis(filled-begin).count();
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
                            {"image_n",image.patches},{"image_width",image.w},{"image_height",image.h},{"image_uniform",image.uniform},
+                           {"checkpoint_device",snapshot.on_device},{"device_cache_n",resident_hit},
+                           {"state_trimmed",trimmed},{"reparked",reparked},{"anchor_n",anchor_hit},{"anchor_position",anchor_position},
+                           {"anchor_device",anchor && anchor->on_device},
+                           {"anchor_mib",anchor?(anchor->logical+ActiveCheckpoint::mib-1)/ActiveCheckpoint::mib:0},
+                           {"checkpoint_mib",(snapshot.logical+ActiveCheckpoint::mib-1)/ActiveCheckpoint::mib},
                            {"expert_row_ops",ascend_completed_rows()-row_start},
                            {"direct_replay_graph",ascend_uses_direct_graph()},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},

@@ -15,6 +15,7 @@ const device=process.env.ASCEND_DEVICE || ({cpu:'CPU',cuda:'CUDA0',vulkan:'Vulka
 const runtime=resolve(process.env.ASCEND_GRAPH_RUNTIME || 'runtime')
 const core=new AscendCore(runtime,state,()=>{})
 const scope=i=>'agent-'+createHash('sha256').update('fixture'+i).digest('hex').slice(0,28)
+const leases=new Map()
 try{
   const engine=await core.start({...profile,device},backend,8192)
   const depth=engine.tuning.lookahead
@@ -44,9 +45,13 @@ try{
       assert.equal(t.lookup_resets,0)
     }
   }
+  const header=session=>{
+    if(!leases.has(session))leases.set(session,engine.grantMemory(scope(session)))
+    return leases.get(session).id
+  }
   const request=(body,session=1,route='chat/completions',signal=AbortSignal.timeout(90000))=>
     fetch(engine.endpoint+'/v1/'+route,{method:'POST',signal,headers:{
-      'content-type':'application/json','x-ascend-cache-scope':scope(session)},
+      'content-type':'application/json','x-ascend-cache-scope':header(session)},
       body:JSON.stringify({temperature:0,...body})})
   const chat=async(content,extra={},session)=>{
     const r=await request({messages:[{role:'user',content}],max_tokens:124,...extra},session)
@@ -118,6 +123,7 @@ try{
   assert.match(fresh.choices[0].message.content,/\b79\b/)
   console.log('PASS',backend,depth,'mtp',mtp,'length, cache, Responses, stochastic, tools, cancellation and next request')
 }finally{
+  for(const lease of leases.values())lease.revoke()
   await core.close()
   await rm(state,{recursive:true,force:true,maxRetries:3})
 }
