@@ -120,6 +120,7 @@ export async function checkedProject(o,{paths,specs}) {
       '无需修改，'+passed+' 项本地断言全部通过。'))
   }
   progress(1)
+  const rotation=[]
   let feedback=''
   const diagnostics=result=>result.passed+'/'+result.total+' passed.\n'+result.failures.join('\n')
   for(let i=0;i<3&&o.remaining()>0;i++){
@@ -127,7 +128,11 @@ export async function checkedProject(o,{paths,specs}) {
     const input=[question,o.instructions||'', 'Current sources',...Array.from(live,([p,v])=>p+'\n'+lines(v).map((line,i)=>(i+1)+'| '+line).join('\n')),
       'Original tests on current sources',diagnostics(best),feedback,
       'Start your answer with PATCH and finish with END.'].filter(Boolean).join('\n\n')
-    const batch=await proposals(o,live,input,system,i===0)
+    const batch=await proposals(o,live,input,system,i===0,rotation)
+    if(batch===undefined){
+      feedback='The previous response hit its output limit and was discarded in full. Return a fresh, minimal, complete patch against the current sources.'
+      continue
+    }
     let candidate
     try{candidate=editModules(live,batch)}
     catch(e){

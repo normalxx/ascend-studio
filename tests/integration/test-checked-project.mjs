@@ -96,23 +96,52 @@ const get=p=>readFile(join(workspace,p),'utf8')
 const put=(p,v)=>writeFile(join(workspace,p),v)
 async function install(contents){for(const [p,v] of contents)await put(p,v)}
 async function matches(contents){for(const [p,v] of contents)assert.equal(await get(p),v)}
+// A retry can reconcile the whole workspace, but only with an editor that
+// already saw the snapshot. A truncated sibling invalidates the entire batch.
+{
+  const primary={local:true,builtin:true,id:'a',context:8192,max:2000}
+  const helper={...primary,id:'b'},spare={...primary,id:'c'}
+  const models=[],rotation=[]
+  const o={primary,lanes:[primary,{...spare,local:false},{...spare,account:true},helper,spare],
+    question:english,parallel:true,width:2,identity:m=>m.id,signal:AbortSignal.timeout(4000),
+    flow:{tasks:[],peak:0},publish:()=>{},remaining:()=>5,
+    async generate(m) {
+      models.push(m.id)
+      if(models.length===1)throw Object.assign(Error('limit'),{code:'TEXT_OUTPUT_LIMIT'})
+      return models.length===2?pieces[1]:encode(repairs)
+    }}
+  const attempt=first=>proposals(o,original,'request','instructions',first,rotation)
+  assert.equal(await attempt(true),undefined)
+  assert.equal(o.flow.tasks[0].status,'partial')
+  assert.match(o.flow.tasks[0].attempts[0].error,/discarded/)
+  assert.deepEqual(await attempt(false),repairs)
+  assert.deepEqual(await attempt(false),repairs)
+  assert.deepEqual(models,['a','b','b','a'])
+  // Recheck the available context on every attempt.
+  helper.context=300
+  assert.deepEqual(await attempt(false),repairs)
+  assert.equal(models.at(-1),'a')
+  o.generate=async()=>{throw Error('cancel transport')}
+  await assert.rejects(attempt(false),/cancel transport/)
+}
+const truncated=Symbol('incomplete response')
 let replies,received
 const api=await startLocalApi({context:8192,async generate({prompt},{onText}){
-  received.push(prompt)
+  received.push(prompt.text??prompt)
   const next=replies.shift()??[]
-  const text=encode(next)
+  const text=next===truncated?encode(repairs):encode(next)
   onText(text)
-  return {text,finish_reason:'stop',timings:{prompt_n:150,predicted_n:15}}
+  return {text,finish_reason:next===truncated?'length':'stop',timings:{prompt_n:150,predicted_n:15}}
 }})
 const active={...api,context:8192,model:'local',identity:'local',kvCapability:false}
-async function turn(sequence,{approve=true,code=source,fixture=tests,mutate,access='ask',q=question}={}){
+async function turn(sequence,{approve=true,code=source,fixture=tests,mutate,access='ask',q=question,budget=6,autoContinue=true}={}){
   const files=asFiles(code,fixture)
   await install(files)
   const events=[],reviews=[]
   replies=[...sequence];received=[]
   const agent=openUnified({runtime,directory,workspace,question:q,history:[],policy:'auto',offline:true,
-    pool:[member({id:'local',active,limits:{context:8192,max:1200}})],
-    budget:6,width:1,access,servers:[],extensions:[],useMemory:false,autoMemory:false,
+    pool:[member({id:'local',active,limits:{context:8192,max:1200,autoContinue}})],
+    budget,width:1,access,servers:[],extensions:[],useMemory:false,autoMemory:false,
     notify:e=>events.push(e),async ask(r){
       await matches(files)
       reviews.push(r)
@@ -140,6 +169,25 @@ try{
   assert.equal(outside.passed,unseen.length)
   for(const c of r.changes.reverse())await rollback(join(directory,'studio'),workspace,c.id)
   await matches(asFiles(source))
+  r=await turn([truncated,repairs])
+  assert.equal(r.result.status,'completed',JSON.stringify(r.result))
+  assert.equal(received.length,2)
+  assert.match(received[1],/discarded in full/)
+  assert.ok(!received[1].includes(repairs[0][2]))
+  assert.deepEqual(r.checks,[3,10,10])
+  assert.equal(r.reviews.length,1)
+  assert.equal(r.changes.length,2)
+  await matches(asFiles(fixed))
+  for(const [settings,n] of [[{budget:2},2],[{autoContinue:false},1],[{},3]]){
+    r=await turn([truncated,truncated,truncated,repairs],settings)
+    assert.notEqual(r.result.status,'completed')
+    assert.equal(received.length,n)
+    assert.equal(r.reviews.length,0)
+    assert.equal(r.changes.length,0)
+    assert.deepEqual(r.checks,[3])
+    await matches(asFiles(source))
+  }
+  console.log('PASS use a fresh draft on text-only cutoff, honor opt-out and never approve an incomplete set')
   r=await turn([repairs],{access:'full',q:english})
   assert.equal(r.result.status,'completed',JSON.stringify(r.result))
   assert.equal(r.reviews.length,0)
