@@ -55,7 +55,8 @@ export async function compareDevices({profile,context,runtime,state,devices,sign
   createWorker=(...args)=>new GraphWorker(...args)}) {
   if(!valid(profile,context))throw Error('仅支持未加载的稠密 GGUF 主模型。')
   signal.throwIfAborted()
-  const jobs=devices.flatMap(d=>(d.adapters??[]).map(adapter=>({backend:d.backend,adapter})))
+  // A slow experimental plugin must never join an automatic calibration.
+  const jobs=devices.filter(d=>d.backend!=='openvino').flatMap(d=>(d.adapters??[]).map(adapter=>({backend:d.backend,adapter})))
   if(jobs.length<2)throw Error('至少需要两个可用的本地推理设备。')
   const dir=join(state,'logs')
   await mkdir(dir,{recursive:true})
@@ -73,7 +74,7 @@ export async function compareDevices({profile,context,runtime,state,devices,sign
       const key=await fingerprint(runtime,profile,context,backend,adapter)
       deadline.throwIfAborted()
       const file=graphPath(runtime,backend)
-      worker=createWorker(file,graphOptions(file),join(dir,'compare-'+backend+'-'+Date.now()+'.log'))
+      worker=createWorker(file,graphOptions(file,backend,adapter),join(dir,'compare-'+backend+'-'+Date.now()+'.log'))
       deadline.addEventListener('abort',interrupt,{once:true})
       const start=performance.now()
       const ready=await worker.start(profile,context,backend,adapter)

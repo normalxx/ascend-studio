@@ -137,6 +137,7 @@ export class AscendCore {
       if (!platform.qwen4Host || !['auto','cuda'].includes(selected)) throw Error('DFlash2 需要 CUDA 后端。')
       return this.startPacked(profile,context)
     }
+    if(selected==='openvino'&&!model.device)throw Error('Select an explicit OpenVINO device.')
     const qwen=profile.family==='qwen4'
     const gpu=qwen && platform.windowsIntegrations ? await this.cudaInfo():null
     const mode=qwen && platform.windowsIntegrations ? qwen4Device(gpu):null
@@ -147,7 +148,8 @@ export class AscendCore {
     let candidates = (await this.devices()).filter(d =>
       !(d.backend==='cuda' && mode==='portable' && !d.adapters?.length) &&
       d.names.length && (!model.mtp || d.backend === 'cuda') &&
-      (selected === 'auto' || d.backend === selected))
+      (selected === 'auto' || d.backend === selected) &&
+      (d.backend!=='openvino' || selected==='openvino'))
     if (!candidates.length)
       throw Error('所选推理后端不可用，请检查运行时与 GPU。')
     // Dense GGUFs do not have routed experts. Their graph worker is independent
@@ -201,7 +203,7 @@ export class AscendCore {
     await mkdir(logDir,{recursive:true})
     if (epoch !== this.generation) throw Error('Startup cancelled')
     const logFile = join(logDir,'graph-'+backend+'-'+Date.now()+'.log')
-    const worker = new GraphWorker(host,graphOptions(host),logFile,this.snapshots)
+    const worker = new GraphWorker(host,graphOptions(host,backend,adapter),logFile,this.snapshots)
     return this.startWorker({worker,backend,profile,context,logFile,epoch,
       executionPath:'ascend-graph-'+backend, setup:()=>worker.start(profile,context,backend,adapter)})
   }

@@ -49,6 +49,11 @@ static void configure_rows() {
 static unsigned ascend_completed_rows(){ return 0; }
 #endif
 
+#ifdef ASCEND_GRAPH_OPENVINO
+extern "C" unsigned studio_ov_completed();
+extern "C" const char * studio_ov_target();
+#endif
+
 static constexpr size_t snapshot_limit = 192 * 1024 * 1024;
 
 using json = nlohmann::json;
@@ -89,6 +94,7 @@ static bool matches_registry(const std::string & name) {
     if (id == "sycl") return name == "SYCL";
     if (id == "musa") return name == "MUSA";
     if (id == "cann") return name == "CANN";
+    if (id == "openvino") return name == "OPENVINO";
     if (id == "opencl") return name == "OpenCL";
     return id == "vulkan" && name == "Vulkan";
 }
@@ -107,6 +113,30 @@ static std::vector<ggml_backend_dev_t> adapters() {
     return out;
 }
 
+// GGML registers all OpenVINO devices together. The selected device is
+// a process property, not the ordinal of a graph in another process.
+// Resolve its ID and verify the plugin selection inside the child.
+struct Adapter {
+    std::string name;
+    std::string description;
+    bool selected;
+};
+
+static Adapter identity(ggml_backend_dev_t dev) {
+    const std::string label=ggml_backend_dev_description(dev);
+    if (std::string(backend)!="openvino") return {ggml_backend_dev_name(dev),label,true};
+    constexpr auto prefix="GGML_OPENVINO_DEVICE=";
+    const auto end=label.find(' ');
+    const auto divider=label.find(" - ");
+    if (label.find(prefix)!=0 || end==std::string::npos || divider==std::string::npos)
+        throw std::runtime_error("device");
+    const auto kind=label.substr(std::strlen(prefix),end-std::strlen(prefix));
+    const auto marker=label.substr(end,divider-end);
+    if (kind.empty() || (marker!="" && marker!=" (selected)"))
+        throw std::runtime_error("device");
+    return {"OV"+kind,"OpenVINO "+kind+" - "+label.substr(divider+3),marker==" (selected)"};
+}
+
 static json describe(ggml_backend_dev_t dev) {
     size_t available = 0, total = 0;
     ggml_backend_dev_memory(dev, &available, &total);
@@ -114,7 +144,9 @@ static json describe(ggml_backend_dev_t dev) {
 #ifdef ASCEND_GRAPH_OPENCL
     shared = shared || opencl_unified_memory(ggml_backend_dev_description(dev));
 #endif
-    return {{"name", ggml_backend_dev_name(dev)}, {"description", ggml_backend_dev_description(dev)},
+    const auto id=identity(dev);
+    if (std::string(backend)=="openvino")shared=true;
+    return {{"name", id.name}, {"description", id.description},
             {"total", total}, {"free", available},
             {"integrated", shared}};
 }
@@ -188,7 +220,8 @@ struct Graph {
     void start(const json & init) {
         const auto list = adapters();
         for (auto device : list) {
-            if (init.at("device") == ggml_backend_dev_name(device)) devices[0] = device;
+            const auto id=identity(device);
+            if (id.name==init.at("device") && id.selected)devices[0] = device;
         }
         if (!devices[0] || init.at("backend") != backend) throw std::runtime_error("device");
         context = init.at("context").get<int>();
@@ -199,6 +232,7 @@ struct Graph {
         mp.split_mode = LLAMA_SPLIT_MODE_NONE;
         mp.main_gpu = 0;
         mp.n_gpu_layers = init.at("layers").get<int>();
+        if (std::string(backend)=="openvino" && mp.n_gpu_layers!=-1) throw std::runtime_error("offload");
         if (cpu_only ? mp.n_gpu_layers != 0 : mp.n_gpu_layers == 0 || mp.n_gpu_layers < -1) throw std::runtime_error("device");
         auto path = init.at("path").get<std::string>();
         std::string layout = "layers";
@@ -295,7 +329,7 @@ struct Graph {
         const int poll=init.value("pool",-1);
         const bool attached=poll>=0 && team.start(ctx.get(),cp.n_threads,poll);
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
-        reusable = llama_get_memory(ctx.get()) && (hybrid ||
+        reusable = std::string(backend)!="openvino" && llama_get_memory(ctx.get()) && (hybrid ||
             (!llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get())));
         emit({{"type","ready"}, {"device", describe(devices[0])}, {"backend",backend},
               {"architecture",arch}, {"offloaded",offloaded.load()}, {"context",context},
@@ -531,6 +565,9 @@ struct Graph {
                 throw std::runtime_error(stopped ? "cancel" : "decode");
             head.commit(ctx.get(),data,size);
         };
+#ifdef ASCEND_GRAPH_OPENVINO
+        const unsigned inference_begin=studio_ov_completed();
+#endif
         const int boundary = (saving || (hybrid && reusable && !next.empty() && count>1)) ? count-1 : count;
         for (int pos = keep; pos < boundary; pos += 512)
             decode(tokens.data()+pos, std::min(512, boundary-pos));
@@ -555,6 +592,9 @@ struct Graph {
             llama_sampler_chain_add(sampler.get(),llama_sampler_init_dist(req.value("seed",LLAMA_DEFAULT_SEED)));
         }
         llama_synchronize(ctx.get());
+#ifdef ASCEND_GRAPH_OPENVINO
+        if (studio_ov_completed()==inference_begin)throw std::runtime_error("offload");
+#endif
         const auto filled = clock_type::now();
         int generated = 0, device_samples = 0;
         ContinuationIndex draft;
@@ -629,6 +669,10 @@ struct Graph {
                            {"direct_replay_graph",ascend_uses_direct_graph()},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
                            {"mtp_widths",head.used},{"mtp_offered",head.offered},{"mtp_accepted",head.accepted},
+#ifdef ASCEND_GRAPH_OPENVINO
+                           {"openvino_calls",studio_ov_completed()-inference_begin},
+                           {"openvino_device",studio_ov_target()},
+#endif
                            {"lookup_max",width},{"lookup_peak",draft.longest},{"lookup_trials",draft.trials},{"lookup_resets",draft.resets},
                            {"lookup_offered",draft.proposed},{"lookup_accepted",draft.accepted},
                            {"prompt_ms",pre},{"predicted_ms",gen},

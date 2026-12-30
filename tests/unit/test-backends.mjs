@@ -9,12 +9,12 @@ import {kvFootprint} from '../../src/models/gguf.mjs'
 import {validateGraph} from '../../src/models/graph-worker.mjs'
 import {suitability} from '../../src/models/catalog.mjs'
 const G=2**30
-const all=['cuda','hip','sycl','musa','cann','vulkan','opencl','cpu']
+const all=['cuda','hip','sycl','musa','cann','vulkan','opencl','openvino','cpu']
 for(const arch of ['x64','arm64'])assert.deepEqual(platformFor('linux',arch).backends,all)
 assert.throws(()=>platformFor('linux','ia32'))
 assert.throws(()=>graphPath('runtime','__proto__'))
 const devices={cuda:'CUDA0',vulkan:'Vulkan1',metal:'MTL0',hip:'ROCm0',sycl:'SYCL0',
-  cann:'CANN0',musa:'MUSA0',opencl:'GPUOpenCL',cpu:'CPU'}
+  cann:'CANN0',musa:'MUSA0',opencl:'GPUOpenCL',openvino:'OVNPU',cpu:'CPU'}
 assert.deepEqual(Object.keys(backends).sort(),Object.keys(devices).sort())
 const profile={blocks:32,size:3*G,architecture:'qwen35',family:'auto'}
 for(const [backend,name] of Object.entries(devices)){

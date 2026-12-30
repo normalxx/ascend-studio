@@ -8,15 +8,16 @@ export const backends = Object.freeze({
   vulkan: {label:'Vulkan',  device:/^Vulkan\d+$/},
   musa:   {label:'MUSA',    device:/^MUSA\d+$/},
   cann:   {label:'CANN',    device:/^CANN\d+$/},
+  openvino:{label:'OpenVINO',device:/^OV(?:CPU|NPU|GPU)(?:\.[0-9]{1,3})?$/},
   opencl: {label:'OpenCL',  device:/^GPUOpenCL$|^OpenCL\d*$/},
   cpu:    {label:'CPU',     device:/^CPU$/}
 })
 
 export function hostBackends(os) {
   const list = {
-    win32:['cuda','hip','sycl','vulkan','opencl','cpu'],
+    win32:['cuda','hip','sycl','vulkan','opencl','openvino','cpu'],
     darwin:['metal','cpu'],
-    linux:['cuda','hip','sycl','musa','cann','vulkan','opencl','cpu']
+    linux:['cuda','hip','sycl','musa','cann','vulkan','opencl','openvino','cpu']
   }
   if (!Object.hasOwn(list,os)) throw Error('Unsupported graph host')
   return Object.freeze(list[os])

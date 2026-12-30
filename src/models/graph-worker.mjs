@@ -75,6 +75,15 @@ export function verifyDraftTimings(t,info,eligible) {
   if(t.direct_replay_graph!=null&&(typeof t.direct_replay_graph!=='boolean'||
     (t.direct_replay_graph&&(info.backend!=='cuda'||info.architecture!=='qwen35'||!info.lookahead))))
     throw Error('Invalid recurrent graph')
+  if(info.backend==='openvino'){
+    const device=info.device.slice(2)
+    const value=t.openvino_device
+    if(!int(t.openvino_calls)||t.openvino_calls<1||t.openvino_calls>0xffffffff||typeof value!=='string'||
+       !/^(?:CPU|NPU|GPU)(?:\.[0-9]{1,6})?$/.test(value)||
+       value!==device&&!value.startsWith(device+'.'))
+      throw Error('OpenVINO did not execute on the selected device')
+  }else if(t.openvino_calls!==undefined||t.openvino_device!==undefined)
+    throw Error('Unexpected OpenVINO execution report')
   const max=eligible?info.lookahead??0:0
   const width=t.lookup_max??0
   if(!int(width)||width>max)throw Error('Invalid lookup budget')

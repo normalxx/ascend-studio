@@ -21,7 +21,7 @@ assert.equal(mac.dataDirectory('dev', {isPackaged:false}), join('dev', 'Ascend-d
 assert.equal(mac.dataDirectory('app', {isPackaged:true, getPath:()=> 'support'}), join('support','Ascend Studio'))
 assert.equal(windows.managedInference, true)
 assert.throws(() => platformFor('win32', 'arm64'), /Unsupported platform/)
-assert.deepEqual(windows.backends,['cuda','hip','sycl','vulkan','opencl','cpu'])
+assert.deepEqual(windows.backends,['cuda','hip','sycl','vulkan','opencl','openvino','cpu'])
 for (const backend of ['cuda','vulkan']) {
   assert.equal(windows.serverPath(runtime, backend), join(runtime, 'ascend', backend, 'ascend-server.exe'))
 }

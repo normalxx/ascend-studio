@@ -27,6 +27,7 @@ run these scripts directly from a source checkout without installing Electron.
 | `hip`, `sycl` | ROCm or Intel oneAPI on a supported Windows or Linux host | Experimental build targets |
 | `musa`, `cann` | Linux with a matching vendor SDK | Experimental build targets |
 | `opencl` | Windows or Linux with OpenCL headers, loader and Python | Windows Intel integrated graphics |
+| `openvino` | Windows or Linux with OpenVINO C++ SDK, oneTBB and OpenCL | [Windows CPU, iGPU and NPU checks](openvino.md) · explicit device only |
 
 An experimental target still needs a successful vendor build, driver probe and
 real generation test. Linux support here covers the engine and CLI. Desktop

@@ -18,15 +18,30 @@ export function graphAdapters(probe, backend) {
   return probe.devices.filter(d =>
     typeof d?.name==='string' && validName.test(d.name) &&
     typeof d.description === 'string' && d.description.trim() &&
+    (backend!=='openvino' || !d.name.startsWith('OVGPU') || /\bIntel\b/i.test(d.description)) &&
     Number.isSafeInteger(d.total) && d.total >= 0 && Number.isSafeInteger(d.free) && d.free >= 0
   ).sort((a,b) => Number(!!a.integrated)-Number(!!b.integrated) || b.free-a.free)
 }
 
 // Use packaged side-by-side dependencies before consulting the caller's PATH.
-export function graphOptions(file) {
+export function graphOptions(file,backend,adapter) {
   const env={...process.env}
   const key=Object.keys(env).find(k=>k.toLowerCase()==='path')??'PATH'
   env[key]=[join(dirname(file),'runtime'),dirname(file),env[key]].filter(Boolean).join(delimiter)
+  if(backend==='openvino'){
+    // The OpenVINO backend takes its device from a process property.
+    // Never inherit a different target, stateful mode or shared model cache.
+    for(const k of Object.keys(env))if(/^GGML_OPENVINO_/i.test(k))delete env[k]
+    if(adapter&&!backends.openvino.device.test(adapter.name))throw Error('Invalid OpenVINO device')
+    env.GGML_OPENVINO_DEVICE=adapter?adapter.name.slice(2):'CPU'
+    env.GGML_OPENVINO_STATEFUL_EXECUTION='0'
+    if(adapter?.name.startsWith('OVNPU')){
+      env.GGML_OPENVINO_NPUW_FUNCALL_FOR_ALL='NO'
+      env.GGML_OPENVINO_COMPILATION_NUM_THREADS='4'
+      env.GGML_OPENVINO_NPU_COMPILER_TYPE='PLUGIN'
+      env.GGML_OPENVINO_PREFILL_CHUNK_SIZE='64'
+    }
+  }
   return {cwd:dirname(file),env}
 }
 
@@ -50,11 +65,11 @@ export async function probeGraph(runtime, backend) {
   const file = resolve(graphPath(runtime,backend))
   if (!existsSync(file)) return {installed:false, adapters:[]}
   try {
-    const output = await capture(file,['--probe'],graphOptions(file))
+    const output = await capture(file,['--probe'],graphOptions(file,backend))
     const adapters = graphAdapters(JSON.parse(output),backend)
     if(new Set(adapters.map(d=>d.name)).size!==adapters.length)throw Error('Ambiguous adapter ID')
     if(backend==='cpu')for(const cpu of adapters)Object.assign(cpu,{integrated:true,total:totalmem(),free:freemem()})
-    const bounded=backend==='vulkan'||backend==='opencl'
+    const bounded=['vulkan','opencl','openvino'].includes(backend)
       ? adapters.map(adapter=>sharedBudget(adapter)) : adapters
     return {installed:true, adapters:bounded}
   } catch {
@@ -86,6 +101,12 @@ export function graphContext(profile,adapter,requested,backend) {
 
 export function planLayers(profile, adapter, context, backend) {
   if (!adapter?.name) throw Error('No GPU available')
+  if (backend==='openvino'){
+    if(!backends.openvino.device.test(adapter.name)||!(adapter.free>0) ||
+       !(profile.size>0) || graphRoom(adapter.free,context,profile.kvBytes)<profile.size)
+      throw Error('Not enough memory for a complete OpenVINO placement.')
+    return -1
+  }
   if (backend==='cpu') {
     if (adapter.name!=='CPU') throw Error('Invalid CPU device')
     return 0
@@ -122,6 +143,7 @@ export function replayReserve(profile,depth) {
 // Keep the requested context and layer placement ahead of speculation.
 // Reserve for allocator/scratch growth before adding recurrent rollback rows.
 export function planLookahead(profile,adapter,context,backend,layers,setting,placement) {
+  if(backend==='openvino')return 0
   const auto = setting == null || setting === 'auto'
   const routed=['qwen35moe','qwen4exp'].includes(profile.architecture) && profile.experts>1
   if (backend!=='cpu' && ((layers!==-1 && !placement) || adapter?.integrated)) return 0
