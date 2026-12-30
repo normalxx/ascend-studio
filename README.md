@@ -123,6 +123,12 @@ Click the sliders beside a GGUF model or API in the chat picker. Settings are sa
 
 Keep all GGUF shards together. Reimporting another shard or scanning the same folder reuses the existing model. Different quantizations remain separate. No model files are concatenated or deleted.
 
+## Run a local agent in a terminal
+
+Use a GGUF worker or a loopback model API on a chosen project. Start read-only,
+review each patch, or allow workspace edits. The [agent CLI guide](docs/agent-cli.md)
+includes editor integration, cancellation and checkpoint recovery.
+
 ## Try a small task
 
 Start with a disposable project. Ask Studio to add CSV import to an inventory dashboard and test empty rows, duplicate product IDs and low stock. Review the plan, approve the changes you want, and open the HTML file card to try the result. You can choose partners in **… → Chat settings**, inspect proposed edits and review validation results before keeping a change.
