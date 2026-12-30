@@ -5,7 +5,7 @@ import {png} from '../fixtures/vision-card.mjs'
 import {mkdtemp,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {photoTarget} from '../../src/core/photo-target.mjs'
+import {photoTarget,externalPhotoIssue} from '../../src/core/photo-target.mjs'
 import {pickPicture,pictureChunk,takePicture} from '../../src/desktop/picture.mjs'
 import {analyzePhoto} from '../../src/models/photo-api.mjs'
 import {remotePhotoRun,resolvePhoto,photoOptions} from '../../src/desktop/remote-picture.mjs'
@@ -62,6 +62,11 @@ try{
   assert.deepEqual(photoOptions({...session,location:'local'},rows,runtime),[])
   assert.throws(()=>resolvePhoto(session,rows,runtime,key,'请仅在本机处理，不要上传'))
   assert.throws(()=>resolvePhoto({...session,offline:true},rows,runtime,key,'Describe'))
+  for(const prompt of ["Don't share this image.",'Do not send this photo.','不要发送图片','禁止上传图片','只用本地模型']) {
+    assert.throws(()=>resolvePhoto(session,rows,runtime,key,prompt),/本轮禁止外发/)
+  }
+  assert.match(externalPhotoIssue(session,'Read both.',true),/分开发送/)
+  assert.equal(externalPhotoIssue(session,'Describe this image.'),undefined)
   const count=calls
   const job=remotePhotoRun({image,question:'Question',resolve,notify:()=>{},runtime,ask:async()=>{
     rows[0].model='changed'

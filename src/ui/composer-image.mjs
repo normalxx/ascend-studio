@@ -1,4 +1,5 @@
 import {preparePicture} from './prepare-picture.mjs'
+import {externalPhotoIssue} from '../core/photo-target.mjs'
 // Image drafts exist only in this window until removed or submitted once.
 // Bind them to the session and native process that was active when attached.
 export function imageComposer({$,tr,worker:currentWorker,toast,refresh,validate}){
@@ -10,19 +11,27 @@ export function imageComposer({$,tr,worker:currentWorker,toast,refresh,validate}
   const prompt=$('prompt'),strip=$('pending-picture'),preview=$('picture-thumbnail')
   const hint='请选择一张可正常读取的 PNG 或 JPEG 图片。'
   const reader=$('picture-reader'),label=$('picture-label')
-  function showTarget(){
+  function showTarget(session,hasFiles){
+    const issue=reader.value||item.requiresExternal
+      ? externalPhotoIssue(session,prompt.value,hasFiles)
+      : currentWorker(session)?.photoReader && prompt.value.trim().length>7000
+        ? '请简短描述图片问题，分开发送较长的文本附件。' : ''
+    label.toggleAttribute('data-blocked',!!issue)
     label.toggleAttribute('data-external',!!reader.value)
-    label.textContent=item.dimensions+' · '+tr(reader.value?'发送前确认':
+    const notice=issue?tr(issue):item.dimensions+' · '+tr(reader.value?'发送前确认':
       item.requiresExternal?'选择图片分析模型':'仅本轮本地识别')
+    if(label.textContent!==notice)label.textContent=notice
     reader.title=reader.selectedOptions[0]?.text||''
+    return !issue
   }
-  reader.onchange=()=>{if(item?.url){showTarget();refresh()}}
+  reader.onchange=()=>{if(item?.url)refresh()}
   function clear(){
     serial++
     busy=false
     item=null
     reader.replaceChildren()
     label.textContent=''
+    label.removeAttribute('data-blocked')
     preview.removeAttribute('src')
     if(prompt.dataset.picture)prompt.placeholder=prompt.dataset.picture
     prompt.removeAttribute('data-picture')
@@ -87,7 +96,6 @@ export function imageComposer({$,tr,worker:currentWorker,toast,refresh,validate}
       reader.options[0].disabled=!!item.requiresExternal
       if(source.reader&&size.choices.some(c=>c.key===source.reader))reader.value=source.reader
       reader.hidden=false
-      showTarget()
       prompt.dataset.picture=prompt.placeholder
       prompt.placeholder=tr('想了解这张图片的哪些内容？')
       strip.hidden=false
@@ -111,6 +119,7 @@ export function imageComposer({$,tr,worker:currentWorker,toast,refresh,validate}
       return toast(tr(hint),true)
     return stage(session,worker=>({file,type:file.type,pid:worker}))
   }
-  return {sync,take,paste,stage,get attached(){return !!item?.url},ready:(s,running)=>!item||(
-    !busy&&!running&&!!item.url&&(!item.requiresExternal||!!reader.value)&&item.id===s?.id&&item.pid===pid(s))}
+  return {sync,take,paste,stage,get attached(){return !!item?.url},ready:(s,running,hasFiles=false)=>!item||(
+    !busy&&!!item.url&&item.id===s?.id&&item.pid===pid(s)&&showTarget(s,hasFiles)&&
+    !running&&(!item.requiresExternal||!!reader.value))}
 }

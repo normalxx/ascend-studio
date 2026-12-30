@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {cloudText,clientProgram} from '../agents/clients/cloud-worker.mjs'
 import {analyzePhoto} from '../models/photo-api.mjs'
 import {credential} from '../models/connections.mjs'
-import {forbidsNetwork,localInference} from '../core/intent.mjs'
+import {externalPhotoIssue} from '../core/photo-target.mjs'
 import {maskSecrets} from '../core/privacy.mjs'
 import {inspectImage} from '../models/image-input.mjs'
 
@@ -28,9 +28,8 @@ export function photoOptions(session,rows,runtime){
 }
 
 export function resolvePhoto(session,rows,runtime,key,question){
-  if(session.offline||session.location==='local'||forbidsNetwork(question)||localInference(question)||
-    /(?:不要|禁止|不许|别)(?:将|把)?(?:图片|照片|这张图)?(?:上传|外发|传到云端)|do not (?:share|upload)/i.test(question))
-    throw Error('本轮禁止外发，请选择本机识别。')
+  const issue=externalPhotoIssue(session,question)
+  if(issue)throw Error(issue)
   const target=targets(session,rows,runtime).find(t=>t.key===key)
   if(!target)throw Error('图片分析连接已更改，请重新添加图片。')
   return target
