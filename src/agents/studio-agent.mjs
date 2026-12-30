@@ -10,6 +10,7 @@ import {
 } from '../core/context.mjs'
 import { fileReads, inspectRead } from '../core/file-reads.mjs'
 import { join } from 'node:path'
+import {extensionOutput,directoryOutput,toolOutput} from './tool-output.mjs'
 import { pathToFileURL } from 'node:url'
 import {unknownToolName} from '../models/qwen4-chat.mjs'
 import {testRequest} from '../core/test-cases.mjs'
@@ -319,7 +320,7 @@ export async function openStudio(options) {
       case 'verify_project':
         return options.verify(a.task)
       case 'list_files':
-        return browse(workspace, a.path || '.')
+        return directoryOutput(await browse(workspace, a.path || '.', 501))
       case 'read_file': {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
         const source=await readProject(workspace, a.path)
@@ -386,11 +387,7 @@ export async function openStudio(options) {
       }
       default: {
         const result=await callExtension(extensions.get(name),a,review.ask,signal)
-        const body =
-          result.content?.map((v) => v.text ?? '[' + v.type + ']').join('\n') ||
-          JSON.stringify(result.structuredContent ?? {})
-        if (result.isError) throw Error(clip(body))
-        return body
+        return extensionOutput(result)
       }
     }
   }
@@ -922,11 +919,9 @@ export async function openStudio(options) {
             discardedCandidate=isError=true
             value=value.discardedCandidate
           }
-          output = limitText(
-            t.name==='read_file'?fileResult(t.arguments,value,maxResult,info):
-              typeof value === 'string' ? value : JSON.stringify(value),
-            maxResult,
-          )
+          output = t.name==='read_file'
+            ? fileResult(t.arguments,value,maxResult,info)
+            : toolOutput(value,maxResult,info)
         } catch (e) {
           if (signal.aborted) {
             notify({...info,status:'interrupted'})
@@ -948,7 +943,7 @@ export async function openStudio(options) {
           ...info,
           ...(discardedCandidate?{discardedCandidate}:{}),
           status: isError ? 'failed' : 'completed',
-          message: info.message??output,
+          message: info.message ?? output,
         })
         // Report the applied patch before starting the independent read.
         // Keep verification in the same tool result sent to the model.

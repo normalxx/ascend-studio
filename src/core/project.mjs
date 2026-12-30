@@ -73,7 +73,7 @@ async function textAt(file) {
 export async function readProject(root, path) {
   return textAt(await projectPath(root, path))
 }
-export async function browse(root, path = '.') {
+export async function browse(root, path = '.', limit = 500) {
   const entries = await readdir(await projectPath(root, path), {
     withFileTypes: true,
   })
@@ -81,7 +81,7 @@ export async function browse(root, path = '.') {
     .filter((e) => (e.isFile() || e.isDirectory()) && !omitted.test(e.name))
     .map((e) => e.name + (e.isDirectory() ? '/' : ''))
     .sort()
-    .slice(0, 500)
+    .slice(0, limit)
 }
 async function previous(file) {
   return textAt(file).catch((e) => {

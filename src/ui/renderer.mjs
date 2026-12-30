@@ -4,6 +4,7 @@ import {deviceTest} from './device-comparison.mjs'
 import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
+import {describeSteps,outcome,outputHint,stepTitle} from './tool-history.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
 import {reviewHeader,reviewActions,declinedNote} from './tool-review.mjs'
 import { desktopPanel } from './desktop.mjs'
@@ -829,7 +830,9 @@ function renderFlow(article, m, s) {
     article.append(b)
   }
   for (const w of flow.warnings)
-    box.append(el('p', 'flow-alert', diagnostic(w)))
+    if(w!=='有操作未成功或被拒绝，请核对工具记录。' ||
+      !m.tools?.some(t=>['failed','declined'].includes(t.status)))
+      box.append(el('p', 'flow-alert', diagnostic(statusText(w))))
   if (box.childElementCount) {
     if (flow.phase === 'completed' && flow.tasks.length) {
       const log = el('details', 'work-log')
@@ -1543,16 +1546,28 @@ function enrich(article, m, s) {
   )
     article.append(el('p', '', diagnostic(statusText(m.notice))))
   const context = article.querySelector('.context-meter')
-  if (context) {
-    for (const tool of article.querySelectorAll('details.tool:not(.change)')) {
-      if (
-        m.state === 'completed' &&
-        !tool.querySelector('summary')?.textContent.includes(tr('失败'))
-      )
-        context.append(tool)
-    }
-    article.append(context)
+  if (m.tools?.length) {
+    const {text,target,kind}=describeSteps(m.tools,english)
+    const go=button(text,()=>dock.show('activity',{turn:m.id,step:target}),'step-link')
+    go.dataset.outcome=kind
+    go.setAttribute('aria-label',(english?'Open activity · ':'打开执行过程 · ')+text)
+    go.prepend(icon('ListChecks'))
+    go.append(icon('ChevronRight'))
+    article.append(go)
+    const rows=article.querySelectorAll(':scope > details.tool[data-key]:not(.change)')
+    rows.forEach((row,index)=>{
+      const step=m.tools[index]
+      if(!step)return
+      const state=outcome(step)
+      if(state==='excerpt') {
+        row.dataset.outcome=state
+        row.querySelector('summary').append(english?' · Excerpt':' · 节选')
+        row.append(el('p','excerpt-hint',outputHint(step,english)))
+      }
+      if(context && m.state!=='running' && ['completed','excerpt'].includes(state))context.append(row)
+    })
   }
+  if(context)article.append(context)
   const bar = el('div', 'message-actions')
   if (m.text)
     bar.append(
@@ -1903,9 +1918,10 @@ function renderWork(session) {
             'summary',
             '',
             tool.stage && tool.checks ? toolLabel(tool,english) :
-              `${toolLabel(tool,english)} · ${outcomes[tool.status] ?? tool.status}`,
+              `${stepTitle(tool,english,toolLabel(tool,english))} · ${outcomes[tool.status] ?? tool.status}`,
           ),
         )
+        details.querySelector('summary').title=diagnostic(tool.name)
         if (tool.args) details.append(el('pre', '', diagnostic(tool.args)))
         if (tool.message)
           details.append(

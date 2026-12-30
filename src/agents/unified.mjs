@@ -96,13 +96,15 @@ export function toolsFor(q, history = []) {
     /https?:\/\/|浏览器|网页|联网|访问网站|抓取|搜索网络|查一下|调研|mcp\b|browse\b|web search|git\b|sqlite|数据库|工作表|表格|电子表格|压缩包|时间转换|计算器|语法检查|文件树|文件名|文件类型|图片尺寸|校验和|sha256|文档提取|提取文本|\b(?:csv|tsv|xlsx|excel|docx|word|pptx|pdf|zip|toml|yaml|json)\b/i.test(
       q,
     )
+  // A path such as src/build.js is not an instruction to build, and a
+  // reports folder or preview file should not consume a team planning turn.
   const write =
-    /改动|修改|新建|创建|写入|保存到|更新|修复|生成文件|编辑|构建|执行命令|运行测试|编译|重构|部署|实现|检查项目|验证项目|\b(edit|create|write|implement|fix|build|run|refactor)\b/i.test(
+    /改动|修改|新建|创建|写入|保存到|更新|修复|生成文件|编辑|构建|执行命令|运行测试|编译|重构|部署|实现|检查项目|验证项目|(?<![\w./\\-])(?:edit|create|write|implement|fix|build|run|refactor|programming)(?![\w/\\-]|\.\w)/i.test(
       q,
     )
   if (
     write ||
-    /开发|并行改码|分工编码|补全|增加功能|implement|programming/i.test(q)
+    /开发|并行改码|分工编码|补全|增加功能/i.test(q)
   )
     return 'build'
   if (weatherIntent(q, history) || external ||
@@ -118,7 +120,7 @@ export function needsTeam(q) {
     ) ||
     (q.match(/(?:^|\n)\s*(?:\d+[.、)]|[-*])\s*\S/g) ?? []).length >= 2 ||
     (q.length > 50 &&
-      /(拆解|调研|实现|开发|设计|评审|方案|优化|规划|重构|implement|refactor|review|report)/i.test(
+      /(拆解|调研|实现|开发|设计|评审|方案|优化|规划|重构|(?<![\w./\\-])(?:implement|refactor|review|report)(?![\w/\\-]|\.\w))/i.test(
         q,
       ))
   )

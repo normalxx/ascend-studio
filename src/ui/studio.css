@@ -2919,6 +2919,19 @@ html[lang=en] .pair > * { min-width:0 }
 .desk-step {padding:9px 0;border-top:1px solid var(--line)}
 #work-dock .desk-step summary {display:flex;align-items:center;gap:8px}
 .desk-step strong {flex:1;font-weight:500}
+.message .step-link {
+  display:inline-flex;align-items:center;max-width:100%;gap:6px;margin:7px 8px 3px 0;
+  padding:5px 8px;border:1px solid var(--line);border-radius:9px;white-space:normal;
+  text-align:left;font-size:12px;line-height:1.5;background:transparent;color:var(--muted)
+}
+.step-link svg {width:14px;height:14px;flex:none}
+.message .step-link:hover,.message .step-link:focus-visible {background:var(--selected);color:var(--text)}
+.message .step-link:is([data-outcome=failed],[data-outcome=declined]) {color:var(--bad)}
+.message .step-link[data-outcome=running] {color:var(--accent)}
+.message .step-link[data-outcome=excerpt],.desk-step[data-outcome=excerpt] summary .desk-meta:last-child,
+.message .excerpt-hint,#work-dock .excerpt-hint {color:var(--warn)}
+.message .excerpt-hint,#work-dock .excerpt-hint {font-size:12px;line-height:1.6;margin:6px 0 9px}
+#work-dock .desk-step[open] summary:focus {outline:2px solid var(--accent);outline-offset:2px;border-radius:5px}
 #work-dock .desk-tool-output {max-height:230px}
 .desk-turn>.desk-action:last-child {margin-top:8px}
 #followups {overflow:auto;max-height:min(165px,22vh);margin-bottom:6px;padding:8px 12px;background:var(--glass);border-radius:15px;border:1px solid var(--glass-edge)}

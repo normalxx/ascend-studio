@@ -101,6 +101,7 @@ const labels = {
   "已移除本机凭据": "Local credentials removed",
   "公开读取": "Public read",
   "部分完成": "Partially completed",
+  "有操作未成功或被拒绝，请核对工具记录。": "A tool failed or was declined. Check activity for details.",
   "部分完成 · 仍有项目未核实，队列已暂停": "Partially completed · Some items remain unverified. Queue paused.",
   "推理设备": "Inference device",
   "当前运行": "Running on",
