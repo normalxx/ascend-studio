@@ -1467,7 +1467,7 @@ function enrich(article, m, s) {
     article.append(el('p', '', diagnostic(statusText(m.notice))))
   const context = article.querySelector('.context-meter')
   if (m.tools?.length) {
-    const {text,target,kind}=describeSteps(m.tools,english)
+    const {text,target,kind,retired}=describeSteps(m.tools,english,m.state==='completed')
     const go=button(text,()=>dock.show('activity',{turn:m.id,step:target}),'step-link')
     go.dataset.outcome=kind
     go.setAttribute('aria-label',(english?'Open activity · ':'打开执行过程 · ')+text)
@@ -1478,7 +1478,7 @@ function enrich(article, m, s) {
     rows.forEach((row,index)=>{
       const step=m.tools[index]
       if(!step)return
-      const state=outcome(step)
+      const state=retired.has(index)?'completed':outcome(step)
       if(state==='excerpt') {
         row.dataset.outcome=state
         row.querySelector('summary').append(english?' · Excerpt':' · 节选')
