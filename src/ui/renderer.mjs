@@ -12,6 +12,7 @@ import {
   diagnostic,
   folderLabel,
 } from '../core/privacy.mjs'
+import {readList} from './read-link.mjs'
 import icons from './vendor/icons.mjs'
 import { md } from './markdown.mjs'
 document.addEventListener('click', (e) => {
@@ -1855,6 +1856,8 @@ function renderWork(session) {
       else
         body.textContent = displayText(message.text)
       article.append(body)
+      const read=readList(message,el,button,dock.show)
+      if(read)article.append(read)
       for (const tool of message.tools ?? []) {
         const details = el('details', 'tool')
         details.dataset.key = tool.id
