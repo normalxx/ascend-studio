@@ -2760,7 +2760,49 @@ html[lang=en] .pair > * { min-width:0 }
   #workspace.with-dock:has(.starters) {overflow-y:auto}
 }
 
-#tool-fields {display:grid;gap:12px}
+#inspect-dialog {width:min(560px,calc(100vw - 28px));padding:0}
+#tool-test {min-width:0;gap:12px;padding:20px 22px 0;grid-template-columns:minmax(0,1fr)}
+#tool-test header {display:grid;gap:4px}
+#tool-origin {color:var(--accent);font-weight:600}
+#tool-name {font-size:18px;line-height:1.35}
+#tool-description {max-height:5.4em;overflow:auto}
+#tool-inputs {display:grid;gap:6px}
+#tool-test .dialog-foot {position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding-block:12px;z-index:1}
+#tool-test .dialog-foot [data-close] {margin-right:auto}
+#tool-scope {line-height:1.5}
+.tool-progress {display:flex;align-items:center;gap:8px;justify-content:space-between}
+.tool-progress:not(:has(:not([hidden]))) {display:none}
+#tool-raw {color:var(--accent);font-size:12px;padding:4px 8px}
+#tool-preview {min-width:0}
+.tool-facts {margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
+.tool-facts > div {padding:10px 12px;background:var(--subtle);border-radius:10px;min-width:0}
+.tool-facts dt,.tool-grid caption {color:var(--muted);font-size:12px}
+.tool-facts dd {margin:4px 0 0;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.tool-grid {max-height:32vh;overflow:auto;border:1px solid var(--line);border-radius:10px}
+.tool-grid table {width:100%;font-size:13px;text-align:left;border-collapse:collapse}
+.tool-grid caption {text-align:left;padding:7px 10px}
+.tool-grid :is(th,td) {padding:7px 10px;border-top:1px solid var(--line);max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}
+.tool-grid th {position:sticky;top:0;background:var(--subtle)}
+#tool-status {font-weight:550;color:var(--accent)}
+#tool-status[data-state=error],#tool-stop {color:var(--bad)}
+#tool-status[data-state=stopped] {color:var(--warn)}
+#tool-status[data-state=running]::before {
+  content:"";display:inline-block;width:7px;height:7px;margin-right:7px;
+  background:currentColor;border-radius:50%;vertical-align:middle;
+}
+#tool-output {width:100%;resize:vertical;min-height:74px;max-height:34vh;font:13px/1.55 Consolas,monospace}
+#tool-test :is(input,textarea,select) {min-width:0;max-width:100%}
+#tool-fields {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.tool-picker {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.tool-picker > button {min-height:36px}
+.tool-browse {grid-column:1/-1;padding:8px;background:var(--subtle);border:1px solid var(--line);border-radius:10px}
+.tool-browse > div:first-child {display:flex;gap:4px}
+.tool-browse > div:first-child input {flex:1}
+.tool-browse > div:last-child {display:grid;grid-template-columns:minmax(0,1fr);max-height:23vh;overflow:auto}
+#tool-fields .tool-browse p {padding:5px 8px;color:var(--muted)}
+.tool-browse button {padding:6px 8px;min-height:30px;white-space:nowrap}
+.tool-browse > div:last-child button {text-align:left;display:block;overflow:hidden;text-overflow:ellipsis;background:transparent;border:0}
+.tool-browse > div:last-child button:is(:hover,:focus-visible) {background:var(--selected)}
 #tool-mode {justify-self:start;color:var(--accent);padding:3px 0;border:none;background:none;font-size:12px}
 #tool-fields p {margin:0}
 #tool-fields input,#tool-fields textarea {font-size:13px}

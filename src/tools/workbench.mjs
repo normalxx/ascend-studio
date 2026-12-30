@@ -439,8 +439,14 @@ const server = new Server(
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [...tools.values()].map((t) => t.def),
 }))
+function textBlock(text) {
+  const safe=maskSecrets(text)
+  const block={type:'text',text:safe.slice(0,64000)}
+  if(safe.length>block.text.length)block._meta={'ascend.studio/truncated':true}
+  return block
+}
 const content = (text) => [
-  { type: 'text', text: maskSecrets(text).slice(0, 64000) },
+  textBlock(text),
 ]
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   try {

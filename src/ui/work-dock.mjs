@@ -2,6 +2,8 @@ import {cacheLines} from '../core/cache.mjs'
 import {rankTools} from '../core/tool-search.mjs'
 import { tr, english, statusText } from './locale.mjs'
 import { displayText, diagnostic, folderLabel } from '../core/privacy.mjs'
+import {uniqueJson} from '../models/strict-json.mjs'
+import {localToolTitle} from './tool-preview.mjs'
 
 const $=id=>document.getElementById(id)
 const t=(zh,en)=>english ? en : zh
@@ -250,7 +252,7 @@ export function createDock(ui) {
     if(tab==='results') results()
     if(tab==='activity') activity()
     if(tab==='files') void folder(dir)
-    if(tab==='tools') void tools()
+    if(tab==='tools') void tools(false,true)
   }
   const show=(key,path,mode,changeId)=>{
     if(key) {
@@ -264,6 +266,11 @@ export function createDock(ui) {
   for(const [key,text] of Object.entries(tabs)) {
     const btn=button(text,()=>select(key),'desk-tab')
     btn.dataset.tab=key
+    if(key==='tools') {
+      const mac=window.studio.macOS
+      btn.setAttribute('aria-keyshortcuts',mac?'Meta+Shift+K':'Control+Shift+K')
+      btn.title=text+(mac?' · ⇧⌘K':' · Ctrl+Shift+K')
+    }
     $('dock-tabs').append(btn)
   }
   toggle.onclick=()=>show()
@@ -531,53 +538,86 @@ export function createDock(ui) {
     content.replaceChildren(...parts)
     content.scrollTop=y
   }
-  async function tools(reload=false) {
+  async function tools(reload=false,focus=false,includeExternal=false) {
     const request=++version
-    const field=filterField(t('搜索内置工具','Find built-in tools'))
+    const session=current()
+    if(!session)return
+    if(session.offline) {
+      content.replaceChildren(block(t('本对话已关闭 MCP','MCP is off for this chat'),
+        t('离线时仍可让模型读取工作区文本。','You can still ask the model to read workspace text while offline.')),
+        action('Settings2',t('查看权限','Review access'),()=>$('quick-access').click()))
+      return
+    }
+    const field=filterField(t('搜索工具，回车查看参数','Find a tool, Enter to inspect'))
     const list=el('div','desk-list')
-    const refresh=ico('RefreshCw',t('刷新','Refresh'),()=>tools(true))
-    content.replaceChildren(row(field,refresh),list)
+    const refresh=ico('RefreshCw',t('刷新内置工具','Refresh built-in tools'),()=>tools(true,true))
+    const hint=label('')
+    hint.setAttribute('role','status')
+    const more=session.access!=='read' && !toolPath && getState().servers?.some(x=>x.enabled)
+      ?action('Blocks',t('检查第三方服务','Inspect other servers'),()=>tools(true,true,true))
+      :null
+    content.replaceChildren(row(field,refresh),row(hint,more),list)
+    if(focus)field.focus()
     if(toolPath)list.before(row(label(folderLabel(toolPath),'path'),ico('X',t('清除文件','Clear file'),()=>select('tools'))))
     if(getState().running || getState().loading) {
+      field.disabled=refresh.disabled=true
+      if(more)more.disabled=true
       list.append(label(t('本轮结束后可以手动运行工具。','Manual tools are available after this turn.')))
       return
     }
-    if(!toolCatalog||reload) {
+    const key=JSON.stringify([owner,session.workspace,session.access,getState().browserEnabled,getState().localKit])
+    if(toolCatalog?.key!==key||reload) {
       refresh.disabled=true
-      list.append(label(t('正在读取内置工具…','Discovering built-in tools…')))
-      const data=await invoke('mcpInspect',{id:owner,builtinOnly:true})
+      if(more)more.disabled=true
+      hint.textContent=t('正在获取工具…','Discovering tools…')
+      const data=await invoke('mcpInspect',{id:owner,builtinOnly:!includeExternal})
       if(!valid(request))return
-      toolCatalog=data?.data
+      toolCatalog=data?{key,groups:data.data}:null
       refresh.disabled=false
+      if(more)more.disabled=false
     }
-    const groups=toolCatalog??[]
+    const groups=toolCatalog?.groups??[]
     function draw(){
       const q=field.value.trim().toLowerCase()
       list.replaceChildren()
       for (const server of groups) {
         const possible=Object.values(server.tools??{}).filter(tool=>
           !toolPath || (server.name==='studio_local' && tool.inputSchema?.properties?.path))
+        const title=tool=>server.name==='studio_local'?localToolTitle(tool):tool.name
         const matches=q ? rankTools(possible,q,server.name+' '+serverLabel(server.name))
-          .filter(item=>item.score>0).map(item=>item.t) : possible
-        if(!matches.length && !server.error)continue
+          .map(({t,score})=>{
+            const label=title(t).toLowerCase()
+            return {t,score:score+(label===q?6000:label.includes(q)?120:0)}
+          }).filter(item=>item.score>0).sort((a,b)=>b.score-a.score).map(item=>item.t) : possible
+        const issues=server.issues??[]
+        if(!matches.length && !issues.length)continue
         const d=el('details','desk-group')
-        d.open=!!q || server.name==='studio_local'
+        d.open=!!q || !!issues.length || server.name==='studio_local'
         const heading=el('summary','',serverLabel(server.name)+' · '+matches.length)
         d.append(heading)
-        if(server.error)d.append(label(short(server.error)))
+        for(const issue of issues)d.append(label(short(statusText(issue)),'failed'))
         for (const tool of matches) {
-          const title=server.name==='studio_local'&&!english ? tool.description?.split(/[，。]/)[0] : tool.name
-          const b=action('Wrench',title||tool.name,
-            ()=>testTool(server.name,tool,toolPath?{path:toolPath}:{}),'desk-link')
+          const b=action('Wrench',diagnostic(title(tool)),
+            ()=>testTool(server.name,tool,toolPath?{path:toolPath}:{},server.catalogId),'desk-link')
           b.dataset.tool=tool.name
-          b.title=tool.name
+          b.title=diagnostic(tool.name)
           d.append(b)
         }
         list.append(d)
       }
-      if(!list.children.length)list.append(label(t('没有匹配的内置工具。','No matching built-in tools.')))
+      const count=list.querySelectorAll('[data-tool]').length
+      hint.textContent=t(count+' 个工具',count+(count===1?' tool':' tools'))
+      if(!list.children.length)list.append(label(q?t('没有匹配的工具。','No matching tools.'):
+        t('未发现工具。请刷新或检查 MCP 设置。','No tools found. Refresh or check MCP settings.')))
     }
     field.oninput=draw
+    field.onkeydown=e=>{
+      if(!['Enter','ArrowDown'].includes(e.key)||e.isComposing||e.keyCode===229||e.repeat)return
+      e.preventDefault()
+      const first=list.querySelector('details[open] [data-tool]')
+      if(e.key==='Enter' && field.value.trim())first?.click()
+      else first?.focus()
+    }
     draw()
   }
 
@@ -674,7 +714,10 @@ export function createDock(ui) {
       stateBar.onclick=()=>approvals?$('pending-approvals').scrollIntoView({block:'nearest'}):select('activity')
     }
   }
-  return {show,close,update}
+  return {show,close,update,refreshTools:()=>{
+    toolCatalog=null
+    if(!panel.hidden&&tab==='tools')void tools(true,true)
+  }}
 }
 // Keep the existing JSON path for advanced schemas and the full MCP manager.
 export function toolFields(tool, initial, el) {
@@ -687,6 +730,7 @@ export function toolFields(tool, initial, el) {
     path:t('工作区相对路径','Workspace path'),other:t('对照文件','Other file'),
     text:t('文本','Text'),limit:t('最多返回条数','Limit'),start:t('起始行','Start line'),
     query:t('查询内容','Query'),url:t('网址','URL'),action:t('操作','Action'),
+    column:t('列名','Column'),value:t('匹配内容','Value'),
     expression:t('表达式','Expression'),table:t('表名','Table'),sql:'SQL',
     name:t('名称','Name'),pattern:t('匹配模式','Pattern'),sheet:t('工作表','Sheet'),
     selector:t('选择器','Selector'),filename:t('文件名','File name'),key:t('按键','Key')
@@ -744,10 +788,20 @@ export function toolFields(tool, initial, el) {
       setMode(false)
     } else {
       try {
-        const data=JSON.parse(raw.value)
+        const data=uniqueJson(raw.value)
         if(!data||Array.isArray(data)||typeof data!=='object'||
           Object.keys(data).some(k=>!Object.hasOwn(schema.properties,k)))throw Error()
-        for(const [key,,input] of inputs)input.value=data[key]??''
+        // Do not coerce values when switching representations. Invalid
+        // JSON stays editable in place and never becomes a different call.
+        for(const [key,type,input] of inputs) {
+          if(!Object.hasOwn(data,key))continue
+          const value=data[key]
+          if((type==='integer'?!Number.isSafeInteger(value):typeof value!==type) ||
+             (typeof value==='number'&&!Number.isFinite(value)) ||
+             (input.tagName==='SELECT'&&![...input.options].some(o=>o.value===String(value))) ||
+             (typeof value==='string'&&(!value||input.tagName==='INPUT'&&/[\r\n]/.test(value))))throw Error()
+        }
+        for(const [key,,input] of inputs)input.value=Object.hasOwn(data,key)?data[key]:''
         setMode(true)
       } catch {
         raw.setCustomValidity(t('请检查 JSON 参数及字段名。','Check JSON and field names.'))
@@ -757,5 +811,5 @@ export function toolFields(tool, initial, el) {
     }
   }
   raw.setCustomValidity('')
-  return ()=>fields.hidden?JSON.parse(raw.value):collect()
+  return ()=>fields.hidden?uniqueJson(raw.value):collect()
 }

@@ -35,6 +35,7 @@ import {
   shell,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
+import {panelTools} from '../tools/panel-operations.mjs'
 import { existsSync, mkdirSync } from 'node:fs'
 import {
   mkdir,
@@ -55,7 +56,7 @@ import {matchingGGUF} from '../models/qwen4-device.mjs'
 import {packFamily} from '../models/qwen4-pack.mjs'
 import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
-import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp,runPanelTool } from '../tools/mcp.mjs'
+import { inspectMcp, withMcp, searchRegistry,builtInMcp,contactSummary,canUseMcp } from '../tools/mcp.mjs'
 
 const here = import.meta.dirname
 const projectRoot = resolve(here, '../..')
@@ -99,6 +100,7 @@ let data,
 const approvals = new Map()
 const githubGrants = new Map()
 const browsers=new BrowserSessions(runtime)
+const manualTools=panelTools(runtime,browsers)
 const githubRequest = (url,options) => net.fetch(url,{...options,bypassCustomProtocolHandlers:true})
 let draftChange = Promise.resolve()
 function updateDraft(change) {
@@ -852,32 +854,18 @@ const actions = {
     await browsers.reset(getSession(id).id)
     return true
   },
-  async mcpTest({ id, name, tool, args }) {
+  async mcpTest(request) {
     idle()
-    const server = registeredServers().find((s) => s.name === name && s.enabled)
-    if (
-      !server ||
-      typeof tool !== 'string' ||
-      !args ||
-      typeof args !== 'object' ||
-      Array.isArray(args)
-    )
-      throw Error('请检查服务和 JSON 对象。')
-    const cwd =
-      sessionFor(id)?.workspace ?? join(statePath, 'projects', 'scratch')
-    if (!sessionFor(id)) await mkdir(cwd, { recursive: true })
-    const call=(client,settings)=>runPanelTool(client,settings,tool,args)
-    let value
-    if (name==='browser' && sessionFor(id)) {
-      const lease=await browsers.use(id,server,cwd)
-      try { value=await call(lease.client,lease.options) }
-      catch (error) { await browsers.reset(id); throw error }
-      finally { await lease.release() }
-    } else value=await withMcp(runtime,server,cwd,call)
-    return {
-      text: JSON.stringify(value, null, 2).slice(0, 80000),
-      failed: !!value.isError,
-    }
+    const {id,name}=request
+    const session=id==null?null:getSession(id)
+    const server=registeredServers().find(s=>s.name===name && s.enabled)
+    const cwd=session?.workspace??join(statePath,'projects','scratch')
+    operation='panel-tool'
+    try {return await manualTools.run(server,cwd,request)}
+    finally {operation=null}
+  },
+  stopPanelTool({requestId}) {
+    return manualTools.stop(requestId)
   },
   async detachModel({id, provider, localId}) {
     idle()
@@ -1584,7 +1572,8 @@ const actions = {
           buttons:['仅检查内置工具','同时检查第三方服务'],defaultId:0,cancelId:0,noLink:true})
         if (response!==1) rows=rows.filter(builtInMcp)
       }
-      return {data:await Promise.all(rows.map(row=>inspectMcp(runtime,row,cwd)))}
+      return {data:await Promise.all(rows.map(async row=>
+        manualTools.remember(id,row,cwd,await inspectMcp(runtime,row,cwd))))}
     } finally {
       operation = null
     }
@@ -1762,7 +1751,7 @@ async function startDesktop() {
     if (!platform.windowsIntegrations && ['chooseAgent', 'registerAgent', 'mcpLogin', 'chooseClient'].includes(method))
       throw Error('此功能仅适用于 Windows。')
     if (['mcpTest','mcpInspect','mcpContent','mcpLogin'].includes(method)) {
-      const s=sessionFor(payload?.id)
+      const s=payload?.id==null?null:getSession(payload.id)
       if (!canUseMcp(s,method,payload))
         throw Error('本对话的权限不允许启动该 MCP 服务。')
     }
@@ -1809,6 +1798,7 @@ async function startDesktop() {
     const run = activeRun
     Promise.allSettled([
       downloads.pause(),
+      manualTools.close(),
       browsers.close(),
       draftChange,
       run?.client?.close(),
