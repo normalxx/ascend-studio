@@ -31,8 +31,8 @@ const local=createServer(async(req,res)=>{
 await once(local,'listening')
 local.unref()
 const {ELECTRON_RUN_AS_NODE,ASCEND_RUNTIME_ROOT,...env}=process.env
-const app=await _electron.launch({executablePath:createRequire(import.meta.url)('electron'),
-  args:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:root},timeout:45000})
+const app=await _electron.launch({executablePath:resolve(process.argv[2]??createRequire(import.meta.url)('electron')),
+  args:process.argv[2]?[]:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:root},timeout:45000})
 try {
   const w=await app.firstWindow(),$=s=>w.locator(s)
   const errors=[]

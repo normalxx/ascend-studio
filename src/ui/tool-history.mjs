@@ -58,8 +58,40 @@ export function quoteState(tool,body) {
   return body.length>16000?'oversize':'ready'
 }
 
-export function describeSteps(tools,english) {
+// Keep the full timeline. Only a later, passing re-read of the same sources
+// and tests can supersede the earlier failed checks in a completed turn.
+function checkScope(tool) {
+  if(tool.name!=='run_tests' || !['before','candidate','saved'].includes(tool.stage))return
+  try {
+    const args=JSON.parse(tool.args)
+    const paths=args.paths??[args.path],specs=args.specs??[args.spec]
+    const valid=names=>Array.isArray(names)&&names.length&&names.every(n=>typeof n==='string'&&n)
+    if(valid(paths)&&valid(specs))return JSON.stringify([paths,specs])
+  } catch {}
+}
+
+export function describeSteps(tools,english,complete=false) {
   const kinds=tools.map(outcome)
+  const retired=new Set()
+  let retest
+  if(complete) {
+    const saved=new Map()
+    for(let i=tools.length-1;i>=0;i--){
+      const tool=tools[i],key=checkScope(tool)
+      if(!key)continue
+      if(tool.stage==='saved'){
+        const {passed,total}=tool.checks??{}
+        if(kinds[i]==='completed' && Number.isInteger(total) && total>=1 && total<=64 && passed===total){
+          saved.set(key,total)
+          retest??=i
+        }else saved.delete(key)
+      }else if(saved.has(key) && ((kinds[i]==='checks' && tool.checks.total===saved.get(key)) ||
+        (tool.stage==='candidate' && tool.discardedCandidate && kinds[i]==='failed'))){
+        retired.add(i)
+        kinds[i]='completed'
+      }
+    }
+  }
   const order=[
     ['declined','已拒绝','declined'],['running','运行中','running'],
     ['failed','失败','failed'],['interrupted','已停止','stopped'],
@@ -74,8 +106,12 @@ export function describeSteps(tools,english) {
     selected??=kind
     labels.push(english?n+' '+en:n+' 项'+cn)
   }
-  const index=selected?kinds.lastIndexOf(selected):tools.length-1
-  return {text:labels.join(' · '),target:tools[index]?.id,kind:selected??'completed'}
+  if(!selected && retest!=null) {
+    const {passed,total}=tools[retest].checks
+    labels.push((english?'Retest ':'复测 ')+passed+'/'+total)
+  }
+  const index=selected?kinds.lastIndexOf(selected):(retest??tools.length-1)
+  return {text:labels.join(' · '),target:tools[index]?.id,kind:selected??'completed',retired}
 }
 
 export function revealStep(content,{turn,step}) {

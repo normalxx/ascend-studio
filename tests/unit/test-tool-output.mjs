@@ -60,3 +60,18 @@ assert.equal(recoveryFolder({...lost,status:'completed'}),undefined)
 assert.equal(recoveryFolder({...lost,message:'Denied'}),undefined)
 assert.equal(stepTitle(lost,true),'Read file · wrong.txt')
 assert.equal(stepTitle({name:'extension__tool'},false),'extension__tool')
+
+const checkpoint=(stage,passed,path='a.mjs')=>({name:'run_tests',id:stage,stage,
+  args:JSON.stringify({path,spec:'a.test.mjs',stage}),status:'completed',checks:{passed,total:10}})
+const repaired=[checkpoint('before',3),checkpoint('candidate',4),checkpoint('saved',10)]
+const final=describeSteps(repaired,false,true)
+assert.equal(final.text,'工具记录 · 3 步 · 复测 10/10')
+assert.equal(final.target,'saved')
+assert.deepEqual([...final.retired].sort(),[0,1])
+assert.equal(describeSteps(repaired,true,false).kind,'checks')
+assert.equal(describeSteps([repaired[0],checkpoint('saved',10,'b.mjs')],true,true).kind,'checks')
+assert.equal(describeSteps([repaired[0],checkpoint('candidate',10)],true,true).kind,'checks')
+assert.equal(describeSteps([...repaired,{id:'other',status:'failed'}],true,true).target,'other')
+assert.equal(describeSteps([repaired[2],repaired[1]],true,true).target,'candidate')
+assert.equal(describeSteps([{...repaired[0],args:'bad'},repaired[2]],true,true).kind,'checks')
+assert.equal(describeSteps([{...repaired[1],status:'failed',discardedCandidate:true},repaired[2]],true,true).kind,'completed')
