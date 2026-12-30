@@ -729,7 +729,7 @@ const actions = {
     platform.setTitleOverlay(win, titleOverlay(theme === 'dark'))
   },
   previewPage(payload) {
-    return preparePreview(payload, getSession)
+    return preparePreview(payload, getSession, runtime)
   },
   async saveMemory({ id, memoryId, text, pinned, shared }) {
     idle()

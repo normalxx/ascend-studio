@@ -105,6 +105,13 @@ While Studio is working, press Enter to queue another message. Edit, reorder, pa
 
 Open **… → Chat settings** for collaborators, tool permissions and instructions. The same menu offers project memory, branching and Markdown export.
 
+### Local React projects
+
+In an empty workspace, ask a local model to create a React TypeScript
+project and describe the button clicks you expect. Studio checks types
+and runs an isolated browser before offering the changes. Click
+**App.tsx** to use the result. [Example, limits and real-model checks](docs/react-projects.md).
+
 ## Project layout
 
 Shared logic lives in `src/core`, `src/agents`, `src/models` and `src/tools`. The Electron process

@@ -25,12 +25,13 @@ document.addEventListener('click', (e) => {
   e.preventDefault()
   try {
     const href = link.getAttribute('href')
-    if (!/^https?:/i.test(href) && /\.html?$/i.test(href)) {
+    if (!/^https?:/i.test(href) && (/\.html?$/i.test(href)||/^(?:\.\/)?src\/App\.tsx$/.test(href))) {
       const target = decodeURIComponent(href)
         .replace(/^\.\//, '')
         .replaceAll('\\', '/')
       const s = current()
       for (const m of [...s.messages].reverse()) {
+        if(target==='src/App.tsx'&&m.flow?.kind!=='react')continue
         const change = m.changes?.find(
           (c) => !c.undone && c.path.replaceAll('\\', '/') === target,
         )
@@ -41,7 +42,9 @@ document.addEventListener('click', (e) => {
             changeId: change.id,
           })
       }
-      return toast(tr('请点击已生成的 HTML 文件卡片。'), true)
+      return toast(target==='src/App.tsx'
+        ? (english?'Open the generated React project card.':'请点击已生成的 React 项目卡片。')
+        : tr('请点击已生成的 HTML 文件卡片。'),true)
     }
     const url = new URL(href)
     if (decodeURI(href).includes('?…') || decodeURI(href).includes('••••'))
@@ -828,7 +831,7 @@ function renderFlow(article, m, s) {
         el(
           'summary',
           '',
-          (flow.kind === 'html' ? tr('验证记录') : flow.tasks.length + tr(' 项分工')) +
+          (['html','react'].includes(flow.kind) ? tr('验证记录') : flow.tasks.length + tr(' 项分工')) +
             (flow.verified ? ' · ' + flow.verified + tr(' 项测试通过') : ''),
         ),
         box,
@@ -1495,6 +1498,8 @@ function enrich(article, m, s) {
     }
     article.prepend(plan)
   }
+  let projectFiles
+  const react=m.flow?.kind==='react'
   for (const change of m.changes ?? []) {
     if(change.undone) {
       const record=el('details','tool change')
@@ -1502,7 +1507,7 @@ function enrich(article, m, s) {
       article.append(record)
       continue
     }
-    const path=change.path, html=/\.(?:html?|xhtml)$/i.test(path)
+    const path=change.path, html=react ? path==='src/App.tsx' : /\.(?:html?|xhtml)$/i.test(path)
     const group=el('div','delivery-card')
     const card=button('',()=>html
       ? openPage(path,{id:s.id,messageId:m.id,changeId:change.id})
@@ -1513,8 +1518,15 @@ function enrich(article, m, s) {
     const changes=button(tr('变更'),()=>dock.show('results',path,'diff',change.id),'review-change')
     changes.title=tr('查看变更记录')
     group.append(card,changes)
-    article.append(group)
+    if(react&&!html){
+      if(!projectFiles){
+        projectFiles=el('details','tool')
+        projectFiles.append(el('summary','',english?'Project files':'工程文件'))
+      }
+      projectFiles.append(group)
+    }else article.append(group)
   }
+  if(projectFiles)article.append(projectFiles)
   if (
     m.notice && m.state!=='running' &&
     !(

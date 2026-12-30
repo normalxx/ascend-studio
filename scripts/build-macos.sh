@@ -6,7 +6,7 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo "Build this local app on Apple Silicon macOS." >&2
   exit 1
 fi
-if [[ ! -x runtime/node/bin/node || ! -x runtime/python/bin/python || ! -f runtime/studio-tools/tools.cjs ]]; then
+if [[ ! -x runtime/node/bin/node || ! -x runtime/python/bin/python || ! -f runtime/studio-tools/tools.cjs || ! -f runtime/web-tools/bundle/compiler.cjs ]]; then
   echo "Run npm ci --ignore-scripts and npm run setup first." >&2
   exit 1
 fi
@@ -54,6 +54,8 @@ cp node_modules/electron/dist/LICENSE "$res/Electron-LICENSE"
 cp node_modules/electron/dist/LICENSES.chromium.html "$res/"
 cp package.json LICENSE THIRD_PARTY_NOTICES.md "$app/"
 cp -R licenses "$app/"
+mkdir -p "$rt/web-tools"
+cp -R runtime/web-tools/bundle "$rt/web-tools/"
 # Keep fly's desktop, UI, tools and Python workers in their original layout.
 rsync -a --include='*/' --include='*.mjs' --include='*.cjs' --include='*.py' \
   --include='*.html' --include='*.css' --include='agent-instructions.md' \
