@@ -755,6 +755,8 @@ const labels = {
   "已达到本轮推理次数上限，已暂停。可检查结果后继续。": "Turn limit reached. Review the result before continuing.",
   "未收到可显示的文本。": "The model returned no visible text.",
   "模型已卸载。": "Model unloaded.",
+  "工具参数不符合要求，请核对后再试。": "Check the tool arguments and try again.",
+  "请等待当前工具结束。": "Wait for the current tool to finish.",
   "请先停止当前任务。": "Stop the current task first.",
   "请先选择模型。": "Select a model first.",
   "请先等待当前操作结束。": "Wait for the current operation to finish.",

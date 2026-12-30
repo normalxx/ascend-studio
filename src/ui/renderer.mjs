@@ -20,6 +20,7 @@ import {
 } from '../core/privacy.mjs'
 import icons from './vendor/icons.mjs'
 import { md } from './markdown.mjs'
+import { openTool } from './tool-run.mjs'
 document.addEventListener('click', (e) => {
   const link = e.target.closest('.prose a')
   if (!link) return
@@ -1667,62 +1668,15 @@ function renderApis() {
     $('api-list').append(b)
   }
 }
-function readableToolResult(text) {
-  try {
-    const parsed=JSON.parse(text)
-    if(parsed.content?.length && parsed.content.every(part=>part.type==='text'&&typeof part.text==='string'))
-      return parsed.content.map(part=>{
-        try {
-          const v=JSON.parse(part.text)
-          if(v && typeof v==='object')return JSON.stringify(v,null,2)
-        } catch {}
-        return part.text
-      }).join('\n\n')
-  } catch {}
-  return text
-}
-
-function testTool(server, tool, defaults) {
-  const sessionId=selected
-  const readFields=toolFields(tool,defaults,el)
-  $('tool-test').querySelector('details').open=false
-  $('tool-name').textContent = serverLabel(server) + ' / ' + tool.name
-  $('tool-description').textContent = english && server==='studio_local'?tool.name.replaceAll('_',' '):tool.description ?? ''
-  $('tool-schema').textContent = JSON.stringify(tool.inputSchema, null, 2)
-  $('tool-args').value = JSON.stringify(
-    Object.fromEntries(
-      (tool.inputSchema?.required ?? []).map((k) => [
-        k,
-        defaults?.[k] ?? tool.inputSchema.properties?.[k]?.default ?? '',
-      ]),
-    ),
-    null,
-    2,
-  )
-  $('tool-output').hidden = $('tool-attach').hidden = true
-  $('tool-output').value=''
-  const submit = async (e) => {
-    e.preventDefault()
-    let args
-    try {
-      args = readFields()
-    } catch {
-      return toast(tr('请输入正确的 JSON 对象'), true)
-    }
-    const value = await invoke(
-      'mcpTest',
-      { id: sessionId, name: server, tool: tool.name, args },
-      e.submitter,
-    )
-    if (value && $('tool-test').onsubmit===submit && $('inspect-dialog').open) {
-      $('tool-output').hidden = false
-      $('tool-output').value = displayText(defaults!=null?readableToolResult(value.text):value.text)
-      $('tool-attach').hidden = !current()
-      $('tool-output').classList.toggle('error', value.failed)
-    }
-  }
-  $('tool-test').onsubmit=submit
-  $('inspect-dialog').showModal()
+function testTool(server, tool, defaults, catalogId) {
+  openTool(server,tool,defaults,catalogId,{
+    current,invoke,insert,el,serverLabel,toolFields,
+    call:request=>root.invoke('mcpTest',request),
+    refresh:()=>{
+      if(view==='mcp') $('inspect-mcp').click()
+      else dock.refreshTools()
+    },
+  })
 }
 
 const deviceQuery = root.invoke('devices').catch(() => [])
@@ -2585,7 +2539,7 @@ function renderMcp() {
               if (typeof value === 'string') {
                 const line = el('li')
                 const b = button(value, () =>
-                  testTool(row.name, row.tools[value]),
+                  testTool(row.name, row.tools[value], undefined, row.catalogId),
                 )
                 b.title = english && row.name === 'studio_local' ? value.replaceAll('_', ' ') : row.tools[value].description ?? value
                 line.dataset.terms = [serverLabel(row.name), b.title, value]
@@ -3008,10 +2962,6 @@ function renderLibrary() {
     }),
   )
 }
-$('tool-attach').onclick = () => {
-  $('inspect-dialog').close()
-  insert($('tool-output').value)
-}
 $('filter-tools').oninput = () => {
   const value = $('filter-tools').value.trim().toLowerCase()
   for (const row of $('capability-list').querySelectorAll('li'))
@@ -3135,6 +3085,12 @@ function palette() {
 $('command').onclick = palette
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || document.querySelector('dialog[open]')) return
+  if (e.shiftKey && !e.altKey && (e.ctrlKey || root.macOS && e.metaKey) &&
+      e.key.toLowerCase()==='k' && current() && view==='workspace') {
+    e.preventDefault()
+    if (!e.repeat) dock.show('tools')
+    return
+  }
   if (!e.ctrlKey && !(root.macOS && e.metaKey && !e.altKey && !e.shiftKey)) return
   const fn = {
     k: palette,
