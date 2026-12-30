@@ -1837,7 +1837,7 @@ function coloredPatch(text) {
   return pre
 }
 function canSend(session) {
-  if(pictures.attached)return !!session&&!state.loading&&pictures.ready(session,state.running)
+  if(pictures.attached)return !!session&&!state.loading&&pictures.ready(session,state.running,!!references.files.length)
   const remember =
     /^(?:\/remember\s+|(?:请)?(?:帮我)?记住(?:这条|这个)?(?:项目)?(?:偏好|约定)?[：:，,\s]+|remember[ :]+)/i.test(
       $('prompt').value.trim(),

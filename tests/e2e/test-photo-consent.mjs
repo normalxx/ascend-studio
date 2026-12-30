@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {png} from '../fixtures/vision-card.mjs'
-import {mkdtemp,mkdir,rm} from 'node:fs/promises'
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {createRequire} from 'node:module'
@@ -71,6 +71,29 @@ try {
     assert.equal(requests.length,0)
   }
   await capture('image-local-only')
+  const textFile=join(dir,'private-notes.txt')
+  await writeFile(textFile,'PRIVATE_ATTACHMENT')
+  await app.evaluate(({dialog},path)=>{
+    const original=dialog.showOpenDialog
+    dialog.showOpenDialog=async()=>{
+      dialog.showOpenDialog=original
+      return {canceled:false,filePaths:[path]}
+    }
+  },textFile)
+  await $('#attach').click()
+  await $('#draft-files .file-remove').waitFor({state:'attached'})
+  await prompt.fill('Describe the image.')
+  assert.equal(await $('#send').isDisabled(),true)
+  assert.match(await $('#picture-label').innerText(),/分开发送/)
+  await prompt.press('Enter')
+  assert.equal(requests.length,0)
+  assert.equal((await invoke('state')).sessions[0].messages.length,0)
+  assert.equal(await prompt.inputValue(),'Describe the image.')
+  assert.equal(await $('#pending-picture').isVisible(),true)
+  await capture('image-separate')
+  await $('#draft-files .file-ref').hover()
+  await $('#draft-files .file-remove').click()
+  assert.ok(await $('#send').isEnabled())
   await prompt.fill('Describe the color.')
   assert.ok(await $('#send').isEnabled())
   await $('#send').click()
