@@ -80,8 +80,8 @@ function documentPreview(el,md,path,text) {
 }
 
 // Typing lists names locally. Only an explicit selection captures file contents.
-function setupReferences(ui, openFile) {
-  const {el,icon,button,current,invoke,toast}=ui
+function setupReferences(ui) {
+  const {el,icon,button,current,invoke}=ui
   const input=$('prompt'), list=el('div','')
   list.id='file-hints'
   list.popover='manual'
@@ -141,17 +141,9 @@ function setupReferences(ui, openFile) {
       let snippet='@'+path
       if(!name.endsWith('/')){
         loading=true
-        const file=await invoke('inspectWorkspace',{id:s.id,mode:'text',path})
+        const file=await invoke('inspectWorkspace',{id:s.id,mode:'reference',path})
         if(!valid())return
-        if(!file || file.text.length>16000){
-          hide()
-          if(file){
-            toast(t('文件较长，请在右侧选中片段后引用。','Select a shorter excerpt in the panel.'))
-            openFile(path)
-          }
-          return
-        }
-        if(!ui.references.add([{name:path,text:file.text}])){hide();return}
+        if(!file || !ui.references.add([file])){hide();return}
         snippet=''
       }
       hide()
@@ -199,10 +191,7 @@ export function createDock(ui) {
     testTool,serverLabel,getState,current}=ui
   const panel=$('work-dock'),toggle=$('dock-toggle'),content=$('dock-content')
   const queue=$('followups')
-  const clearReference=setupReferences(ui,path=>{
-    select('files')
-    void inspect(path,latest.find(it=>it.c.path===path))
-  })
+  const clearReference=setupReferences(ui)
   let fileSearch,toolPath,owner,tab='results',version=0,dir='',picked=null,showAll=false
   let latest=[], queueKey='', timelineKey='', resultKey='', toolCatalog=null
   const valid=id=>id===version && owner===current()?.id && !panel.hidden
@@ -592,22 +581,23 @@ export function createDock(ui) {
     } else if(!formatted)pre.textContent=text
     const selected=()=>{
       const s=window.getSelection()
-      return s && pre.contains(s.anchorNode) && pre.contains(s.focusNode) && s.toString() || text
+      return s && pre.contains(s.anchorNode) && pre.contains(s.focusNode) && s.toString()
     }
     const reference=action('CirclePlus',t('引用到对话','Add to chat'),()=>{
       const value=selected()
-      if(!value.trim())return
-      if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
-      if(!ui.references.add([{name:path,text:value}]))return
+      if(!ui.references.add([value ? {name:path,text:value} : reply.reference]))return
       if(innerWidth<1200)close()
     })
     const copy=action('Copy',t('复制','Copy'),async()=>{
-      if(await invoke('copyText',{text:selected()}))toast(tr('已复制'))
+      if(await invoke('copyText',{text:selected() || text}))toast(tr('已复制'))
     })
     for(const b of [reference,copy])b.onmousedown=e=>e.preventDefault()
     if(rich)tabs.append(action('CodeXml',formatted?t('原文','Source'):t('排版','Formatted'),
       ()=>inspect(path,item,formatted?'raw':'text')))
     const runTool=action('Wrench',t('工具','Tools'),()=>select('tools',path))
+    if(reply.reference.pages)content.append(label(t(
+      '大文件默认引用首段。可选中文字，或引用后点击文件图标切换片段。',
+      'Large files use the first section by default. Select text or click the attached file to choose a section.')))
     content.append(row(reference,copy,runTool,ico('RefreshCw',t('刷新','Refresh'),()=>inspect(path,item))),pre)
     if(line)requestAnimationFrame(()=>pre.querySelector('mark')?.scrollIntoView({block:'center'}))
   }

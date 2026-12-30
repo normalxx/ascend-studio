@@ -236,6 +236,7 @@ const labels = {
   "切换模型与回答偏好": "Model and response preferences",
   "选择模型": "Select model",
   "添加文本文件": "Attach a text file",
+  "添加 UTF-8 文本文件（每个最多 100 MB）": "Attach UTF-8 text files (up to 100 MB each)",
   "插入技能或任务模板": "Insert skill or template",
   "技能": "Skills",
   "工作模式": "Mode",
@@ -749,6 +750,9 @@ const labels = {
   "请先选择可用模型并等待当前任务结束。": "Select a model and wait for the active task to finish.",
   "这条消息已不在队列中。": "This item has left the queue.",
   "仅支持 256 KiB 内的 UTF-8 文本。": "Only UTF-8 text up to 256 KiB is supported.",
+  "单个附件不能超过 100 MB。": "Each attachment must be 100 MB or smaller.",
+  "原文件已更改或引用已失效，请重新添加。": "The file changed or the reference expired. Attach it again.",
+  "请选择 UTF-8 文本文件。": "Choose a UTF-8 text file.",
   "跳过二进制文件。": "Binary file skipped.",
   "请输入 160 字以内的搜索内容。": "Use up to 160 characters for search.",
   "仅支持工作区文件。": "Choose a file in this workspace."

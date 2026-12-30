@@ -1733,7 +1733,7 @@ function go(next) {
 
 const current = () => state?.sessions.find((s) => s.id === selected)
 const references = fileReferences({
-  input: $('prompt'), el, ico, toast,
+  input: $('prompt'), el, ico, button, invoke, toast,
   onChange: () => { $('send').disabled = !canSend(current()) },
 })
 function render() {

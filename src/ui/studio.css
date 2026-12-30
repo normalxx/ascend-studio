@@ -359,8 +359,8 @@ main {
 }
 .file-refs {
   display: flex;
-  align-items: center;
-  gap: 9px;
+  align-items: flex-start;
+  gap: 6px;
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -372,19 +372,41 @@ main {
   flex: none;
 }
 .file-ref button.file-open {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 40px;
-  color: var(--accent);
-  background: var(--subtle);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 98px;
+  height: auto;
+  padding: 6px 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 400;
+  white-space: nowrap;
 }
-.user .file-ref button.file-open { background: var(--surface) }
-.file-ref .file-open svg { width: 22px; height: 22px }
-.file-ref button.file-open:is(:hover,:focus-visible) { border-color: var(--accent) }
+.file-symbol, .file-symbol img, .file-symbol svg {
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+}
+.file-name {
+  display: flex;
+  max-width: 100%;
+}
+.file-stem, .file-suffix {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-suffix { flex: none; max-width: 55% }
+.file-range { font-size: 11px; color: var(--accent) }
+.file-ref button.file-open:is(:hover,:focus-visible) {
+  border-color: var(--line);
+  background: var(--selected);
+}
 .file-ref button.file-remove {
   position: absolute;
   top: -5px;
@@ -402,7 +424,11 @@ main {
 @media (hover: hover) {
   .file-ref:not(:hover,:focus-within) .file-remove { opacity: 0; pointer-events: none }
 }
-.file-preview pre { max-height: 60vh; margin-bottom: 0 }
+.file-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.file-pages input { width: 82px; text-align: center }
+.file-pages .icon:first-child svg { transform: rotate(180deg) }
+.file-pages .primary { margin-left: auto }
+.file-preview pre { max-height: 55vh; margin-bottom: 0 }
 .file-preview h2 { margin: 0; font-size: 15px }
 .file-preview .section-head { align-items: center; gap: 12px }
 .file-preview .icon { flex: none }

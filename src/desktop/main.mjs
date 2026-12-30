@@ -23,7 +23,8 @@ import {
   listModels,
 } from '../models/connections.mjs'
 import {previewUndo,restoreSelection} from '../core/restore.mjs'
-import { browse, projectPath, readProject } from '../core/project.mjs'
+import { browse, projectPath } from '../core/project.mjs'
+import { TextAttachments } from './text-attachments.mjs'
 import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
 import { filePrompt, messageText } from '../core/file-references.mjs'
@@ -71,6 +72,7 @@ const home = app.isPackaged ? dirname(process.execPath) : projectRoot
 const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
 const settingsFile = join(statePath, 'studio.json')
+const textAttachments = new TextAttachments()
 const initial = {
   version: 7,
   memories: [],
@@ -698,10 +700,8 @@ const actions = {
         if(searching===task)searching=null
       }
     }
-    if (mode==='text') {
-      const source=await readProject(s.workspace,path)
-      return {text:displayText(source)}
-    }
+    if (mode==='text' || mode==='reference')
+      return textAttachments.workspace(s,path,mode==='text')
     if (mode==='locate') {
       const file=await projectPath(s.workspace,path)
       if (!(await stat(file)).isFile()) throw Error('仅支持工作区文件。')
@@ -1113,6 +1113,18 @@ const actions = {
     )
     return true
   },
+  async fileTypeIcon({extension}) {
+    // Only ask the Windows shell about an extension. Never accept a file or UNC path.
+    if (process.platform !== 'win32' || typeof extension !== 'string' ||
+        !/^[a-z0-9][a-z0-9_+-]{0,24}$/.test(extension)) return null
+    try {
+      const image = await app.getFileIcon(join(statePath, 'filetype.'+extension), {size:'normal'})
+      return image.isEmpty() ? null : image.toDataURL()
+    } catch { return null }
+  },
+  attachmentPage({id,token,page}) {
+    return textAttachments.page(getSession(id),token,page)
+  },
   async attachment({ id, skill }) {
     const s = getSession(id)
     const picked = await dialog.showOpenDialog(win, {
@@ -1123,15 +1135,19 @@ const actions = {
     if (picked.canceled) return null
     const content = []
     for (const file of picked.filePaths) {
-      if (skill && basename(file).toLowerCase() !== 'skill.md')
+      if (!skill) {
+        content.push(await textAttachments.pick(s,file))
+        continue
+      }
+      if (basename(file).toLowerCase() !== 'skill.md')
         throw Error('请选择 SKILL.md。')
       if ((await stat(file)).size > 100000)
-        throw Error('单个附件限 100 KB，支持 UTF-8 文本。')
+        throw Error('请选择 100 KB 内的 SKILL.md。')
       const raw = await readFile(file)
       if (raw.includes(0)) throw Error('请选择文本文件。')
       content.push({name:basename(file),text:new TextDecoder('utf8', {fatal:true}).decode(raw)})
     }
-    if (filePrompt('',content).length > 140000) throw Error('请分批添加。')
+    if (skill && filePrompt('',content).length > 140000) throw Error('请分批添加。')
     if (skill) return content.map(({name,text}) =>
       '使用以下技能说明 <'+name+'>\n'+text+'\n</'+name+'>').join('\n\n')
     return content
