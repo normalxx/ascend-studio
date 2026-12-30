@@ -8,6 +8,8 @@ Search reads nested `.gitignore` files and omits generated directories, protecte
 
 A narrow request such as “Only edit function sumCents. Do not modify anything else.” can propose **one** reviewed patch to an existing top-level JavaScript function. The agent must first read the target. Studio compares both syntax trees and the text around the function body. A stale file, ambiguous match, human veto, or read-only session blocks the change. This guarded path also requires a diff review in full access. It does not grant a shell, external tools or file creation. Other languages and more complex scope restrictions may need a manual review or a clearer request.
 
+See [Local ledger comparison](local-ledgers.md) for a two-file offline task using column selection, exact totals and grouped undo.
+
 ## Reproduction
 
 Run `node tests/integration/test-navigation.mjs` and `node tests/integration/test-function-review.mjs` after setup. For a real model use `node tests/hardware/navigation.mjs path/to/chat.gguf` with a local Vulkan worker (Metal on macOS). Set `ASCEND_DEVICE` for a specific adapter. Only the disposable project diff is approved by the test. The independent checks run under Node permissions.
@@ -43,9 +45,9 @@ matching cached token IDs in the engine.
   including changes and a disconnect during approval.
 - `node tests/integration/test-tool-meter.mjs` checks the tokenizer delta,
   history changes, an oversized definition and estimation fallback.
-- `node tests/integration/test-kit.mjs` tests retrieval over 105 definitions.
+- `node tests/integration/test-kit.mjs` tests retrieval over 106 definitions.
   At both 1,100 and 3,100 estimated tokens the expected tool ranked first
-  for 160/160 English and Chinese development queries. These queries were
+  for 162/162 English and Chinese development queries. These queries were
   used to tune ranking, so this measures regressions, not general accuracy.
 - Run `node tests/hardware/agent.mjs <chat.gguf>` with Chrome, the browser
   runtime and the desired `ASCEND_BACKEND`, `ASCEND_DEVICE` and

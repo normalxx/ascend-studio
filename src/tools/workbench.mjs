@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { projectPath, readProject, browse } from '../core/project.mjs'
 import { ProjectIndex, compactMatches } from '../core/navigation.mjs'
+import {ledgerPage} from '../core/ledger.mjs'
 import { maskSecrets } from '../core/privacy.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const rt = resolve(process.argv[2])
@@ -273,6 +274,9 @@ add('url_parse', '解析 URL 的域名、路径与查询参数，不联网', 'ur
   const u = new URL(a.url)
   return { origin: u.origin, path: u.pathname, parameters: [...u.searchParams] }
 })
+add('csv_reconcile',
+  '对账两份单一币种的 CSV / TSV。Reconcile ledgers by exact ID and amount. Other columns default to key and amount. Returns totals and exception rows with source lines.',
+  'path other key amount otherKey? otherAmount? start? limit?',(a,signal)=>ledgerPage(root,a,signal))
 for (const [name, label, args] of [
   ['calculate', '数学表达式计算', 'expression'],
   ['csv_columns', '读取 CSV 或 TSV 表头', 'path'],

@@ -3,6 +3,7 @@
 // Rank names more strongly than untrusted tool descriptions. The aliases
 // describe operations, not grants. Matching a synonym never invokes a tool.
 const concepts=[
+  [/对[账帐]|核对.{0,16}(?:流水|账单|金额)|\breconcil(?:e|ing|iation)\b|ledger discrepancies/i,['csv_reconcile']],
   [/\b(?:bytes?|how big|dimensions of a file)\b|占用空间|文件多大/i,['file_info','file_size']],
   [/工作区改动|本地改动|没入库|未跟踪|\b(?:untracked|uncommitted)\b/i,['git_status','status']],
   [/本地.*分支|\bbranch(?:es)?\b.*\blocal(?:ly)?\b/i,['git_branches','list_branches']],

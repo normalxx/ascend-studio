@@ -5,6 +5,7 @@ import {estimate} from '../../src/core/context.mjs'
 // Human-readable labels. These phrases are evaluation data only, never
 // imported into the agent or exposed to the model.
 export const cases=[
+ ['csv_reconcile','按订单号对账订单和收款流水','Reconcile these two ledgers and list exceptions'],
  ['file_tree','看看项目的目录结构','Print the folder tree in this workspace'],
  ['find_files','按文件名找带 refund 的文件','Find files named receipt in the project'],
  ['file_info','报告这张图片文件的大小和修改时间','When was report.md last modified?'],
@@ -73,7 +74,7 @@ export function verifyRetrieval(tools) {
   const catalog=tools.map(({name,description,inputSchema})=>({name,description,parameters:inputSchema}))
   const labels=[...cases,...indirect].flatMap(([id,...questions])=>
     questions.map(q=>({name:id.startsWith('browser_')?id:'studio_local__'+id,q})))
-  assert.equal(labels.length,160)
+  assert.equal(labels.length,162)
   for(const budget of [1100,3100]){
     let first=0,enabled=0,recovered=0
     for(const {name,q} of labels) {
@@ -91,7 +92,7 @@ export function verifyRetrieval(tools) {
       if(explicit.some(t=>t.name===name))recovered++
     }
     console.log('Tool selection',catalog.length,budget,{first,enabled,recovered,total:labels.length})
-    assert.ok(first>=154)
+    assert.ok(first>=156)
     assert.equal(enabled,labels.length)
     assert.equal(recovered,labels.length)
   }

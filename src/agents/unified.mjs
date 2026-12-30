@@ -53,14 +53,17 @@ export function member({ id, profile, key, active, limits, sessionId, preference
 }
 import {forbidsNetwork,forbidsWrites,textOnlyRequest,independentReview,localInference,githubIntent} from '../core/intent.mjs'
 import {testRequest,projectRequest} from '../core/test-cases.mjs'
+import {ledgerRequest,ledgerTask,ledgerExplanation} from './ledger-task.mjs'
 import {checkedProject} from './checked-project.mjs'
 import {functionReview} from '../core/function-review.mjs'
 import {transferGate,historyFor} from './transfer.mjs'
 
 export function toolsFor(q, history = []) {
-  if (textOnlyRequest(q)) return 'chat'
+  if (textOnlyRequest(q)||ledgerExplanation(q)) return 'chat'
   if (githubIntent(q,history.at(-1)?.github)) return 'research'
   if (forbidsWrites(q)) return 'plan'
+  const ledger=ledgerRequest(q)
+  if(ledger)return ledger.outputs.length?'build':'plan'
   if (/(?:帮我|请)?(?:跑|执行|运行)\s*(?:npm|pnpm|yarn|pytest|cargo|go test|node|python)\b/i.test(q)) return 'build'
   // A standalone page requested as a deliverable is a local write.
   if (standalone(q)) return 'build'
@@ -565,7 +568,7 @@ export function openUnified(o) {
   async function run(input) {
     const output = await execute(input)
     if (
-      !primary.account && o.autoMemory === true &&
+      !primary.account && !output.privateReport && o.autoMemory === true &&
       output.status === 'completed' &&
       o.memories &&
       !signal.aborted
@@ -626,7 +629,7 @@ export function openUnified(o) {
     }
     if (!primary) throw Error('没有可用的模型。')
     let effective = policy === 'auto' ? toolsFor(q, history) :
-      textOnlyRequest(q) ? 'chat' : policy
+      textOnlyRequest(q)||ledgerExplanation(q) ? 'chat' : policy
     if (restricted && effective==='build') effective='plan'
     if (scopedReview && effective==='plan') effective='build'
     if (offline && effective==='research') effective='plan'
@@ -644,6 +647,25 @@ export function openUnified(o) {
       flow.answeredBy=primary.model
     }
     const independent=independentReview(q)
+    const ledger=!independent && effective!=='chat' && primary.local && !primary.account && ledgerRequest(q)
+    if(ledger){
+      flow.phase='direct'
+      flow.answeredBy=primary.model
+      flow.answerService=primary.service
+      flow.privateContext=true
+      publish()
+      try{
+        const result=await ledgerTask({...o,question:q,mode:effective,primary,notify,ask,
+          restricted,signal,remaining:()=>budget-spent,
+          generate:(system,input)=>invoke(primary,'develop',input,{system,mode:'chat',limit:1,max:256}),
+        },ledger)
+        flow.phase=result.status
+        return {...result,privateReport:true}
+      }catch(error){
+        flow.phase=signal.aborted?'interrupted':'failed'
+        throw error
+      }finally{publish()}
+    }
     const localRepair=!independent && !restricted && effective==='build' && primary.local && !primary.account
     const project=localRepair && projectRequest(q)
     const checked=project || localRepair && testRequest(q)
