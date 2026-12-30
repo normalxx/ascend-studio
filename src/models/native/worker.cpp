@@ -5,6 +5,7 @@
 #include "cpu-team.hpp"
 #include "embedded-head.hpp"
 #include "prefix-bank.hpp"
+#include "image-encoder.hpp"
 #ifdef ASCEND_DIRECT_REPLAY
 extern "C" bool ascend_uses_direct_graph();
 #else
@@ -185,6 +186,7 @@ struct Graph {
     Sampler greedy{nullptr, llama_sampler_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
     EmbeddedHead head{stopped};
+    ImageEncoder projector;
     const llama_vocab * vocab = nullptr;
     int context = 0;
     int lookahead = 0;
@@ -327,6 +329,10 @@ struct Graph {
         if (offered_head && (std::strcmp(arch,"qwen4exp")!=0 || lookahead<offered_head ||
             !head.start(model.get(),cp,offered_head,adaptive))) throw std::runtime_error("allocate");
         const int poll=init.value("pool",-1);
+        if (init.contains("projector")) {
+            if (!qwen || std::strcmp(arch,"qwen35") || head.depth()) throw std::runtime_error("projector");
+            projector.load(init.at("projector"),model.get(),devices[0],cp.n_threads);
+        }
         const bool attached=poll>=0 && team.start(ctx.get(),cp.n_threads,poll);
         hybrid = llama_model_is_hybrid(model.get()) && std::string(arch).rfind("qwen",0) == 0;
         reusable = std::string(backend)!="openvino" && llama_get_memory(ctx.get()) && (hybrid ||
@@ -337,6 +343,8 @@ struct Graph {
                   {"requestedCacheMiB",partition.cache/ExpertLayout::mib},
                   {"cacheMiB",cache_mib.load()},{"weightsMiB",partition.weights/ExpertLayout::mib}}},
               {"rowSpan",row_span},{"threads",cp.n_threads}, {"pool",attached?poll:-1},
+              {"vision",bool(projector.engine)}, {"vision_gpu",projector.accelerator},
+              {"vision_free_mib",projector.free_mib},{"vision_need_mib",projector.need_mib},
               {"mtpDepth",head.depth()}, {"adaptive",head.adapting()}, {"prefix",reusable}, {"lookahead",lookahead}, {"snapshot_v1",reusable}, {"protocol",1}});
     }
 
@@ -513,12 +521,19 @@ struct Graph {
     void generate(const json & req, int id, const std::vector<uint8_t> & disk) {
         const unsigned row_start=ascend_completed_rows();
         using millis = std::chrono::duration<double,std::milli>;
-        auto tokens = encode(req);
+        const bool visual=req.contains("image");
+        ImageEncoder::Input image;
+        std::vector<llama_token> tokens;
+        if (visual) {
+            if (req.contains("restore_bytes") || !req.value("scope",std::string()).empty() ||
+                req.value("allow_lookup",false)) throw std::runtime_error("image");
+            projector.prepare(image,req,disk,context);
+        } else tokens=encode(req);
+        const int count=visual ? image.count : int(tokens.size());
         if (req.at("type") == "count") {
-            emit({{"type","count"}, {"id",id}, {"tokens",tokens.size()}});
+            emit({{"type","count"}, {"id",id}, {"tokens",count}});
             return;
         }
-        const int count = int(tokens.size());
         // A generation budget is a ceiling. Preserve every input token and
         // report length if generation consumes the remaining window.
         const int limit = std::min(req.at("max").get<int>(),context-count);
@@ -526,7 +541,7 @@ struct Graph {
         const auto begin = clock_type::now();
         CpuTeam::Idle idle{team};
         const float temp = req.at("temperature").get<float>();
-        select_sampling(temp <= 0);
+        select_sampling(!visual && temp <= 0);
         const auto next = req.value("scope", std::string());
         // Studio sessions and anonymous calls never enter the client bank.
         // The parent only sends nonzero capacity for explicit loopback keys.
@@ -561,7 +576,14 @@ struct Graph {
         const bool saving = reusable && !next.empty() && threshold>0 && count>threshold;
         auto decode = [&](llama_token * data, int size) {
             if (stopped) throw std::runtime_error("cancel");
-            if (llama_decode(ctx.get(), llama_batch_get_one(data, size)) != 0)
+            auto batch=llama_batch_get_one(data,size);
+            if (visual) {
+                if (size!=1) throw std::runtime_error("image");
+                batch.pos=&image.position;
+            }
+            const auto code=llama_decode(ctx.get(),batch);
+            if (visual) ++image.position;
+            if (code != 0)
                 throw std::runtime_error(stopped ? "cancel" : "decode");
             head.commit(ctx.get(),data,size);
         };
@@ -569,8 +591,13 @@ struct Graph {
         const unsigned inference_begin=studio_ov_completed();
 #endif
         const int boundary = (saving || (hybrid && reusable && !next.empty() && count>1)) ? count-1 : count;
-        for (int pos = keep; pos < boundary; pos += 512)
-            decode(tokens.data()+pos, std::min(512, boundary-pos));
+        if (visual) {
+            if (stopped) throw std::runtime_error("cancel");
+            projector.evaluate(image,ctx.get());
+        } else {
+            for (int pos = keep; pos < boundary; pos += 512)
+                decode(tokens.data()+pos, std::min(512, boundary-pos));
+        }
         if (boundary < count) {
             if (hybrid && (keep < boundary || checkpoint != boundary)) {
                 save_recurrent(boundary);
@@ -665,6 +692,7 @@ struct Graph {
         const double gen = millis(clock_type::now()-filled).count();
         emit({{"type","done"}, {"id",id}, {"reason", generated == limit ? "length" : "stop"},
               {"timings", {{"prompt_n",count},{"cache_n",keep},{"disk_n",restored},{"memory_n",memory_hit},{"predicted_n",generated},{"backend_sampled_n",device_samples},
+                           {"image_n",image.patches},{"image_width",image.w},{"image_height",image.h},
                            {"expert_row_ops",ascend_completed_rows()-row_start},
                            {"direct_replay_graph",ascend_uses_direct_graph()},
                            {"mtp_rounds",head.rounds},{"mtp_fused",head.joins()},{"mtp_failures",head.failures},{"mtp_device_rows",head.onDevice()},
@@ -726,7 +754,9 @@ static int serve(bool probe) {
         if (task.joinable()) task.join();
         active = id;
         stopped = false;
-        const auto bytes = msg.value("restore_bytes",size_t(0));
+        const auto bytes = msg.contains("image") ? msg.at("image").at("size").get<size_t>()
+            : msg.value("restore_bytes",size_t(0));
+        if (msg.contains("image") && (bytes>ImageEncoder::limit || msg.contains("restore_bytes"))) break;
         if (bytes > snapshot_limit) break;
         std::vector<uint8_t> disk(bytes);
         if (bytes && !std::cin.read(reinterpret_cast<char *>(disk.data()),std::streamsize(bytes))) break;
@@ -766,6 +796,7 @@ int main(int argc, char ** argv) {
     }
 #endif
     llama_log_set(log_line,nullptr);
+    mtmd_log_set(log_line,nullptr);
     llama_backend_init();
     int code = 1;
     try {

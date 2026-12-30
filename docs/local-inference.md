@@ -12,6 +12,8 @@ and cache isolation. The worker never starts an upstream web server.
 
 ## Graph backends and local API
 
+For an optional image input, see [local vision](local-vision.md).
+
 Build each worker separately on the target host with Node 24, CMake 3.22 or newer,
 a C++17 compiler and the matching SDK. The build script checks the target before
 installing the worker and its two upstream license files. The GPU driver and any

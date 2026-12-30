@@ -8,14 +8,14 @@ import {cliRuntime} from '../src/platform/cli-runtime.mjs'
 import {readModelProfile} from '../src/models/gguf.mjs'
 
 const {values}=parseArgs({options:{
-  model:{type:'string'}, backend:{type:'string',default:'auto'}, device:{type:'string'},
+  model:{type:'string'}, projector:{type:'string'}, backend:{type:'string',default:'auto'}, device:{type:'string'},
   context:{type:'string'}, runtime:{type:'string'}, port:{type:'string'},
   list:{type:'boolean'},help:{type:'boolean'}
 }})
 const out=row=>console.log(JSON.stringify(row))
 async function serve(){
   if(values.help){
-    console.log('node scripts/serve.mjs --list | --model FILE [--context N] [--backend auto|'+
+    console.log('node scripts/serve.mjs --list | --model FILE [--projector FILE] [--context N] [--backend auto|'+
       platform.backends.join('|')+'] [--device ID] [--port N] [--runtime DIR]')
     return
   }
@@ -33,6 +33,7 @@ async function serve(){
   })
   if(values.list)return out(await core.devices())
   if(!values.model)throw Error('Pass --model or --list')
+  if(values.projector==='')throw Error('Invalid projector path')
   const profile=await readModelProfile(resolve(values.model))
   let stopping=false
   const stop=async()=>{
@@ -45,10 +46,10 @@ async function serve(){
   if(process.send)process.once('disconnect',stop)
   try {
     core.port=port
-    const active=await core.start({...profile,device:values.device},backend,context,profile)
+    const active=await core.start({...profile,device:values.device,projectorPath:values.projector&&resolve(values.projector)},backend,context,profile)
     if(stopping)return
     out({type:'ready',baseURL:active.endpoint+'/v1',model:'ascend-local',context:active.context,
-      backend:active.backend,device:active.device,route:active.executionPath,layers:active.tuning?.layers,
+      backend:active.backend,device:active.device,vision:!!active.tuning?.vision,route:active.executionPath,layers:active.tuning?.layers,
       experts:active.tuning?.experts})
   }catch(error){
     if(stopping)return

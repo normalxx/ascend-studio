@@ -1,0 +1,105 @@
+# Local vision with a Qwen3.5 GGUF
+
+A compatible dense Qwen3.5 text model can read one static image per request.
+Attach a separate vision projector trained for that exact model. A projector is
+not a text model or an MTP head. The loader checks the GGUF architecture,
+projector type, and projection width. Matching widths alone cannot prove that
+two arbitrary files were trained together. Use a trusted matching pair.
+
+```sh
+node scripts/serve.mjs --model path/to/Qwen3.5-4B-Q4_K_M.gguf --projector path/to/mmproj-F16.gguf --backend cuda --device CUDA0 --context 8192
+```
+
+The loopback server starts on a free port by default. Use its printed base URL
+for chat or Responses. The server never downloads a projector on startup.
+Inspect `GET /props` for `capabilities.image_input`. If missing, send plain
+text or load the matching vision pair. A text-only worker rejects image inputs.
+
+```js
+import {readFile} from 'node:fs/promises'
+
+const bytes=await readFile('chart.png')
+const url='data:image/png;base64,'+bytes.toString('base64')
+const messages=[{role:'user',content:[
+  {type:'image_url',image_url:{url}},
+  {type:'text',text:'Which bar is highest?'}
+]}]
+const reply=await fetch(process.env.STUDIO_BASE_URL+'/chat/completions',{
+  method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify({model:'ascend-local',messages,temperature:0})
+})
+if(!reply.ok)throw Error('Could not analyze the image')
+const {choices,timings}=await reply.json()
+console.log(choices[0].message.content,timings.image_n)
+```
+
+For `POST /v1/responses`, pass an `input` array instead of `messages`, with
+`{type:'input_image',image_url:url}` and `{type:'input_text',text:question}`.
+Both support streaming. `POST /apply-template` counts the same text and
+image tokens before generation. All endpoints accept a single inline PNG
+or JPEG up to 5 MiB, 16–4096 pixels per edge, at most 3,145,728 pixels and
+16:1 aspect ratio. The whole JSON request must fit 8 MiB. Flatten transparency
+and rotate to the desired orientation before sending. Unsupported images,
+URLs, filesystem references, multiple images and tool access in the same
+request are rejected.
+
+## Execution and isolation
+
+The worker uses [mtmd](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf/tools/mtmd)
+and Wuffs from the pinned source. There is no video subprocess. The parent
+checks the declared size and type. The worker checks dimensions again before
+decoding from memory. Separate text and bitmap parts keep user text literal.
+Timings include `image_n` (visual tokens), `image_width`, `image_height` and
+`prompt_n` (total input tokens). The image request skips speculative decoding
+and saved text prefixes. The worker does not save the image or its KV state.
+Do not grant a tool access based solely on a model's interpretation of
+instructions inside an image.
+
+With a fully resident CUDA or Vulkan graph on a discrete adapter the worker
+queries free memory **after** loading the main model and reserving its context.
+It compares that amount to the larger of the projected device usage and the
+projector file size plus 384 MiB for scratch. When necessary and host memory
+allows, the CPU encodes the image while the existing text model stays on its
+chosen device. Check `projectorDevice` and `projectorBudget` in `/props`.
+OpenVINO is excluded from this path. Rebuild graph workers when upgrading.
+The build includes a separate `vision-LICENSE.txt` for vendor dependencies.
+
+## Acceptance
+
+Set `ASCEND_BACKEND` and `ASCEND_DEVICE` from the device list and run
+`node tests/hardware/vision.mjs MODEL.gguf PROJECTOR.gguf`. Requires the
+browser runtime and Chrome on Windows. The test renders two different cards
+in a blank local browser canvas without network access. Only raster bytes and
+the same question go to the worker. It checks numbers and colors, count
+parity, both protocols, JPEG and PNG, streamed and ordinary responses,
+cancellation, refusal of invalid requests and a subsequent text-only query.
+
+On Windows x64, Core Ultra 7 251HX, 32 GiB RAM, RTX 5060 Ti 8 GiB, both Q4_K_M
+pairs passed. Context 8192, greedy sampling, input 259 tokens including 200
+visual tokens, output 5 tokens. Wall milliseconds for each request, excluding
+load and separate token-count calls. The first request can include driver
+compilation. These are five short observations per row.
+
+| Model | Backend | First PNG | Second PNG | Stream JPEG | Stream PNG | After cancel and text |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4B | CUDA | 312 | 150 | 151 | 152 | 157 |
+| 9B | CUDA | 376 | 225 | 225 | 220 | 229 |
+| 4B | Vulkan | 1248 | 198 | 182 | 182 | 180 |
+| 9B | Vulkan | 1555 | 377 | 380 | 380 | 410 |
+
+The same checks passed on CPU and Intel integrated graphics (Vulkan)
+with the 4B model. The five calls above took 4177, 3988, 4006, 4038 and
+4053 ms on CPU and 6839, 5971, 6022, 6026 and 6002 ms on Intel graphics.
+These two compatibility tests overlapped other system work.
+
+A separate exploratory test used a custom 5×7 bitmap font. The 9B model
+recognized both colors but misread both digit strings. Verify important
+numbers against original data. These checks do not establish general OCR
+accuracy or reliability on arbitrary websites.
+
+## 中文说明
+
+主模型和视觉权重要匹配。服务可通过 `--projector` 指定权重。每次只能提交
+一张本地编码的 PNG 或 JPEG，图片不会触发工具调用。查看 `/props` 确认
+视觉能力，查看 `timings.image_n` 确认本次实际处理的图片 token 数。
+显存不足时可以由 CPU 编码图片。点阵小字有识别错误，关键数据请对照原文。

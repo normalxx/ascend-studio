@@ -79,7 +79,7 @@ def main():
     for binary in (stage/'resources/runtime/ascend').glob('*/ascend-graph.exe'):
         verify_worker_paths(binary, Path(__file__).resolve().parents[1])
         graph = binary.parent
-        for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt'):
+        for name in ('llama.cpp-LICENSE.txt', 'json-LICENSE.txt', 'vision-LICENSE.txt'):
             notice = graph / name
             if not notice.is_file() or not notice.read_text(encoding='utf-8').strip():
                 raise ValueError(f'Missing worker license {name}')

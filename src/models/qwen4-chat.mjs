@@ -1,3 +1,4 @@
+import {imagePart,inlineImage} from './image-input.mjs'
 import { md } from '../ui/markdown.mjs'
 import { validArguments } from '../tools/arguments.mjs'
 import { randomUUID } from 'node:crypto'
@@ -7,7 +8,7 @@ function textOf(value) {
   if (typeof value === 'string') return value
   if (!Array.isArray(value)) throw Error('Invalid message')
   return value.map(part=>{
-    if (typeof part.text !== 'string') throw Error('Qwen4 DFlash2 requires text input')
+    if (imagePart(part)||typeof part?.text !== 'string') throw Error('Qwen4 DFlash2 requires text input')
     return part.text
   }).join('')
 }
@@ -47,7 +48,8 @@ function orderResults(messages) {
 // as history. Hybrid recurrent checkpoints cannot rewind a changed suffix.
 const assistantStart = '<think>\n\n</think>\n\n'
 
-export function chatPrompt(body, templateTurns = false) {
+export function chatPrompt(body, templateTurns = false, vision = false) {
+  let image
   const turns = []
   const messages = []
   if (body.instructions) messages.push({role:'system',content:body.instructions})
@@ -91,9 +93,20 @@ export function chatPrompt(body, templateTurns = false) {
     append('<|im_start|>'+(role==='tool'?'user':role)+'\n')
     const start = text.length
     if (role==='tool') append('<tool_response>\n')
-    const content = textOf(m.content)
-    if (role==='assistant' && !templateTurns && !content.startsWith('<think>')) append(assistantStart)
-    append(content,true)
+    if(Array.isArray(m.content)&&m.content.some(imagePart)){
+      if(!vision||templateTurns)throw Error('Invalid image request. Load a compatible vision projector.')
+      if(role!=='user'||tools.length||m.tool_calls)throw Error('Invalid image role or tool access')
+      for(const part of m.content){
+        if(imagePart(part)){
+          if(image)throw Error('Invalid image count. Send one image per request.')
+          image={...inlineImage(part),offset:bytes}
+        }else append(textOf([part]),true)
+      }
+    }else{
+      const content = textOf(m.content)
+      if (role==='assistant' && !templateTurns && !content.startsWith('<think>')) append(assistantStart)
+      append(content,true)
+    }
     if (role==='tool') append('\n</tool_response>')
     if (role==='assistant') for (const item of m.tool_calls ?? []) {
       const fn = item.function ?? item
@@ -110,7 +123,7 @@ export function chatPrompt(body, templateTurns = false) {
     append('<|im_end|>\n')
   }
   append('<|im_start|>assistant\n'+assistantStart)
-  return {text,plain,tools,...(templateTurns ? {turns} : {})}
+  return {text,plain,tools,...(image?{image}:{}),...(templateTurns ? {turns} : {})}
 }
 
 // JSON.parse silently keeps the last duplicate key. Reject the whole batch

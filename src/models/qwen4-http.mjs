@@ -159,6 +159,7 @@ async function handle(worker,req,res,salt) {
     if (route==='/health') return json(res,{status:'ok'})
     if (route==='/props') return json(res,{...worker.info,n_ctx_seq:worker.context,
       execution_path:worker.executionPath ?? 'qwen4-dflash2',capabilities:{text_generation:true,kv_store:false,
+        ...(worker.info?.vision ? {image_input:{types:['image/png','image/jpeg'],limit:1,max_bytes:5242880}} : {}),
         prompt_cache:worker.info?.prefix === true,
         ...(worker.info?.prefix===true ? {prompt_cache_key:'memory-v1'} : {}),
         encrypted_snapshots:worker.info?.snapshots === true}})

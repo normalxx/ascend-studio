@@ -4,8 +4,9 @@ import {snapshotLimit} from './graph-cache.mjs'
 import {createWriteStream} from 'node:fs'
 import {StringDecoder} from 'node:string_decoder'
 import {ownedProcess} from '../core/process.mjs'
-import {planLayers,planLookahead,replayReserve} from '../platform/graph.mjs'
+import {planLayers,planLookahead,replayReserve,graphRoom} from '../platform/graph.mjs'
 import {expertPlan,verifyExpertPlan,planEmbedded} from './moe-placement.mjs'
+import {verifyImageTimings} from './image-input.mjs'
 import {chatPrompt} from './qwen4-chat.mjs'
 
 const errors = {
@@ -16,7 +17,24 @@ const errors = {
   allocate:'Cannot allocate model context',
   metadata:'Invalid GGUF metadata',
   template:'Unsupported GGUF chat template',
+  image:'Invalid image or image encoding failed',
+  projector:'Cannot load the selected vision projector',
   cancel:'Generation cancelled',
+}
+
+// Keep the text model's placement and replay reserve. If the remaining
+// discrete memory is too small, run the image encoder on the CPU.
+export function planProjector(profile,context,adapter,backend,layers,lookahead,available=freemem()){
+  const vision=profile.vision
+  if(!vision)return
+  const required=vision.size+384*2**20
+  const shared=adapter.integrated||backend==='cpu'||backend==='metal'
+  const spare=graphRoom(adapter.free,context,profile.kvBytes)-profile.size-replayReserve(profile,lookahead)
+  const measure=layers===-1&&!shared&&['cuda','vulkan'].includes(backend)
+  const gpu=measure || (layers===-1&&spare>=required&&['cuda','vulkan','metal'].includes(backend))
+  if(!gpu && ((shared&&spare<required) || available<required+512*2**20))
+    throw Error('Not enough free memory for the vision projector')
+  return {path:vision.path,gpu,measure,size:vision.size,allow_cpu:available>=required+512*2**20}
 }
 
 export function validateGraph(info, backend, adapter, context) {
@@ -157,6 +175,7 @@ export class GraphWorker {
       backend==='cpu'||layers>0?50:-1
     const threads=/^[1-9]\d?$/.test(process.env.ASCEND_GRAPH_THREADS)?Number(process.env.ASCEND_GRAPH_THREADS):0
     const head=planEmbedded(profile,expert,backend,context,lookahead)
+    const projector=planProjector(profile,context,adapter,backend,layers,lookahead)
     this.context = context
     this.executionPath = 'ascend-graph-'+backend
     if (this.closing) throw Error('Startup cancelled')
@@ -169,10 +188,22 @@ export class GraphWorker {
     this.lines = graphFrames(job.child.stdout)
     const timer = setTimeout(()=>job.child.kill(),600000)
     try {
-      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead,expert,head,pool,threads})
+      this.send({path:profile.path,context,backend,device:adapter.name,layers,lookahead,expert,head,pool,threads,projector})
       const ready = await this.next()
       if (ready.type === 'error') throw Error(errors[ready.error] ?? 'GGUF initialization failed')
       this.info = validateGraph(ready,backend,adapter,context)
+      if(projector){
+        const free=ready.vision_free_mib,need=ready.vision_need_mib
+        const gpu=projector.measure ? (need>0&&free>=need) : projector.gpu
+        if(ready.vision!==true||ready.vision_gpu!==gpu||ready.architecture!=='qwen35'||
+          ![free,need].every(x=>Number.isSafeInteger(x)&&x>=0)||
+          (!projector.measure&&(free||need))||(projector.measure&&!gpu&&!projector.allow_cpu)||
+          (need&&need<Math.ceil(projector.size/2**20)+384))
+          throw Error('Worker cannot verify the requested vision projector')
+        this.info.vision=true
+        this.info.projectorDevice=gpu?adapter.name:'CPU'
+        if(projector.measure)this.info.projectorBudget={freeMiB:free,requiredMiB:need}
+      }else if(ready.vision)throw Error('Unexpected vision projector')
       const actual=verifyExpertPlan(expert,ready.expert)
       if(actual)this.info.experts=actual
       if (ready.lookahead != null) {
@@ -210,7 +241,7 @@ export class GraphWorker {
   }
 
   prompt(body) {
-    return chatPrompt(body,!this.info.architecture.startsWith('qwen'))
+    return chatPrompt(body,!this.info.architecture.startsWith('qwen'),this.info.vision===true)
   }
 
   count(body, signal) {
@@ -232,6 +263,11 @@ export class GraphWorker {
   request(params,prompt,{signal,onText}={}) {
     return this.queue.run(signal,async()=>{
       signal?.throwIfAborted()
+      const image=prompt.image
+      if(image){
+        if(!this.info.vision||prompt.tools?.length)throw Error('Invalid vision request')
+        params={...params,allow_lookup:false,scope:''}
+      }
       const cold=this.scope!==params.scope
       const client=params.scope?.startsWith('client-') ? clientCacheMiB() : 0
       const disk=params.scope?.startsWith('agent-') && this.disk ? await this.disk.begin(params.scope,cold) : undefined
@@ -247,9 +283,11 @@ export class GraphWorker {
       signal?.addEventListener('abort',cancel,{once:true})
       try {
         const {text:input,plain,turns} = prompt
-        this.send({...params,id,...(client?{client_mib:client}:{}),...(turns ? {turns} : {text:input,plain}),
+        this.send({...params,id,...(image?{image:{w:image.w,h:image.h,offset:image.offset,size:image.bytes.length}}:{}),
+          ...(client?{client_mib:client}:{}),...(turns ? {turns} : {text:input,plain}),
           ...(disk ? {restore_bytes:disk.bytes?.length ?? 0,checkpoint_min:disk.min,
             persisted:!cold && this.persisted} : {})})
+        if (image)this.job.child.stdin.write(image.bytes)
         if (disk?.bytes) {
           this.job.child.stdin.write(disk.bytes)
           delete disk.bytes
@@ -289,6 +327,7 @@ export class GraphWorker {
               !Number.isSafeInteger(t.cache_n) || t.cache_n < 0 || t.cache_n >= t.prompt_n ||
               t.prompt_n+pieces > this.context) throw Error('Incomplete GGUF output')
           verifyDraftTimings(t,this.info,params.allow_lookup && params.temperature===0)
+          verifyImageTimings(t,image)
           complete = true
           signal?.throwIfAborted()
           const end = decoder.end()

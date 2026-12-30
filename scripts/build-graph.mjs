@@ -34,7 +34,7 @@ const result = JSON.parse(execFileSync(bin,['--probe'],{encoding:'utf8',timeout:
 const devices = graphAdapters(result,backend)
 if (result.type !== 'devices' || result.protocol!==1 || result.backend!==backend)
   throw Error('Unrecognized worker protocol')
-const licenses = ['llama.cpp-LICENSE.txt','json-LICENSE.txt']
+const licenses = ['llama.cpp-LICENSE.txt','json-LICENSE.txt','vision-LICENSE.txt']
 for(const license of licenses)
   if(!existsSync(join(staging,license))) throw Error('Missing '+license)
 mkdirSync(destination,{recursive:true})

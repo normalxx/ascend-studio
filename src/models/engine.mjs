@@ -13,7 +13,7 @@ import {graphPath,graphContext,graphOptions} from '../platform/graph.mjs'
 import { Qwen4Worker } from './qwen4-worker.mjs'
 import { startLocalApi } from './qwen4-http.mjs'
 import { platform } from '../platform/index.mjs'
-import { modelGroup, readModelProfile } from './gguf.mjs'
+import { modelGroup, readModelProfile, readVisionProfile } from './gguf.mjs'
 
 export function verifyCore(properties, backend, family) {
   if (properties.engine !== 'ascend' || properties.model_alias !== 'ascend-local' ||
@@ -31,6 +31,7 @@ export function executionRoutes(device,adapter,profile,model,mode) {
   const graph=!!adapter
   const native=['cuda','vulkan'].includes(backend) && (specialized??!graph) &&
     !(backend==='cuda' && mode==='portable')
+  if(profile.vision)return graph && !model.mtp && backend!=='openvino' ? ['graph'] : []
   if(model.mtp)return native && backend==='cuda' && !model.device ? ['native'] : []
   if(model.device)return graph ? ['graph'] : []
   if(!graph)return native ? ['native'] : []
@@ -105,7 +106,7 @@ export class AscendCore {
     } catch (error) {
       if (previous && priorModel && epoch === this.generation) {
         try {
-          await this.#start({...priorModel,device:previous.device,mtp:previousDraft}, previous.backend, previous.context)
+          await this.#start({...priorModel,device:previous.device,mtp:previousDraft,projectorPath:previous.profile?.vision?.path}, previous.backend, previous.context)
         } catch (restore) {
           throw Error(error.message + '\n恢复原模型失败，' + restore.message)
         }
@@ -129,7 +130,12 @@ export class AscendCore {
     if(this.port)await loopbackPort(this.port)
     profile ??= await readModelProfile(model.path)
     if (epoch !== this.generation) throw Error("Startup cancelled")
-    if (profile.draft) throw Error('请选择主模型。')
+    if (profile.draft||profile.projector) throw Error('请选择主模型。')
+    if (model.projectorPath!=null) {
+      const vision=await readVisionProfile(profile,model.projectorPath)
+      if (epoch!==this.generation) throw Error('Startup cancelled')
+      profile={...profile,vision}
+    }
     const context = customContext ?? profile.context
     if (!Number.isSafeInteger(context) || context < 2048 || context > Math.min(profile.limit || 131072, 131072))
       throw Error('上下文长度超出模型支持的范围。')

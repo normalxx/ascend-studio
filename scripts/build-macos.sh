@@ -69,7 +69,7 @@ cp runtime/studio-tools/tools.cjs* "$rt/studio-tools/"
 cp runtime/node/bin/node "$rt/node/bin/"
 if [[ "${ASCEND_API_ONLY:-0}" != 1 ]]; then
   mkdir -p "$rt/ascend/metal"
-  cp runtime/ascend/metal/{ascend-graph,llama.cpp-LICENSE.txt,json-LICENSE.txt} "$rt/ascend/metal/"
+  cp runtime/ascend/metal/{ascend-graph,llama.cpp-LICENSE.txt,json-LICENSE.txt,vision-LICENSE.txt} "$rt/ascend/metal/"
   chmod 755 "$rt/ascend/metal/ascend-graph"
   codesign --force --sign - --timestamp=none "$rt/ascend/metal/ascend-graph"
 fi

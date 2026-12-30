@@ -136,7 +136,10 @@ function readHeader(bytes) {
   const draft = ['qwen4exp','qwen4exp-mtp'].includes(arch) && tensors > 0 && tensors < 128 &&
     values.get('qwen4exp.nextn_predict_layers') === 1 && values.get('qwen4exp.embedding_length') === 2048 &&
     values.get('qwen4exp.expert_count') === 256
-  return { family, draft, architecture:arch, nextn:values.get(arch+'.nextn_predict_layers'), kvBytes:kvFootprint(k=>values.get(k),arch),
+  const projector=arch==='clip'||values.get('general.type')==='mmproj'
+  const projection=values.get('clip.projector_type')==='qwen3vl_merger' ?
+    values.get('clip.vision.projection_dim') : undefined
+  return { family, draft, projector, projection, embedding:values.get(arch+'.embedding_length'), architecture:arch, nextn:values.get(arch+'.nextn_predict_layers'), kvBytes:kvFootprint(k=>values.get(k),arch),
     rollbackBytes:rollbackFootprint(k=>values.get(k),arch), replayBytes:replayFootprint(k=>values.get(k),arch),
     blocks:values.get(arch+'.block_count'),
     experts:values.get(arch+'.expert_count'), limit: values.get(arch + '.context_length') }
@@ -166,7 +169,8 @@ export async function inspectModels(paths) {
   for (const first of groups.values()) {
     try {
       const profile = await readModelProfile(first)
-      if (profile.draft) skipped.push('请使用导入 MTP。')
+      if (profile.projector) skipped.push('请将视觉权重附加到主模型。')
+      else if (profile.draft) skipped.push('请使用导入 MTP。')
       else found.push(profile)
     }
     catch (e) { skipped.push(e.message) }
@@ -244,8 +248,24 @@ export async function readModelProfile(modelPath) {
     blocks:info.blocks, experts:info.experts,
     matched: info.family !== 'auto',
     family: info.family, draft: count === 1 && info.draft,
+    ...(info.projector?{projector:true,projection:info.projection}:{}),
+    ...(info.embedding?{embedding:info.embedding}:{}),
     context: Math.min(info.limit || 8192, 8192),
     limit: info.limit,
     identity: hash.digest('hex').slice(0, 20),
   }
+}
+
+export function matchesVision(profile,projector){
+  return profile.architecture==='qwen35'&&!profile.draft&&!profile.experts&&
+    Number.isSafeInteger(profile.embedding)&&profile.embedding>=256&&profile.embedding<=32768&&
+    !!projector?.projector&&projector.architecture==='clip'&&projector.shards===1&&
+    projector.projection===profile.embedding
+}
+
+export async function readVisionProfile(profile,file){
+  if(typeof file!=='string'||!file||!/\.gguf$/i.test(file))throw Error('Invalid vision projector')
+  const projector=await readModelProfile(file)
+  if(!matchesVision(profile,projector))throw Error('Select a matching Qwen3.5 vision projector GGUF.')
+  return {path:projector.path,size:projector.size,identity:projector.identity}
 }
