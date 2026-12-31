@@ -7,6 +7,7 @@ import {
   contextFailure,
   tooLarge,
 } from '../core/context.mjs'
+import { fileReads, inspectRead } from '../core/file-reads.mjs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -128,11 +129,12 @@ export async function openStudio(options) {
     tool('list_files', 'List directory names.', { path }, []),
     tool(
       'read_file',
-      'Read UTF-8 file lines, up to 256 KiB.',
+      'Read UTF-8 text up to 100 MiB (edits limited to 256 KiB). Give only path or use start/end for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
       {
         path,
         start: { type: 'integer', minimum: 1 },
         end: { type: 'integer', minimum: 1 },
+        cursor: {type:'integer',minimum:1,maximum:48},
       },
       ['path'],
     ),
@@ -304,7 +306,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a) {
+  async function call(name, a, reads) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -328,13 +330,7 @@ export async function openStudio(options) {
         return browse(workspace, a.path || '.')
       case 'read_file':
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
-        return (await readProject(workspace, a.path))
-          .split('\n')
-          .slice(
-            (a.start ?? 1) - 1,
-            a.end ?? Number.MAX_SAFE_INTEGER,
-          )
-          .join('\n')
+        return {source:await reads.load(workspace,a,signal)}
       case 'search_text':
         return search(workspace, a.query, signal)
       case 'update_plan': {
@@ -397,6 +393,14 @@ export async function openStudio(options) {
     }
   }
   async function run(text) {
+    const reads=fileReads()
+    function fileResult(args,value,limit,info){
+      const page=reads.read(args,value.source,limit)
+      info.read=page.reference
+      const view=inspectRead(value.source,page.reference)
+      info.message=view.redacted?'':view.text.slice(view.from,view.to)
+      return page.text
+    }
     // Only plain text can continue. Preserve finished tool results, never replay calls.
     const canContinue = options.allowContinue ?? options.localAnswer
     let answer = '',
@@ -498,6 +502,7 @@ export async function openStudio(options) {
       let segment = ''
       const verifyMath=arithmetic && !answer
       let heldText=''
+      let checkRead=reads.paged&&!answer
       // Stream as soon as the continuation diverges from the previous ending.
       let pending = Boolean(answer)
       function flushPrefix(final) {
@@ -704,7 +709,15 @@ export async function openStudio(options) {
             if (canContinue) segment += e.delta
             if (verifyMath) heldText+=e.delta
             else if (pending) flushPrefix(false)
-            else notify({ type: 'agent:delta', delta: e.delta })
+            else if(checkRead){
+              heldText+=e.delta
+              const body=heldText.trimStart()
+              if(heldText.length>32768||(!'<tool_call>'.startsWith(body)&&!body.startsWith('<tool_call>'))){
+                notify({type:'agent:delta',delta:heldText})
+                heldText=''
+                checkRead=false
+              }
+            }else notify({ type: 'agent:delta', delta: e.delta })
           }
         }
         result = await events.result()
@@ -768,7 +781,11 @@ export async function openStudio(options) {
         }
         result.content = calls
       }
-      if (heldText && result.stopReason!=='length' && !result.content.some(p=>p.type==='toolCall')) {
+      // Never turn an unparsed continuation into a successful answer or a call.
+      if(checkRead && !result.content.some(p=>p.type==='toolCall') &&
+         /^\s*<tool_call>\s*<function=read_file>/.test(heldText))
+        throw Error('文件续读参数不完整或无效，未执行这次调用。')
+      if (verifyMath && heldText && result.stopReason!=='length' && !result.content.some(p=>p.type==='toolCall')) {
         const problems=disagreements(heldText)
         if (problems.length) {
           const checked=problems.map(r=>r.expression+' = '+r.value).join('\n')
@@ -817,6 +834,10 @@ export async function openStudio(options) {
       if (requested.length+calls>48 || new Set(requested.filter(t=>t.id).map(t=>t.id)).size!==requested.filter(t=>t.id).length ||
           requested.some(t => !validArguments(tools.find(x => x.name === t.name), t.arguments)))
         throw Error('工具调用或参数无效，本批次未执行。')
+      if(requested.some(t=>t.name==='read_file'&&!reads.accepts(t.arguments)))
+        throw Error('文件读取范围或续读位置无效，请重新读取。')
+      const roomForResult=options.explicitMax?ceiling:window
+      const maxResult=Math.max(160,Math.min(6500,Math.floor(roomForResult/3)))
       if (result.content.some((p) => p.type === 'text' && p.text))
         notify({ type: 'agent:delta', delta: '\n\n' })
       for (const t of requested) {
@@ -833,10 +854,11 @@ export async function openStudio(options) {
         let output,
           isError = false
         try {
-          const value = await call(t.name, t.arguments ?? {})
+          const value = await call(t.name, t.arguments ?? {}, reads)
           output = limitText(
-            typeof value === 'string' ? value : JSON.stringify(value),
-            Math.max(160, Math.min(6500, (options.explicitMax ? ceiling : window) / 3)),
+            t.name==='read_file'?fileResult(t.arguments,value,maxResult,info):
+              typeof value === 'string' ? value : JSON.stringify(value),
+            maxResult,
           )
         } catch (e) {
           output = clip(e.message)
@@ -845,7 +867,7 @@ export async function openStudio(options) {
         notify({
           ...info,
           status: isError ? 'failed' : 'completed',
-          message: output,
+          message: info.message??output,
         })
         if (waitingForWeather && isError) {
           signal.throwIfAborted()

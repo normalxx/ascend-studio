@@ -84,7 +84,10 @@ function matches(value, schema = {}, root=schema,depth=0,limit={left:50000}) {
 }
 
 // Shared by the native text adapter and the agent for structured provider calls.
-export function validReadRange({ start = 1, end = Number.MAX_SAFE_INTEGER }) {
+export function validReadRange({start, end, cursor}) {
+  if (cursor!==undefined&&(!Number.isSafeInteger(cursor)||cursor<1||cursor>48))return false
+  if (start===undefined) start=1
+  if (end===undefined) end=Number.MAX_SAFE_INTEGER
   return Number.isSafeInteger(start) && start >= 1 &&
     Number.isSafeInteger(end) && end >= start
 }

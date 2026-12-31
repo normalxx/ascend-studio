@@ -357,6 +357,81 @@ main {
 #chat-form:focus-within {
   border-color: var(--accent);
 }
+.file-refs {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 5px 6px 5px 4px;
+}
+.file-refs[hidden] { display: none }
+.file-ref {
+  position: relative;
+  flex: none;
+}
+.file-ref button.file-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 98px;
+  height: auto;
+  padding: 6px 4px 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.file-symbol, .file-symbol img, .file-symbol svg {
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+}
+.file-name {
+  display: flex;
+  max-width: 100%;
+}
+.file-stem, .file-suffix {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-suffix { flex: none; max-width: 55% }
+.file-range { font-size: 11px; color: var(--accent) }
+.file-ref button.file-open:is(:hover,:focus-visible) {
+  border-color: var(--line);
+  background: var(--selected);
+}
+.file-ref button.file-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--surface);
+}
+.file-ref .file-remove svg { width: 12px; height: 12px }
+@media (hover: hover) {
+  .file-ref:not(:hover,:focus-within) .file-remove { opacity: 0; pointer-events: none }
+}
+.file-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.file-pages input { width: 82px; text-align: center }
+.file-pages .icon:first-child svg { transform: rotate(180deg) }
+.file-pages .primary { margin-left: auto }
+.file-preview pre { max-height: 55vh; margin-bottom: 0 }
+.file-preview h2 { margin: 0; font-size: 15px }
+.file-preview .section-head { align-items: center; gap: 12px }
+.file-preview .icon { flex: none }
 #prompt {
   display: block;
   border: 0;
@@ -1431,6 +1506,18 @@ h1 {
 .tool summary {
   overflow-wrap: anywhere;
 }
+.read-source {
+  color:var(--accent);border:0;background:var(--subtle);max-width:100%;
+  text-align:left;white-space:normal;line-height:1.5;overflow-wrap:anywhere;
+  padding:7px 10px;border-radius:8px;font-size:12px;margin-top:8px;
+}
+.read-source:hover {background:var(--selected)}
+.read-list {display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-block:8px}
+.read-list .read-source {display:inline-flex;gap:6px;align-items:center;margin:0;padding:4px 9px;border:1px solid var(--line);white-space:nowrap}
+.read-list .read-source span:first-child {max-width:180px;text-overflow:ellipsis;overflow:hidden}
+.read-list .read-source span+span {color:var(--muted);font-variant-numeric:tabular-nums}
+#work-dock .read-mark {background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--text);border-radius:2px}
+.read-note {font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 #jump {
   color: var(--em);
 }

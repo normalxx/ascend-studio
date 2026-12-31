@@ -4,6 +4,7 @@ import {githubIntent,projectCheck} from '../core/intent.mjs'
 import { desktopPanel } from './desktop.mjs'
 import { setupCatalog } from './catalog.mjs'
 import { createDock, toolFields } from './work-dock.mjs'
+import { fileReferences } from './file-references.mjs'
 initLocale()
 import {defaultTokens,maxWindow} from '../models/model-settings.mjs'
 import {
@@ -12,6 +13,7 @@ import {
   diagnostic,
   folderLabel,
 } from '../core/privacy.mjs'
+import {readList} from './read-link.mjs'
 import icons from './vendor/icons.mjs'
 import { md } from './markdown.mjs'
 document.addEventListener('click', (e) => {
@@ -384,12 +386,13 @@ function confirmAction(title, body, fn) {
   }
   $('confirm-dialog').showModal()
 }
-function insert(text) {
+function insert(text, files) {
   if (!current()) {
     toast(tr('请先新建会话'), true)
     return
   }
   go('workspace')
+  if (files?.length && !references.add(files)) return
   $('prompt').value = [$('prompt').value, text].filter(Boolean).join('\n\n')
   $('prompt').focus()
   $('prompt').dispatchEvent(new Event('input'))
@@ -1484,7 +1487,7 @@ function enrich(article, m, s) {
   if (m.text && !m.localOnly && m.state !== 'running')
     bar.append(ico('BrainCircuit', tr('存为项目记忆'), () => memoryDialog(m.text)))
   if (m.role === 'user')
-    bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text)))
+    bar.append(ico('Pencil', tr('重新编辑'), () => insert(m.text, m.files)))
   if (m.state !== 'running')
     bar.append(ico('GitBranch', tr('从这里创建分支'), () => newSession(s, m.id)))
   if (['paused', 'failed', 'interrupted'].includes(m.state)) {
@@ -1492,7 +1495,7 @@ function enrich(article, m, s) {
     if ((!m.resumeLocalId || m.resumeLocalId===s.localId) && m.resumeText && s.messages.at(-1) === m && (!m.resumeProvider || m.resumeProvider === s.provider))
       bar.append(button(tr('接着写'), () => insert(tr('继续'))))
     if (m.state!=='paused' && prev?.role === 'user')
-      bar.append(button(tr('载入重试'), () => insert(prev.text)))
+      bar.append(button(tr('载入重试'), () => insert(prev.text, prev.files)))
   }
   article.append(bar)
 }
@@ -1729,8 +1732,13 @@ function go(next) {
 }
 
 const current = () => state?.sessions.find((s) => s.id === selected)
+const references = fileReferences({
+  input: $('prompt'), el, ico, button, invoke, toast,
+  onChange: () => { $('send').disabled = !canSend(current()) },
+})
 function render() {
   const now = current()
+  references.sync(now)
   const pill = $('engine-pill')
   const chat = view === 'workspace' && now
   const target = state.preferred
@@ -1796,7 +1804,7 @@ function canSend(session) {
     )
   return (
     !!session &&
-    !!$('prompt').value.trim() &&
+    !!($('prompt').value.trim() || references.files.length) &&
     (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember || !!(session.policy!=='chat' && (projectCheck($('prompt').value) || githubIntent($('prompt').value,session.github))) ||
@@ -1850,11 +1858,15 @@ function renderWork(session) {
         el('div', 'message-head', message.role === 'user' ? tr('你') : 'Ascend'),
       )
       const body = el('div', 'message-body')
+      if (message.role === 'user' && message.files?.length)
+        article.append(references.row(message.files))
       if (message.role === 'assistant')
         renderAnswer(body, displayText(message.text), message, session)
       else
         body.textContent = displayText(message.text)
       article.append(body)
+      const read=readList(message,el,button,dock.show)
+      if(read)article.append(read)
       for (const tool of message.tools ?? []) {
         const details = el('details', 'tool')
         details.dataset.key = tool.id
@@ -2885,15 +2897,17 @@ $('chat-form').onsubmit = async (e) => {
   e.preventDefault()
   const text = $('prompt').value.trim(),
     id = selected
-  if (!text || $('send').disabled) return
+  if ($('send').disabled || !canSend(current())) return
+  const session = current(), files = references.files
+  references.clear()
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
   const enqueue=state.running===id
   const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
-    ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
-    : await invoke('run',{id,text,english})
+    ? await invoke('queuePrompt',{id,text,files,action:'add',turn:session.messages.at(-1)?.id})
+    : await invoke('run',{id,text,files,english})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
@@ -2901,6 +2915,7 @@ $('chat-form').onsubmit = async (e) => {
       .find((s) => s.id === id)
       ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
+    references.restore(session, files)
     localStorage.setItem('draft:' + id, text)
     if (selected === id) $('prompt').value = text
   }
@@ -3043,7 +3058,7 @@ $('content-attach').onclick = () => {
 }
 
 const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,coloredPatch,confirmAction,
-  testTool,serverLabel,getState:()=>state,current})
+  testTool,serverLabel,getState:()=>state,current,references})
 setupCatalog({$, root, el, button, toast, invoke})
 const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
