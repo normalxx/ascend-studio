@@ -1,3 +1,4 @@
+import {InferenceQueue} from './inference-queue.mjs'
 import { createInterface } from 'node:readline'
 import { createWriteStream } from 'node:fs'
 import { ownedProcess } from '../core/process.mjs'
@@ -58,7 +59,7 @@ export class Qwen4Worker {
     this.file = file
     this.options = options
     this.logFile = logFile
-    this.queue = Promise.resolve()
+    this.queue = new InferenceQueue()
   }
 
   async start(path, requested, gpu, sample) {
@@ -145,7 +146,7 @@ export class Qwen4Worker {
 
   generate(request, {signal, onText, onToken} = {}) {
     const line = requestLine(request,this.context)
-    const run = this.queue.then(async () => {
+    return this.queue.run(signal,async () => {
       signal?.throwIfAborted()
       if (this.closing || !this.job) throw Error('Qwen4 runtime is unavailable')
       await this.rebalance()
@@ -189,6 +190,7 @@ export class Qwen4Worker {
         // Never let an unfinished response leak into the next request.
         if (!terminal) {
           this.closing = true
+          this.queue.close()
           this.job.child.kill()
         }
         clearTimeout(idle)
@@ -196,12 +198,11 @@ export class Qwen4Worker {
         signal?.removeEventListener('abort',abort)
       }
     })
-    this.queue = run.catch(()=>{})
-    return run
   }
 
   async close() {
     this.closing = true
+    this.queue.close()
     if (this.job) await this.job.close()
   }
 }

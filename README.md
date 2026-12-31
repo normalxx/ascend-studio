@@ -6,17 +6,15 @@ Ascend Studio is a desktop coding agent. Pick a folder, describe a change and re
 
 ## Install on Windows
 
-[**Download Ascend Studio 0.13.0-fly.6 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
+[**Download Ascend Studio 0.14.0-fly.1 for Windows x64 (.exe)**](https://github.com/normalxx/ascend-studio/releases/download/v0.14.0-fly.1/Ascend-Studio-0.14.0-fly.1-Setup-x64.exe) · [SHA-256](https://github.com/normalxx/ascend-studio/releases/download/v0.14.0-fly.1/Ascend-Studio-0.14.0-fly.1-Setup-x64.exe.sha256)
 
 In a chat, choose [Desktop](docs/windows-desktop.md) to guide or control one Windows window with a local model. **Use pixels** tracks text, colored dots and common objects locally. Check the highlight before approving a click. **Live voice** keeps listening across requests until you stop it. Speech cannot approve actions.
 
-The Windows installer includes direct GGUF and, on compatible hardware, NVFP4 with DFlash2. Studio sizes the context using free VRAM at load time. The Qwen4 pack shares GPU memory between INT8 KV and cached experts as the workload changes. This preview also includes the [Vulkan worker](docs/local-inference.md), per-chat access controls and read-only GitHub tools. See [hardware checks and limits](docs/verification.md).
+**One Windows x64 installer** includes CUDA, ROCm/HIP for gfx1151, Vulkan, OpenCL and CPU (AVX2). In **Models & API**, import or download a model and leave **Inference device** on **Auto**. Studio checks the model and available memory each time you load it. If a backend fails to start, Studio tries a compatible local alternative. Check the active device and context in model settings. See the [Windows setup and hardware checks](https://github.com/normalxx/ascend-studio/blob/v0.14.0-fly.1/docs/windows-unified.md).
 
-Run the installer and open **Ascend Studio** from Start. This unsigned preview installs
-for your Windows account and includes the CUDA and Vulkan backends, Qwen4 DFlash2
-worker, MTP converter, desktop tools and local semantic encoder. Language model
-weights download separately. You can also connect a model API immediately.
-Check the download against the published SHA-256 before running it.
+Direct GGUF loading works without an optional draft. Compatible NVIDIA systems can also use the Qwen4 NVFP4 pack with DFlash2, INT8 KV and dynamic expert placement. The installer includes the MTP converter, desktop tools and local semantic encoder. Download language model weights separately or connect a model API.
+
+This per-user preview is unsigned. Check the SHA-256 before running the installer, then start **Ascend Studio** from the Start menu.
 
 ![English workspace with a Markdown inventory report](docs/en/workspace.png)
 
@@ -48,6 +46,14 @@ For a source preview, check out its branch before running `npm ci`. Install .NET
 | Installed CLI | Studio requests approval each turn, sends text to the client and displays its answer. **Disconnect** leaves the client signed in. |
 
 The repository includes Studio and its native graph worker source. The build uses a pinned llama.cpp revision. The specialized CUDA, streamed Vulkan and DFlash2 runtimes, model weights and credentials are separate. You can connect a local API without a native build. See [runtime notes](docs/runtime.md).
+
+### Local API from source
+
+Build a graph worker once with `node scripts/build-graph.mjs cuda` or replace
+`cuda` with `vulkan`, `metal` or `cpu`. Run `node scripts/serve.mjs --list` to
+check available devices. Start the [loopback API](docs/local-inference.md)
+with `node scripts/serve.mjs --model path/to/chat.gguf`. The printed base URL
+works with Chat Completions and Responses clients.
 
 ### CLI accounts
 

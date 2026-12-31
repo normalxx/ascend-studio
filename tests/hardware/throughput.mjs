@@ -12,7 +12,7 @@ import {readModelProfile} from '../../src/models/gguf.mjs'
 const file = process.argv[2] || process.env.ASCEND_GGUF
 if (!file) throw Error('Pass a local chat GGUF or set ASCEND_GGUF')
 const profile = await readModelProfile(resolve(file))
-const backend = process.platform === 'darwin' ? 'metal' : 'vulkan'
+const backend = process.env.ASCEND_BACKEND || (process.platform === 'darwin' ? 'metal' : 'vulkan')
 const runtime = process.env.ASCEND_GRAPH_RUNTIME || resolve(import.meta.dirname,'../../runtime')
 const context = 8192
 const body = JSON.stringify({model:'ascend-local',temperature:0,max_tokens:384,stream:true,
@@ -41,7 +41,7 @@ async function sample(engine) {
   const total = performance.now()-start
   assert.ok(done && first>0 && first<=total,'Missing content or incomplete stream')
   assert.equal(finish,'stop','The reply must finish naturally')
-  assert.match(answer,/B[+‐\s-]*tree/i)
+  assert.match(answer,/B[+\p{Pd}\s]*tree/iu)
   assert.match(answer,/index|keys|lookup|nodes|records|disk|rows/i)
   assert.ok(timings?.prompt_n>0 && timings.predicted_n>40 && timings.predicted_per_second>0)
   assert.equal(timings.cache_n,0)
@@ -65,9 +65,9 @@ try {
       assert.equal(engine.executionPath,'ascend-graph-'+backend)
       assert.equal(engine.device,device)
       layers ??= engine.tuning.layers
-      assert.ok(layers>0 && layers===engine.tuning.layers,'GPU placement changed')
+      assert.ok((backend==='cpu'?layers===0:layers>0) && layers===engine.tuning.layers,'Device placement changed')
       for (let i=0;i<attempts;i++) {
-        const row = {run:results.length+1,device,gpu:engine.tuning.gpu,layers,context,
+        const row = {run:results.length+1,backend,device,gpu:engine.tuning.gpu,layers,experts:engine.tuning.experts,context:engine.context,
           load_ms:i===0 ? load : null,...await sample(engine)}
         results.push(row)
         console.log(JSON.stringify(row))
@@ -75,7 +75,7 @@ try {
     } finally { await core.close() }
   }
   const median = key=>results.map(key).sort((a,b)=>a-b)[1]
-  console.log(JSON.stringify({device,layers,median_decode_tps:median(o=>o.timings.predicted_per_second),
+  console.log(JSON.stringify({backend,device,layers,median_decode_tps:median(o=>o.timings.predicted_per_second),
     median_first_ms:median(o=>o.first_ms),median_total_ms:median(o=>o.total_ms)}))
 } finally {
   await rm(state,{recursive:true,force:true,maxRetries:3})

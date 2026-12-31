@@ -2,6 +2,12 @@ import {openChrome} from '../platform/chrome.mjs'
 import {projectCheckRun} from '../tools/project-check.mjs'
 import {githubIntent,forbidsNetwork,localInference,projectCheck} from '../core/intent.mjs'
 import {githubRun,verifyGithub,repoAccess} from '../tools/github.mjs'
+import {inspectImage} from '../models/image-input.mjs'
+import {currentPageImage} from '../core/image-intent.mjs'
+import {pickPicture,takePicture,pictureChunk} from './picture.mjs'
+import {photoOptions,resolvePhoto,remotePhotoRun} from './remote-picture.mjs'
+import {photoAvailable,photoModel,photoRun} from '../models/photo-reader.mjs'
+import {photoTarget} from '../core/photo-target.mjs'
 import { inspectMtp } from '../models/mtp.mjs'
 import { ModelDownloads } from './downloads.mjs'
 import { platform } from '../platform/index.mjs'
@@ -48,10 +54,12 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { modelLimits } from '../models/model-settings.mjs'
 import {GraphCache,snapshotKey} from '../models/graph-cache.mjs'
 import {recordCache} from '../core/cache.mjs'
+import {compareDevices} from '../models/device-comparison.mjs'
 import { AscendCore } from '../models/engine.mjs'
+import {addProjector,projectorChoices,withProjector} from './vision-files.mjs'
 import { inspectModels, modelGroup, readModelProfile, reconcileModels } from '../models/gguf.mjs'
 import { browserEntry, openCodex } from '../agents/clients/adapters.mjs'
-import {matchingGGUF} from '../models/qwen4-device.mjs'
+import {matchingGGUF,uniqueMain} from '../models/qwen4-device.mjs'
 import {packFamily} from '../models/qwen4-pack.mjs'
 import {DesktopSession,openBridge} from '../tools/desktop.mjs'
 import {BrowserSessions} from '../tools/browser-sessions.mjs'
@@ -63,6 +71,12 @@ const runtime =
   process.env.ASCEND_RUNTIME_ROOT ??
   join(app.isPackaged ? process.resourcesPath : projectRoot, 'runtime')
 const encoder = createEncoder(runtime)
+const photoDir=join(runtime,'vision')
+const localPhotoModel=photoAvailable(photoDir)?photoModel:null
+function pictureEngine(s){
+  return photoTarget(s,s.provider==='local'?localSlots(s).local:null,localPhotoModel,
+    !localPhotoModel&&photoOptions(s,data.connections,runtime).length>0)
+}
 const home = app.isPackaged ? dirname(process.execPath) : projectRoot
 const preferred = platform.dataDirectory(home, app)
 const statePath = resolve(process.env.ASCEND_STUDIO_STATE ?? preferred)
@@ -93,6 +107,7 @@ let data,
   snapshots,
   activeRun,
   oauthClient,
+  comparison, recommendation,
   operation = null,
   quit = false,
   persistQueue = Promise.resolve()
@@ -114,12 +129,13 @@ const downloads = new ModelDownloads({
   cacheRoot:statePath,
   packed: () => !!platform.qwen4Host && existsSync(platform.qwen4Host(runtime)),
   directory: () => data.downloadDirectory || join(statePath, 'models'),
-  models: () => [...data.models, ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
-  register: (paths, draft) => draft ? registerDraft(paths[0]) : registerModels(paths),
+  models: () => [...data.models,...(data.visionFiles||[]), ...(data.qwen4Draft ? [{path:data.qwen4Draft}] : [])],
+  register: (paths, draft, vision) => vision ? registerVision(paths[0],vision)
+    : draft ? registerDraft(paths[0]) : registerModels(paths),
   broadcast,
 })
 function snapshot() {
-  const {downloadDirectory, qwen4Draft, clientFiles, githubAccount, ...visible} = data
+  const {downloadDirectory, qwen4Draft, visionFiles, clientFiles, githubAccount, ...visible} = data
   return {
     ...visible,
     github:githubAccount ? {repo:githubAccount.repo,login:githubAccount.login} : null,
@@ -134,6 +150,7 @@ function snapshot() {
     clients: clients(runtime),
     engine: engine.active,
     helper: helperEngine.active,
+    localPhotoModel,
     loading: operation !== null,
     running: activeRun?.session.id ?? null,
     canSwitch:!!activeRun?.client?.canSwitch?.(),
@@ -156,8 +173,17 @@ async function save() {
 }
 const sessionFor = (id) => data.sessions.find((session) => session.id === id)
 const modelFor = (id) => data.models.find((model) => model.id === id)
+function registerVision(path,source){
+  return updateDraft(async()=>{
+    const id=await addProjector(data.visionFiles??=[],path,source)
+    await save()
+    return id
+  })
+}
+
 function launchProfile(model, backend) {
-  if (!platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
+  if(model?.visionId)return withProjector(data.visionFiles??[],model)
+  if (model?.device || !platform.mtpConverter || !['cuda','auto'].includes(backend) || model?.family !== 'qwen4' || !data.enableDraft || !data.qwen4Draft)
     return model
   return {...model, mtp:data.qwen4Draft}
 }
@@ -411,6 +437,11 @@ async function openRun(session, question, target, english) {
     if (run === activeRun) updateSession(session, run.message, event)
   }
   const request = (r) => (run.cancelled ? false : ask(session, r))
+  if(run.externalPhoto)return remotePhotoRun({
+    image:run.image,question,notify,ask:request,runtime,directory:statePath,storage:safeStorage,english,
+    resolve:()=>resolvePhoto(session,data.connections,runtime,run.externalPhoto,question),
+  })
+  if(run.photoReader)return photoRun({dir:photoDir,image:run.image,question,notify})
   if (target?.kind==='script') return projectCheckRun({question,runtime,workspace:session.workspace,
     notify,ask:request,access:run.access,offline:session.offline,policy:session.policy})
   if (target) {
@@ -423,7 +454,7 @@ async function openRun(session, question, target, english) {
   }
   const pool = [],
     warnings = []
-  const ids = [
+  const ids = run.visual ? ['local'] : [
     session.provider,
     ...(standalone(question) &&
     ['auto', 'build'].includes(session.policy) &&
@@ -436,7 +467,7 @@ async function openRun(session, question, target, english) {
         : []),
   ]
   const offline = session.offline===true || forbidsNetwork(question)
-  const localOnly = offline || session.location==='local' || localInference(question)
+  const localOnly = run.visual || offline || session.location==='local' || localInference(question)
   const backup=!ids.includes('local') && !!localSlots(session).local
   if (backup) ids.push('local')
   const cacheScope=JSON.stringify([scopeKey(session.workspace),run.access,session.policy,offline,
@@ -500,7 +531,7 @@ async function openRun(session, question, target, english) {
     warnings.push('按本轮限制使用本机模型。')
   }
   return openUnified({
-    access:run.access,localOnly,offline,standby,
+    access:run.access,localOnly,offline,standby,image:run.image,english,
     browserSession:(row,cwd)=>browsers.use(session.id,row,cwd),
     testPreview,
     pool,
@@ -1073,6 +1104,15 @@ const actions = {
     )
     return true
   },
+  pictureChunk({id,token,close}){
+    const s=getSession(id)
+    return pictureChunk(id,pictureEngine(s),token,close)
+  },
+  checkPicture({id,picture}){
+    const s=getSession(id)
+    const spec=inspectImage(takePicture(pictureEngine(s),picture))
+    return {...spec,choices:photoOptions(s,data.connections,runtime)}
+  },
   async attachment({ id, skill }) {
     const s = getSession(id)
     const picked = await dialog.showOpenDialog(win, {
@@ -1081,6 +1121,8 @@ const actions = {
       filters: skill ? [{ name: 'Skill', extensions: ['md'] }] : undefined,
     })
     if (picked.canceled) return null
+    if(!skill&&picked.filePaths.some(path=>/\.(?:png|jpe?g)$/i.test(path)))
+      return pickPicture(pictureEngine(s),picked.filePaths,id)
     const content = []
     for (const file of picked.filePaths) {
       if (skill && basename(file).toLowerCase() !== 'skill.md')
@@ -1131,6 +1173,18 @@ const actions = {
   },
   downloadModel: args => downloads.start(args),
   pauseDownload: () => downloads.pause(),
+  async importVision({id}){
+    const model=modelFor(id)
+    if(!model)throw Error('请重新选择模型。')
+    const result=await dialog.showOpenDialog(win,{
+      properties:['openFile'],filters:[{name:'Qwen3.5 mmproj GGUF',extensions:['gguf']}],
+    })
+    if(result.canceled)return
+    const profile=await readModelProfile(model.path)
+    const path=result.filePaths[0]
+    const selected=await registerVision(path,{vision:profile.embedding})
+    return {selected,choices:projectorChoices(data.visionFiles,profile)}
+  },
   async importDraft() {
     const result = await dialog.showOpenDialog(win, {
       properties:['openFile'], filters:[{name:'Qwen4 MTP GGUF',extensions:['gguf']}],
@@ -1161,7 +1215,39 @@ const actions = {
     const entries = await readdir(folder,{withFileTypes:true})
     return registerModels(entries.filter(e=>e.isFile() && e.name.toLowerCase()!=='experts.ascend').map(e=>join(folder,e.name)))
   },
-  async saveLimits({id, local, context, max, autoContinue, effort, placement}) {
+  async compareDevices({id,context}) {
+    idle()
+    const model=modelFor(id)
+    if(quit||!model||engine.active||helperEngine.active)throw Error('请先卸载本地模型再测速。')
+    operation='compare'
+    recommendation=null
+    const controller=new AbortController()
+    const {signal}=controller
+    const task=(async()=>{
+      await draftChange
+      signal.throwIfAborted()
+      const profile=await readModelProfile(model.path)
+      const result=await compareDevices({runtime,state:statePath,profile,context,
+        devices:await engine.devices(),signal,
+        report:step=>broadcast({type:'engine:compare',id,...step})})
+      signal.throwIfAborted()
+      if(!result.choice)return {rows:result.rows}
+      const receipt=randomUUID()
+      recommendation={id,identity:profile.identity,receipt,choice:result.choice}
+      return {rows:result.rows,receipt,preferred:result.choice.backend+'/'+result.choice.device}
+    })()
+    comparison={controller,task}
+    broadcast({type:'studio:state',data:snapshot()})
+    try{return await task}
+    catch(error){if(!signal.aborted)throw error;return {cancelled:true}}
+    finally{
+      comparison=null
+      operation=null
+      broadcast({type:'studio:state',data:snapshot()})
+    }
+  },
+  cancelComparison(){comparison?.controller.abort()},
+  async saveLimits({id, local, context, max, autoContinue, effort, placement, calibration, visionId}) {
     await draftChange
     idle()
     const row = local ? modelFor(id) : data.connections.find(c=>c.id===id)
@@ -1176,7 +1262,14 @@ const actions = {
         const choice = placement ?? row.placement ?? 'auto'
         if (typeof choice !== 'string' || choice.length>64) throw Error('所选推理设备不可用。')
         const [backend,device] = choice.split('/')
-        const changed = choice !== (row.placement ?? 'auto')
+        const nextVision=visionId===undefined?row.visionId:visionId
+        if(nextVision!=null&&(typeof nextVision!=='string'||nextVision.length>64))throw Error('请重新选择视觉权重。')
+        if(nextVision)withProjector(data.visionFiles??[],{visionId:nextVision},profile)
+        if(nextVision&&backend==='openvino')throw Error('请使用支持视觉的推理设备。')
+        const changed = choice !== (row.placement ?? 'auto') || (nextVision||'')!==(row.visionId||'')
+        if(calibration!=null && (!recommendation || recommendation.receipt!==calibration ||
+          id!==recommendation.id || choice!=='auto'||recommendation.choice.context!==context ||
+          recommendation.identity!==profile.identity))throw Error('测速结果已失效，请重新测速。')
         if (changed && choice !== 'auto') {
           const devices = await engine.devices()
           if (!devices.some(d=>d.names.length && (choice === d.backend ||
@@ -1186,9 +1279,13 @@ const actions = {
         }
         if (runner && (changed || context !== runner.active.context)) {
           broadcast({type:'studio:state',data:snapshot()})
-          const launch = launchProfile({...row,device},backend)
+          const launch = launchProfile({...row,visionId:nextVision,device},backend)
           await runner.switchModel(launch,backend,context,row)
         }
+        if(calibration!=null)row.calibration=recommendation.choice
+        else if(calibration===null||row.calibration?.context!==context)delete row.calibration
+        if(nextVision)row.visionId=nextVision
+        else delete row.visionId
         row.placement=choice
         row.limits=settings
       } else {
@@ -1204,7 +1301,10 @@ const actions = {
   async modelProfile({ id }) {
     const model = modelFor(id)
     if (!model) throw new Error('模型已删除。')
-    return readModelProfile(model.path)
+    const profile=await readModelProfile(model.path)
+    if(profile.architecture==='qwen35'&&profile.embedding&&!profile.experts&&!profile.draft)
+      profile.projectors=projectorChoices(data.visionFiles??[],profile)
+    return profile
   },
   async removeModel({ id }) {
     if (
@@ -1239,6 +1339,7 @@ const actions = {
     ) {
       throw new Error('检查模型、后端或上下文配置。')
     }
+    const requestedId=id
     if (model.family===packFamily && backend==='auto' && (!model.placement || model.placement==='auto')) {
       const gpu=await platform.cudaMemory?.()
       idle()
@@ -1251,20 +1352,32 @@ const actions = {
     if (backend==='auto' && model.placement) [backend,device] = model.placement.split('/')
     if (backend!=='auto' && !platform.backends.includes(backend)) throw Error('所选推理设备不可用。')
     const launch = launchProfile({...model,device},backend)
+    // A packed model cannot be executed by a GGUF worker. Only allow a
+    // single known, unpinned main model outside the other running slot.
+    const spare=model.family===packFamily && backend==='auto' && uniqueMain(data.models)
+    const occupied=helper ? engine.active && data.selectedModel : helperEngine.active && data.helperId
+    if(spare && spare.id!==occupied && (!spare.placement || spare.placement==='auto') && !spare.visionId)
+      launch.ggufFallback={path:spare.path,label:spare.label}
+    const switchTo=async(runner,priorId)=>{
+      const loaded=await runner.switchModel(launch,backend,context,modelFor(priorId))
+      if(loaded.selection?.fromPack)id=spare.id
+      if(id!==requestedId)
+        loaded.selection={...loaded.selection,fallback:true,fromPack:true}
+    }
     operation = 'switch'
     broadcast({ type: 'studio:state', data: snapshot() })
     try {
       if (helper) {
         if (engine.active && data.selectedModel === id)
           throw Error('请选择另一份模型作为协作模型。')
-        await helperEngine.switchModel(launch, backend, context, modelFor(data.helperId))
+        await switchTo(helperEngine,data.helperId)
         data.helperId = id
         await save()
         return snapshot()
       }
       if (helperEngine.active && data.helperId === id)
         throw Error('请先停止该模型的协作实例。')
-      await engine.switchModel(launch, backend, context, modelFor(data.selectedModel))
+      await switchTo(engine,data.selectedModel)
       if (!keepDefault) {
         data.preferred = 'local'
         data.defaultLocalId = id
@@ -1362,7 +1475,7 @@ const actions = {
     await save()
     return true
   },
-  async run({ id, text, english=false }, queuedId) {
+  async run({ id, text, english=false, files, picture }, queuedId) {
     const session = sessionFor(id)
     if (
       !session ||
@@ -1371,11 +1484,20 @@ const actions = {
       text.length > 200000
     )
       throw new Error('输入有效的任务。')
+    const worker=picture!==undefined&&pictureEngine(session)
+    const image=picture===undefined?undefined:takePicture(worker,picture,queuedId)
+    const externalPhoto=image&&picture.reader
+    if(image&&worker.requiresExternal&&!externalPhoto)throw Error('请选择图片分析模型。')
+    if(externalPhoto&&files?.length)throw Error('请分开发送图片和文本附件。')
+    const targetPhoto=externalPhoto&&resolvePhoto(session,data.connections,runtime,externalPhoto,text)
+    const photoReader=image&&!externalPhoto&&worker.photoReader
+    if(photoReader&&text.length>7000)throw Error('请简短描述图片问题，分开发送较长的文本附件。')
+    const visual=!!image || (session.provider==='local' && currentPageImage(text))
     if (!queuedId && session.queue?.length) session.queuePaused=true
-    const remember = memoryCommand(text)
-    const target=!remember && session.policy!=='chat' &&
+    const remember = !visual && memoryCommand(text)
+    const target=!visual && !remember && session.policy!=='chat' &&
       (projectCheck(text)?{kind:'script'}:githubIntent(text,session.github))
-    const needModel=!remember && !target
+    const needModel=!remember && !target && !photoReader && !externalPhoto
     if (needModel && session.provider==='disconnected') throw Error('请先选择模型。')
     if (
       needModel &&
@@ -1462,7 +1584,13 @@ const actions = {
       if (!script && session.messages.length===2)
         session.title=['GitHub',target.repo,target.num?'#'+target.num:target.ref].filter(Boolean).join(' · ')
     }
-    const run = {session,message,access:queuedId && session.access==='full'?'default':session.access}
+    if(visual){
+      session.messages.at(-2).localOnly=true
+      Object.assign(message,{localOnly:true,privateContext:true})
+    }
+    if(photoReader)Object.assign(message,{model:photoReader,providerId:'local'})
+    if(targetPhoto)Object.assign(message,{model:targetPhoto.label,providerId:targetPhoto.row.id})
+    const run = {session,message,image,visual,photoReader,externalPhoto,access:queuedId && session.access==='full'?'default':session.access}
     if (session.access==='full') session.access='default'
     activeRun = run
     try {
@@ -1805,12 +1933,14 @@ async function startDesktop() {
     quit = true
     closeDesktop()
     encoder.close()
+    comparison?.controller.abort()
     for (const pending of approvals.values()) pending.finish(false)
     const run = activeRun
     Promise.allSettled([
       downloads.pause(),
       browsers.close(),
       draftChange,
+      comparison?.task,
       run?.client?.close(),
       helperEngine.close(),
       oauthClient?.close(),

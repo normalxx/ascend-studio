@@ -1,8 +1,204 @@
 # Preview verification · 预览版验证
 
-The first section covers the 0.13.0-fly.6 Windows preview. The original 0.13 graph tests follow below. Bring your own local
+For the unified Windows installer, see [installed build checks](windows-unified.md#installed-build-checks).
+
+Windows 统一安装包请查看[安装与验证说明](windows-unified.md#中文说明)。
+
+These worker checks precede the earlier Windows preview and graph results. Bring your own local
 models and run the [native acceptance tests](local-inference.md) before
 relying on a new device or quantization.
+
+See [the 1.2.0 comparison](gguf-verification.md) for the newer GGUF runtime,
+including split mixture-of-experts weights. The historical graph tables below
+used llama.cpp revision `3cf03257`. The specialized worker has a separate build.
+
+## Device sampling and local inference checks
+
+These measurements use Windows x64, a Core Ultra 7 251HX, 32 GiB RAM and a
+GeForce RTX 5060 Ti with 8 GiB. They describe this host only. Do not compare
+the GGUF and specialized model tables as if they used the same weights.
+
+### Greedy token selection
+
+Run `node tests/hardware/sampling.mjs <model.gguf>` with `ASCEND_BACKEND`
+and `ASCEND_DEVICE` set. The script interleaves host, device, device, host
+on fresh workers. Each leg warms the model, switches to stochastic sampling
+and back, then runs the same English explanation, Chinese refund checklist and
+JavaScript exercise. Context 8,192, temperature zero, no speculation, no prefix
+hit. The script rejects different text hashes, token counts, placement or a
+worker that never sampled on device. Rates are total output tokens divided
+by worker decode seconds across both legs per mode. They exclude model load,
+prefill, network and rendering.
+
+| Device | GGUF | Output tokens per mode | Host tok/s | Device tok/s |
+| --- | --- | ---: | ---: | ---: |
+| CUDA | Qwen3 0.6B Q8_0 | 642 | 383.33 | 402.29 |
+| CUDA | Qwen3.5 4B Q4_K_M | 890 | 112.53 | 115.50 |
+| CUDA | Qwen3.5 9B Q4_K_M | 756 | 70.27 | 71.56 |
+| Vulkan | Qwen3 0.6B Q8_0 | 646 | 374.59 | 306.82 |
+| Vulkan | Qwen3.5 4B Q4_K_M | 866 | 107.88 | 98.84 |
+| Vulkan | Qwen3.5 9B Q4_K_M | 798 | 66.54 | 63.17 |
+
+Full-offload CUDA uses device greedy selection by default. Partial offload,
+stochastic requests and other backends retain host selection. To compare,
+set `ASCEND_GRAPH_SAMPLING=host` or `backend` before loading the worker.
+A second CUDA 4B pair after changing the defaults measured 111.15 vs 114.09.
+Agreement within one backend does not imply identical generations across GPUs.
+
+Run `node tests/hardware/snapshots.mjs <model.gguf>` to compare restored
+and cold follow-ups across new processes. CUDA and Vulkan 4B both restored
+400/401 prompt tokens, answered the follow-up correctly and recovered from a
+corrupted encrypted checkpoint. The Vulkan 0.6B control missed the arithmetic
+assertion (72 instead of 92) with both 362/408 restored and zero restored.
+It is not a passing correctness result.
+
+### Independent server comparison
+
+An unmodified llama.cpp server was built separately from the same pinned
+source archive using MSVC, CUDA, SM 120 and release flags on this host. Run
+`tests/hardware/compare.mjs` with the GGUF path and the absolute path of a
+trusted binary in `ASCEND_STOCK_SERVER`. Set `ASCEND_GRAPH_LOOKAHEAD=0` to
+reproduce this baseline. Run with `ASCEND_COMPARE_ROTATION`
+set to 0, 1 and 2 to rotate the order of the three modes. No model or binary
+is included. The server must support the listed switches.
+
+Both sides used one slot, context 8,192, batch 512, microbatch 256,
+greedy sampling and the same serialized Qwen prompt. We disabled prefix
+reuse, prompt checkpoints and speculation. The server's default checkpoint
+split had changed two generations in an earlier run, which failed the
+comparison. Each mode ran the three prompts twice per rotation after a
+warm-up. All 162 measured replies matched within their model and prompt
+in the controlled run. The test checks input counts, offload, completion
+and output hashes. Native counts can differ by the stop token.
+
+| Model | Visible tokens per mode | Server host sampling | Server device sampling | Studio CUDA |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B Q8_0 | 1,926 | 291.91 | 358.36 | 379.72 |
+| Qwen3.5 4B Q4_K_M | 2,670 | 99.47 | 111.04 | 112.81 |
+| Qwen3.5 9B Q4_K_M | 2,268 | 64.88 | 69.40 | 70.18 |
+
+Values are visible tokens per wall second, measured from HTTP request to
+stream completion and excluding model load. The server uses its completion
+route with preformatted input. Studio uses Chat Completions including prompt
+formatting. Differences from the device-sampling server on 4B and 9B are
+small. These measurements cover short, warm, single-user requests only.
+
+### Automatic placement in the desktop
+
+Windows Electron, the same machine and Qwen3.5-4B Q4_K_M, context 8,192.
+After a cancelled run, all five devices passed a 192-token prompt and two
+identical 49-token answers. The numbers include prompt processing and the
+worker round trip, exclude load time and do not use prefix hits or speculative
+decoding. They measure one small extraction task.
+
+| Device | Output tokens per second |
+| --- | ---: |
+| CUDA, discrete | 100.4 |
+| Vulkan, discrete | 89.9 |
+| CPU | 8.1 |
+| Vulkan, integrated | 5.6 |
+| OpenCL, integrated | 2.0 |
+
+Saving chose the CUDA worker on the next launch. The test confirmed the
+actual device ID and unloaded the model. It also checked that cancellation
+did not persist a choice and that the backend rejected a forged receipt.
+
+### Verified continuation comparison
+
+The following run uses the same host, stock source revision, 8,192-token
+context, GPU placement, greedy sampling, HTTP timing and cache controls as
+above. Run `tests/hardware/compare.mjs` without extra arguments for short
+writing and coding prompts. Add `--records` for 24 billing records or
+`--holdout` for two more transformations, JavaScript edits and Chinese stock
+data. Add `--revisions` to exercise variable-length edits and renames.
+These last three suites compare with the stock server using device
+sampling, both alone and with `ngram-simple` at N=4, M=8 and minimum hits 1.
+Each suite ran in forward and reverse order with a warm-up per load. This
+table uses **visible tokens per wall second** including prompt processing,
+excluding model load. Each row compares the same text with the same token
+denominator, ignoring the server's extra stop token.
+
+| Qwen3.5 Q4_K_M | Task | Input → output per request | Stock device | Stock ngram | Studio CUDA |
+| --- | --- | --- | ---: | ---: | ---: |
+| 4B | Short prompts | 33→134, 31→107, 34→204 | 111.13 | — | 112.53 |
+| 9B | Short prompts | 33→155, 31→76, 34→147 | 69.46 | — | 70.48 |
+| 4B | Code + stock | 413→372, 303→256 | 109.49 | 141.59 | 404.58 |
+| 9B | Code + stock | 413→372, 303→256 | 68.68 | 109.99 | 263.75 |
+| 4B | Records | 639→588 | 109.71 | 132.52 | 491.11 |
+| 9B | Records | 639→588 | 68.98 | 103.10 | 307.16 |
+| 4B | Variable edits | 405→368, 186→141 | 108.89 | 141.67 | 360.84 |
+| 9B | Variable edits | 405→368, 186→141 | 68.53 | 109.37 | 241.39 |
+
+All 96 measured responses matched their corresponding prompt and model by
+SHA-256 and finished naturally. The transformation cases also checked every
+field or the requested source edit. The two ordinary prose tasks made **zero**
+proposals. A speed gain on repeated structure does not predict the rate for
+new prose or agent tool calls. First-token latency can increase. On the 4B
+records input the median was 172.0 ms in Studio and 167.7 ms with stock ngram.
+
+These cases are development regressions. The earlier implementation was
+slower than stock ngram on variable edits (131.30 and 82.11 tok/s). Tracking
+verified edit boundaries improved those cases but reduced the records result
+from 514.03 and 320.98 tok/s. Proposed tokens always pass through target
+verification. Batching can still change floating-point rounding, so test
+additional models and workloads before drawing broader conclusions.
+
+`tests/hardware/lookup.mjs <model.gguf> 0 auto auto 0` isolates the feature
+within Studio. The table shows two-run mean **native decode** tokens/s for
+the same records case with no prefix hit. Device numbers are local to the
+test machine. The graph planner chose different widths on the two GPU APIs
+for 9B because their reported memory budgets differed.
+
+| Device | Model | Off | On | Actual width |
+| --- | --- | ---: | ---: | ---: |
+| CUDA | 4B | 114.6 | 574.8 | 8 |
+| CUDA | 9B | 71.3 | 353.3 | 7 |
+| Vulkan, discrete | 4B | 105.0 | 261.5 | 8 |
+| Vulkan, discrete | 9B | 66.2 | 177.5 | 8 |
+| CPU | 4B | 11.6 | 33.3 | 3 |
+
+The standalone C++17 test `tests/native/continuation.cpp` replays fixed
+and generated edits, rejections, tiny budgets and disabled proposals. On
+Windows it passed under MSVC with checked iterators. In a developer shell
+use `cl /EHsc /MTd /std:c++17 tests/native/continuation.cpp`, then run
+`continuation.exe`. The test uses no GPU, external headers or weights.
+
+`tests/hardware/lookup-safety.mjs` exercised Chat Completions and Responses
+limits, cancellation during a stream, subsequent generation, session
+isolation and the tool and sampling opt-outs on CPU, CUDA and discrete Vulkan.
+A separate Windows OpenCL run loaded Qwen3 0.6B and Qwen3.5 4B on integrated
+Intel graphics with 29 and 33 layers offloaded, context 4,096. Both passed
+stream cancellation and recovery. An exact repeat reused 25 of 26 prompt
+tokens. A different session reused zero. No other OpenCL device was tested.
+
+The integrated device also ran `tests/hardware/throughput.mjs` three times
+per model and API, context 8,192 and a 33-token prompt. With 4B both produced
+the same 124 tokens (median 7.52 tok/s Vulkan, 2.60 OpenCL). On 0.6B the
+outputs differed (92 vs 99 tokens), so we exclude it from this comparison.
+
+### Specialized Qwen4 35B reference
+
+Three fresh loads of an existing local NVFP4 distribution with the optional
+DFlash2 worker, INT8 KV, draft window 8 and context 66,661. Use
+`tests/hardware/dflash2.mjs` with the external model, runtime and matching
+hashed prompts. No cache hits. Median load 12.71 s, excluded from rates.
+These results validate routing to that worker. The graph worker does not
+implement this specialized path.
+
+| Case | Prompt | Output in run order | Median tok/s | Phase |
+| --- | ---: | --- | ---: | --- |
+| Conversation | 38 | 925 / 900 / 1,016 | 105.31 | Decode |
+| Structured JSON | 98 | 7,230 in all runs | 263.48 | Decode |
+| Prose | 19 | 1,015 / 840 / 1,200 | 112.08 | Decode |
+| Chinese | 47 | 802 / 521 / 677 | 84.84 | Decode |
+| Long input | 16,676 | 32 | 8,030.05 | Prefill |
+| Long input | 66,617 | 1 | 8,887.60 | Prefill |
+
+The structured output passed the fixed token hash and all 200 record checks
+three times. The final prose run hit its output limit. The two prefill cases
+intentionally cap generation. Free-form generations vary even with a fixed
+seed, so these data alone establish neither quality parity nor a speedup over
+another engine.
 
 ## Windows 0.13.0-fly.6
 
@@ -168,6 +364,8 @@ the 35B setup uses host memory and can have a long first-token delay.
   version checks do not establish quota or model availability.
 
 ## 中文摘要
+
+本轮同题测试中，Qwen3.5 4B、9B 在普通三题上的 CUDA 端到端吞吐分别为 112.53 和 70.48 tok/s，代码与库存转换为 404.58 和 263.75，批量账单替换为 491.11 和 307.16，变长改写为 360.84 和 241.39。四组数据都包含预填充和 HTTP 收发，不含模型加载。对照使用相同版本的原生服务，逐条核对输入和输出。批量替换具有高度重复结构，不能据此估计普通问答、随机采样、工具调用或其他机器的性能。
 
 本轮在 Windows x64 上验证源码候选版。表中列出物理 GPU、实际卸载到显卡的层数和会话隔离结果。
 Qwen4 以分片 GGUF 直接运行，7 层放入独显，其他部分仍使用主机内存。4B、9B 和 35B 均验证了

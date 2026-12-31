@@ -3,6 +3,8 @@ import { lookup, learn } from '../core/memory.mjs'
 import { develop, projectIntent } from './collaboration/integration.mjs'
 import { cloudText } from './clients/cloud-worker.mjs'
 import { join } from 'node:path'
+import {inspectVisual} from './visual-inspection.mjs'
+import {currentPageImage} from '../core/image-intent.mjs'
 import { openStudio } from './studio-agent.mjs'
 import { apiRelay } from '../models/connections.mjs'
 import { createGateway } from '../models/gateway.mjs'
@@ -27,6 +29,7 @@ export function member({ id, profile, key, active, limits, sessionId, preference
     local: profile?.local ?? true,
     protocol: profile?.protocol ?? 'chat',
     builtin: !!active,
+    vision:!profile && active?.tuning?.vision===true,
     tokenizer: !profile ? active.endpoint : null,
     modelId: profile?.model ?? 'ascend-local',
     async connect(phase, report, meter, transport) {
@@ -554,6 +557,23 @@ export function openUnified(o) {
     )
   }
   async function run(input) {
+    const question=o.question??input
+    const shot=!o.image && primary?.builtin && currentPageImage(question)
+    if(o.image||shot){
+      flow.privateContext=true
+      flow.location='local'
+      flow.permissions=shot?'research':'chat'
+      flow.models=[primary.model]
+      publish()
+      try{
+        const out=await inspectVisual(o,primary,question,signal,charge)
+        flow.phase=out.status
+        return out
+      }catch(error){
+        flow.phase=signal.aborted?'interrupted':'failed'
+        throw error
+      }finally{publish()}
+    }
     const output = await execute(input)
     if (
       !primary.account && o.autoMemory === true &&

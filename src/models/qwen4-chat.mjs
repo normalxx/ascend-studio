@@ -1,13 +1,14 @@
 import { md } from '../ui/markdown.mjs'
 import { validArguments } from '../tools/arguments.mjs'
 import { randomUUID } from 'node:crypto'
+import {imagePart,inlineImage} from './image-input.mjs'
 
 function textOf(value) {
   if (value == null) return ''
   if (typeof value === 'string') return value
   if (!Array.isArray(value)) throw Error('Invalid message')
   return value.map(part=>{
-    if (typeof part.text !== 'string') throw Error('Qwen4 DFlash2 requires text input')
+    if (imagePart(part)||typeof part?.text !== 'string') throw Error('Qwen4 DFlash2 requires text input')
     return part.text
   }).join('')
 }
@@ -47,7 +48,8 @@ function orderResults(messages) {
 // as history. Hybrid recurrent checkpoints cannot rewind a changed suffix.
 const assistantStart = '<think>\n\n</think>\n\n'
 
-export function chatPrompt(body, templateTurns = false) {
+export function chatPrompt(body, templateTurns = false, vision = false) {
+  let image
   const turns = []
   const messages = []
   if (body.instructions) messages.push({role:'system',content:body.instructions})
@@ -91,9 +93,20 @@ export function chatPrompt(body, templateTurns = false) {
     append('<|im_start|>'+(role==='tool'?'user':role)+'\n')
     const start = text.length
     if (role==='tool') append('<tool_response>\n')
-    const content = textOf(m.content)
-    if (role==='assistant' && !templateTurns && !content.startsWith('<think>')) append(assistantStart)
-    append(content,true)
+    if(Array.isArray(m.content)&&m.content.some(imagePart)){
+      if(!vision||templateTurns)throw Error('Invalid image request. Load a compatible vision projector.')
+      if(role!=='user'||tools.length||m.tool_calls)throw Error('Invalid image role or tool access')
+      for(const part of m.content){
+        if(imagePart(part)){
+          if(image)throw Error('Invalid image count. Send one image per request.')
+          image={...inlineImage(part),offset:bytes}
+        }else append(textOf([part]),true)
+      }
+    }else{
+      const content = textOf(m.content)
+      if (role==='assistant' && !templateTurns && !content.startsWith('<think>')) append(assistantStart)
+      append(content,true)
+    }
     if (role==='tool') append('\n</tool_response>')
     if (role==='assistant') for (const item of m.tool_calls ?? []) {
       const fn = item.function ?? item
@@ -110,6 +123,7 @@ export function chatPrompt(body, templateTurns = false) {
     append('<|im_end|>\n')
   }
   append('<|im_start|>assistant\n'+assistantStart)
+  if (image) return {text,plain,tools,image,...(templateTurns ? {turns} : {})}
   return {text,plain,tools,...(templateTurns ? {turns} : {})}
 }
 
@@ -131,8 +145,15 @@ function uniqueJson(source) {
 }
 
 function xmlArgs(source, schema) {
+  return parseParameters(source,schema,/\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y)
+}
+
+function namedXmlArgs(source, schema) {
+  return parseParameters(source,schema,/\s*<parameter name="([^\s<>"'&]+)">([\s\S]*?)<\/parameter>/y)
+}
+
+function parseParameters(source, schema, parameter) {
   const args = Object.create(null)
-  const parameter = /\s*<parameter=([^\s<>]+)>([\s\S]*?)<\/parameter>/y
   let offset = 0
   while (offset < source.length) {
     parameter.lastIndex = offset
@@ -142,7 +163,7 @@ function xmlArgs(source, schema) {
       throw Error('Incomplete arguments')
     }
     const [,key,raw] = match
-    if (Object.hasOwn(args,key) || /<\/?(?:parameter|function|tool_call)(?:[=>\s]|$)/.test(raw))
+    if (Object.hasOwn(args,key) || /<\/?(?:parameter|function|tool_call|invoke|function_calls)(?:[=>\s]|$)/.test(raw))
       throw Error('Invalid argument')
     const value = raw.replace(/^\r?\n|\r?\n$/g,'')
     const kind = schema?.properties?.[key]?.type
@@ -173,8 +194,39 @@ function topLevelMarker(prefix) {
     inline.children.at(-1).content.endsWith(marker)
 }
 
+function checkedCall(tool,args) {
+  if(!validArguments(tool,args))throw Error('Invalid tool arguments')
+  return {id:'call_'+randomUUID(),type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}
+}
+
+// Some Qwen packs generate an invocation envelope even with the ChatML
+// template. Accept only a whole, standalone envelope. No example prose,
+// quoted blocks, mixed formats or valid prefix of an invalid batch.
+function invocations(text,tools) {
+  const open='<function_calls>',close='</function_calls>'
+  const prefix=text.slice(0,text.indexOf(open))
+  const block=text.trim()
+  if(prefix.trim() || !topLevelMarker(prefix) || !block.startsWith(open) || !block.endsWith(close))return []
+  const source=block.slice(open.length,-close.length).trim()
+  const invoke=/\s*<invoke name="([^\s<>"'&]+)">([\s\S]*?)<\/invoke>/y
+  const calls=[]
+  while(invoke.lastIndex<source.length){
+    const match=invoke.exec(source)
+    if(!match)return []
+    const tool=tools.find(t=>t.name===match[1])
+    if(!tool)return []
+    calls.push(checkedCall(tool,namedXmlArgs(match[2],tool.parameters)))
+  }
+  return calls
+}
+
 export function parseToolCalls(text, tools) {
-  if (!tools.length || !text.includes('<tool_call>')) return []
+  if (!tools.length) return []
+  if (/<\/?(?:function_calls|invoke)(?=[\s>]|$)/.test(text)){
+    if(!text.includes('<function_calls>') || text.includes('<tool_call>'))return []
+    try { return invocations(text,tools) } catch { return [] }
+  }
+  if (!text.includes('<tool_call>')) return []
   // A tool batch must consume the entire suffix. Fail closed on Markdown
   // examples, orphan delimiters, malformed siblings and unknown functions.
   const [prefix,...blocks] = text.split('<tool_call>')
@@ -193,8 +245,7 @@ export function parseToolCalls(text, tools) {
       if (!tool) return []
       const args = xml ? xmlArgs(xml[2],tool.parameters) :
         typeof data.arguments==='string' ? uniqueJson(data.arguments) : data.arguments
-      if (!validArguments(tool,args)) return []
-      calls.push({id:'call_'+randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}})
+      calls.push(checkedCall(tool,args))
     }
   } catch { return [] }
   return calls

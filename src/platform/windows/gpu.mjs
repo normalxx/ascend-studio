@@ -2,39 +2,41 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { capture } from '../../core/process.mjs'
 
-import {probeGraph} from '../graph.mjs'
+import {graphDevices} from '../graph.mjs'
+import {hostBackends} from '../backends.mjs'
 
 const drivers = {
   cuda: { library: 'nvcuda.dll', adapter: /NVIDIA/i },
   vulkan: { library: 'vulkan-1.dll', adapter: /AMD|Radeon|Intel|NVIDIA|GeForce/i },
 }
-export const backends = Object.freeze(Object.keys(drivers))
+export const backends = hostBackends('win32')
 
 export function serverPath(runtime, backend) {
-  if (!backends.includes(backend)) throw new Error('Unsupported GPU backend')
+  if (!Object.hasOwn(drivers,backend)) throw new Error('Unsupported GPU backend')
   return join(runtime, 'ascend', backend, 'ascend-server.exe')
 }
 
 export async function devices(runtime) {
   const system = join(process.env.SystemRoot ?? 'C:/Windows', 'System32')
-  const graph = await probeGraph(runtime, 'vulkan')
-  const displays = await capture('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-Command',
-    'Get-CimInstance Win32_VideoController | ForEach-Object Name',
-  ]).then(value => value.split(/\r?\n/).filter(Boolean)).catch(() => [])
-  return backends.map(backend => {
-    const host = serverPath(runtime, backend)
-    const installed = existsSync(host) &&
-      existsSync(join(dirname(host), 'engines', 'ascend', 'ascend.dll'))
-    const { library, adapter } = drivers[backend]
-    const ready = installed && existsSync(join(system, library))
-    const names = ready ? displays.filter(name => adapter.test(name)) : []
-    if (ready && !displays.length) names.push(backend.toUpperCase())
-    if (backend === 'vulkan' && graph.installed) {
-      return {...graph, backend, specialized:installed, names:graph.adapters.length ? graph.adapters.map(d=>d.description) : names}
-    }
-    return {backend, installed, names, specialized:installed}
-  })
+  // A successful native device probe is more precise than a display-driver list.
+  // Start PowerShell only for an installed legacy service without a graph probe.
+  const workers=await graphDevices(runtime,backends)
+  let displays
+  return Promise.all(workers.map(async graph=>{
+    const {backend}=graph
+    if(!Object.hasOwn(drivers,backend))return graph
+    const host=serverPath(runtime,backend)
+    const {library,adapter}=drivers[backend]
+    const specialized=existsSync(host) && existsSync(join(system,library)) &&
+      existsSync(join(dirname(host),'engines','ascend','ascend.dll'))
+    if(!specialized||graph.names.length)return {...graph,specialized,installed:graph.installed||specialized}
+    displays??=capture('powershell.exe',[
+      '-NoProfile','-NonInteractive','-Command','Get-CimInstance Win32_VideoController | ForEach-Object Name',
+    ]).then(value=>value.split(/\r?\n/).filter(Boolean)).catch(()=>[])
+    const list=await displays
+    const names=list.length?list.filter(name=>adapter.test(name)):[backend.toUpperCase()]
+    return {...graph,backend,names,specialized,installed:true}
+  }))
 }
 
 export async function cudaMemory() {

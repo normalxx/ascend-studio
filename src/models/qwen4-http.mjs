@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chatPrompt, parseToolCalls } from './qwen4-chat.mjs'
 
@@ -59,18 +59,22 @@ function output(res, responses, stream, tools) {
 
   // Emit ordinary prose immediately even when the agent advertises tools.
   // Keep only a possible marker suffix until the next token resolves it.
-  const marker = '<tool_call>'
+  const markers = ['<tool_call>','<function_calls>']
+  const markerAt=value=>value.search(/<tool_call>|<function_calls>/)
   let pending = '', held = false
   function onText(chunk) {
     if (!stream || held) return
     if (!tools.length) return text(chunk)
     pending += chunk
-    let cut = pending.indexOf(marker)
+    let cut = markerAt(pending)
     if (cut >= 0) held = true
     else {
-      let n = Math.min(marker.length-1,pending.length)
-      while (n && !pending.endsWith(marker.slice(0,n))) n--
-      cut = pending.length-n
+      cut=pending.length
+      for (const marker of markers) {
+        let n = Math.min(marker.length-1,pending.length)
+        while (n && !pending.endsWith(marker.slice(0,n))) n--
+        cut=Math.min(cut,pending.length-n)
+      }
     }
     if (cut) text(pending.slice(0,cut))
     pending = pending.slice(cut)
@@ -78,7 +82,7 @@ function output(res, responses, stream, tools) {
 
   function finish(result) {
     const calls = result.finish_reason === 'stop' ? parseToolCalls(result.text,tools) : []
-    const content = calls.length ? (result.text.split(marker,1)[0] || null) : result.text
+    const content = calls.length ? (result.text.slice(0,markerAt(result.text)) || null) : result.text
     const reason = calls.length ? 'tool_calls' : result.finish_reason
     const {prompt_n:input, predicted_n:generated} = result.timings
     if (stream) {
@@ -139,15 +143,31 @@ function output(res, responses, stream, tools) {
   return {onText,finish}
 }
 
-async function handle(worker,req,res) {
+// The public key selects an ephemeral in-memory namespace only. It cannot
+// name a Studio session or ask for a disk checkpoint. Do not log the key.
+function cacheScope(worker,body,req,salt,grants) {
+  const internal=req.headers['x-ascend-cache-scope']
+  if(grants.has(internal))return grants.get(internal)
+  if(body.prompt_cache_key==null || worker.info?.prefix!==true)return
+  const key=body.prompt_cache_key
+  if(typeof key!=='string'||!key.trim()||Buffer.byteLength(key)>256||/[\x00-\x1f\x7f]/.test(key))
+    throw Error('Invalid prompt cache key')
+  return 'client-'+createHmac('sha256',salt).update(key).digest('hex').slice(0,32)
+}
+
+async function handle(worker,req,res,salt,grants) {
   const route = req.url.split('?')[0]
-  if (req.headers.origin || !req.headers.host?.startsWith('127.0.0.1:'))
+  if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] ||
+      req.headers.host !== `127.0.0.1:${req.socket.localPort}`)
     return json(res,{error:{message:'Local clients only'}},403)
   if (req.method==='GET') {
     if (route==='/health') return json(res,{status:'ok'})
     if (route==='/props') return json(res,{...worker.info,n_ctx_seq:worker.context,
       execution_path:worker.executionPath ?? 'qwen4-dflash2',capabilities:{text_generation:true,kv_store:false,
-        prompt_cache:worker.info?.prefix === true, encrypted_snapshots:worker.info?.snapshots === true}})
+        ...(worker.info?.vision ? {image_input:{types:['image/png','image/jpeg'],limit:1,max_bytes:5242880}} : {}),
+        prompt_cache:worker.info?.prefix === true,
+        ...(worker.info?.prefix===true ? {prompt_cache_key:'memory-v1'} : {}),
+        encrypted_snapshots:worker.info?.snapshots === true}})
     if (route==='/v1/models') return json(res,{object:'list',data:[{id:'ascend-local',object:'model'}]})
   }
   if (req.method==='POST' && route==='/apply-template' && worker.count) {
@@ -163,7 +183,8 @@ async function handle(worker,req,res) {
   const body = await readBody(req)
   const prompt = worker.prompt ? worker.prompt(body) : chatPrompt(body)
   const wire = output(res,route==='/v1/responses',body.stream===true,prompt.tools)
-  const request = {prompt, scope:req.headers['x-ascend-cache-scope'], temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
+  const request = {prompt, scope:cacheScope(worker,body,req,salt,grants),
+    temperature:body.temperature ?? 0, top_p:body.top_p ?? 0.95,
     top_k:body.top_k ?? 20, seed:body.seed,
     max:body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ?? Math.min(2048,worker.context-1)}
   const result = await worker.generate(request,{signal:controller.signal,
@@ -171,18 +192,36 @@ async function handle(worker,req,res) {
   if (!res.destroyed) wire.finish(result)
 }
 
-export async function startLocalApi(worker) {
-  const server = createServer((req,res) => handle(worker,req,res).catch(error=>{
+export async function startLocalApi(worker,port=0) {
+  const salt=randomBytes(32)
+  const grants=new Map()
+  const server = createServer((req,res) => handle(worker,req,res,salt,grants).catch(error=>{
     if (res.destroyed) return
     if (res.headersSent) return res.destroy()
+    if(error.code==='ASCEND_BUSY'){
+      res.setHeader('retry-after','1')
+      return json(res,{error:{message:'Local inference queue full',code:'local_busy'}},429)
+    }
     const message = /^(Invalid |Empty prompt|Context length|Qwen4 )/.test(error.message)
       ? error.message : 'Invalid generation request'
     json(res,{error:{message}},400)
   }))
-  server.listen(0,'127.0.0.1')
+  if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid port')
+  server.listen(port,'127.0.0.1')
   await once(server,'listening')
-  return {endpoint:'http://127.0.0.1:'+server.address().port,close(){
-    server.close()
-    server.closeAllConnections()
-  }}
+  return {endpoint:'http://127.0.0.1:'+server.address().port,
+    // A loopback caller cannot turn a public key into an internal scope.
+    // Only the in-process gateway receives a temporary opaque handle.
+    grantMemory(scope){
+      if(!server.listening||!/^agent-[a-f0-9]{28}$/.test(scope))throw Error('Invalid session scope')
+      const id=randomBytes(24).toString('hex')
+      grants.set(id,scope)
+      return {id,revoke:()=>grants.delete(id)}
+    },
+    close(){
+      grants.clear()
+      server.close()
+      server.closeAllConnections()
+    },
+  }
 }

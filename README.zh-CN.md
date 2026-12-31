@@ -6,15 +6,15 @@ Ascend Studio 是一款桌面编程助手。选一个项目文件夹，在对话
 
 ## Windows 下载安装
 
-[**下载 Ascend Studio 0.13.0-fly.6 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.13.0-fly.6/Ascend-Studio-0.13.0-fly.6-Setup-x64.exe.sha256)
+[**下载 Ascend Studio 0.14.0-fly.1 安装包（Windows x64 EXE）**](https://github.com/normalxx/ascend-studio/releases/download/v0.14.0-fly.1/Ascend-Studio-0.14.0-fly.1-Setup-x64.exe) · [SHA-256 校验文件](https://github.com/normalxx/ascend-studio/releases/download/v0.14.0-fly.1/Ascend-Studio-0.14.0-fly.1-Setup-x64.exe.sha256)
 
 在对话栏点击[桌面](docs/windows-desktop.md)，选择一个窗口，即可用本地模型规划操作，选择只标注或确认后执行。**看图定位** 可在本机识别文字、彩色圆点和常见物体。请先标注核对，再确认点击。**语音对话** 支持连续下达指令和说“停止”，语音不能代替审批。
 
-Windows 版支持 GGUF 直读，兼容硬件还可加载 NVFP4 完整包并使用 DFlash2。加载时按当前空闲显存计算上下文上限，Qwen4 完整包可随任务动态分配 INT8 KV 和专家缓存。本版也包含 [Vulkan 推理模块](docs/local-inference.md)、会话权限和 GitHub 只读工具。请查看[实测范围](docs/verification.md)。
+**Windows x64 统一安装包**内含 CUDA、适用于 gfx1151 的 ROCm/HIP、Vulkan、OpenCL 和 CPU（AVX2）。在「模型与 API」中导入或下载模型，将「推理设备」保留为「自动」。每次加载都会重新识别模型和可用显存，启动失败时自动尝试兼容的本地后端。打开模型参数可查看当前设备、上下文和回退状态。详见[安装说明与实测范围](https://github.com/normalxx/ascend-studio/blob/v0.14.0-fly.1/docs/windows-unified.md)。
 
-下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
-这个预览版尚未签名，按当前 Windows 用户安装。内含 CUDA、Vulkan、Qwen4 DFlash2、
-MTP 转换组件、桌面工具和本地语义检索模型。大语言模型权重需另行下载，也可直接接入 API。
+GGUF 无需草稿头即可直接加载。兼容的 NVIDIA 设备还可使用 Qwen4 NVFP4 完整包、DFlash2、INT8 KV 和专家动态驻留。安装包包含 MTP 转换组件、桌面工具和本地语义检索模型。大语言模型权重需另行下载，也可直接接入 API。
+
+此预览版尚未签名，按当前 Windows 用户安装。下载后核对 SHA-256，双击 EXE 安装，再从开始菜单打开 **Ascend Studio**。
 
 ![中文版工作台中的 Markdown 库存报表](docs/zh/workspace.png)
 
@@ -46,6 +46,13 @@ npm start
 | 已安装的命令行客户端 | 每轮确认后交给客户端生成文本。点「断开」不会退出客户端账户。 |
 
 仓库包含桌面程序和原生推理模块源码，构建时引入固定版本的 llama.cpp。专用 CUDA、专家流式加载版 Vulkan、DFlash2 运行时及权重需另行准备。使用本机 API 可以跳过原生构建。详见[运行时说明](docs/runtime.md)。
+
+### 从源码启动本地 API
+
+先运行 `node scripts/build-graph.mjs cuda` 编译推理模块，也可把 `cuda` 换成
+`vulkan`、`metal` 或 `cpu`。用 `node scripts/serve.mjs --list` 查看实际可用的设备，
+再用 `node scripts/serve.mjs --model path/to/chat.gguf` 启动[本地服务](docs/local-inference.md)。
+终端会显示本机 API 地址，支持 Chat Completions 和 Responses。
 
 ### 客户端账户
 

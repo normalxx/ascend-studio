@@ -15,7 +15,14 @@ const good = call('docs')
 const read = (start,end) => '<tool_call>'+JSON.stringify({
   name:'read_file',arguments:{path:'docs/sample.txt',start,end},
 })+'</tool_call>'
+const action=path=>'<invoke name="list_files">\n<parameter name="path">'+path+'</parameter>\n</invoke>'
+const invocations='<function_calls>\n'+action('docs')+'\n'+action('src')+'\n</function_calls>'
 const examples = [
+  'Example:\n'+invocations, '    '+invocations, '> '+invocations,
+  '~~~xml\n'+invocations+'\n~~~', invocations+good, good+invocations,
+  invocations.replace('</parameter>',''),invocations.replace('src</parameter>','src</parameter><parameter name="path">dup</parameter>'),
+  invocations.replace(action('src'),'<invoke name="read_file"></invoke>'),
+  invocations.replace('list_files','missing'),invocations.slice(0,-4),
   '> 工具调用示例（不要执行）\n'+good,'示例：\n\n  \t'+good,
   '> quote\r\ncontinuation\r\n'+good,'- nested\n  '+good,
   '  \t'+good,good+'\n \t'+call('src'),
@@ -34,10 +41,10 @@ const worker = {
       if (signal.aborted) cancelled.resolve(true)
       throw Error('simulated GPU stream failure')
     }
-    const text = test==='truncated' ? incomplete : test==='ok' ? 'next turn' :
+    const text = test==='limit' ? invocations : test==='truncated' ? incomplete : test==='ok' ? 'next turn' :
       test==='multi' ? prefix+good+'\n'+call('src') : test==='example' ? example : test
     for (let i=0;i<text.length;i+=max) onText(text.slice(i,i+max))
-    return {text,finish_reason:test==='truncated'?'length':'stop',
+    return {text,finish_reason:['truncated','limit'].includes(test)?'length':'stop',
       timings:{prompt_n:20,predicted_n:4}}
   }
 }
@@ -85,8 +92,8 @@ try {
         assert.doesNotMatch(JSON.stringify(events),/"tool_calls"|"function_call"|function_call_arguments/)
       }
     }
-    for (const stream of [true,false]) {
-      const res = await send('truncated',stream)
+    for (const stream of [true,false]) for(const form of ['classic','invoke']){
+      const res = await send(form==='classic'?'truncated':'limit',stream)
       const events = stream ? await frames(res) : [await res.json()]
       const last = stream && !chat ? events.at(-1).response : events.at(-1)
       if (chat) assert.equal(last.choices[0].finish_reason,'length')
@@ -95,12 +102,12 @@ try {
         assert.equal(last.incomplete_details.reason,'max_output_tokens')
       }
       assert.doesNotMatch(JSON.stringify(events),/"tool_calls"|"function_call"|function_call_arguments/)
-      const multi = await send('multi',stream)
+      const multi = await send(form==='classic'?'multi':invocations,stream)
       const batch = stream ? await frames(multi) : [await multi.json()]
       const outputs = chat ? batch.flatMap(e=>(e.choices[0].delta??e.choices[0].message).tool_calls??[]) :
         (stream ? batch.at(-1).response : batch[0]).output.filter(i=>i.type==='function_call')
       assert.deepEqual(outputs.map(i=>JSON.parse((i.function??i).arguments).path),['docs','src'])
-      if (stream) assert.equal(deltas(batch),prefix)
+      if (stream) assert.equal(deltas(batch),form==='classic'?prefix:'')
     }
   }
 } finally {await gateway.close(); local.close()}

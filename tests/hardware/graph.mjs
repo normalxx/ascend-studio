@@ -11,7 +11,7 @@ import {countPrompt} from '../../src/core/context.mjs'
 
 const path = process.argv[2] || process.env.ASCEND_GGUF
 if (!path) throw Error('Pass the path of a chat GGUF as the first argument or ASCEND_GGUF')
-const backend = process.platform === 'darwin' ? 'metal' : 'vulkan'
+const backend = process.env.ASCEND_BACKEND || (process.platform === 'darwin' ? 'metal' : 'vulkan')
 const profile = await readModelProfile(resolve(path))
 const state = await mkdtemp(join(tmpdir(),'ascend-graph-'))
 const runtime = process.env.ASCEND_GRAPH_RUNTIME || resolve(import.meta.dirname,'../../runtime')
@@ -25,12 +25,12 @@ let a,b
 try {
   const list = (await core.devices()).find(d=>d.backend===backend)?.adapters ?? []
   const device = process.env.ASCEND_DEVICE ?? list[0]?.name
-  assert.ok(device && list.some(d=>d.name===device),'No matching physical GPU')
+  assert.ok(device && list.some(d=>d.name===device),'No matching device')
   const engine = await core.start({...profile,device},backend,4096)
   assert.equal(engine.executionPath,'ascend-graph-'+backend)
   assert.equal(engine.device,device)
-  assert.ok(engine.tuning.layers>0)
-  console.log('GPU',engine.tuning)
+  assert.ok(backend==='cpu'?engine.tuning.layers===0:engine.tuning.layers>0)
+  console.log('Device',engine.tuning)
   a = await createGateway(engine,'hardware-a',log)
   b = await createGateway(engine,'hardware-b',log)
   const body = {messages:[{role:'user',content:'What is 31+48? Give the number only.'}],
@@ -92,6 +92,31 @@ try {
       first.message,{role:'tool',tool_call_id:first.message.tool_calls[0].id,content:'{"item":"BK42","count":137}'}]})
     assert.match(follow.choices[0].message.content,/\b137\b/)
     console.log('PASS actual model tool call and tool result')
+  }
+  if(backend==='hip' && (engine.tuning.hipProfile || process.env.ASCEND_HIP_PROFILE==='gfx1151')){
+    const properties=await (await fetch(engine.endpoint+'/props')).json()
+    assert.equal(properties.hipProfile,'gfx1151')
+    assert.equal(properties.hipProfile,engine.tuning.hipProfile)
+    assert.equal(properties.layers,41)
+    assert.equal(properties.allocatedContext,4096)
+    assert.equal(properties.n_ctx_seq,4096)
+    const sample=async temperature=>{
+      const response=await fetch(engine.endpoint+'/v1/chat/completions',{method:'POST',
+        headers:{'content-type':'application/json'},signal:AbortSignal.timeout(90000),
+        body:JSON.stringify({...body,temperature,seed:3407,prompt_cache_key:'sampling-transition'})})
+      const answer=await response.json()
+      assert.equal(response.status,200,answer.error?.message)
+      assert.ok(answer.timings.predicted_n>0)
+      assert.equal(answer.timings.backend_sampled_n,
+        temperature===0 && properties.gpuGreedy ? answer.timings.predicted_n : 0)
+      return answer
+    }
+    const first=await sample(0), random=await sample(0.35), again=await sample(0)
+    assert.equal(first.timings.cache_n,0)
+    assert.equal(random.timings.cache_n,first.timings.prompt_n-1)
+    assert.equal(again.timings.cache_n,first.timings.prompt_n-1)
+    assert.equal(first.choices[0].message.content,again.choices[0].message.content)
+    console.log('PASS HIP greedy, stochastic, greedy in the same cached session')
   }
   console.log('PASS',backend,device,'prefill, cache isolation, streams, cancellation and next turn')
 } finally {

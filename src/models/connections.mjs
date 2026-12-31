@@ -131,7 +131,7 @@ function headers(row, key) {
   } else if (key) h.authorization = 'Bearer ' + key
   return h
 }
-async function fetchUpstream(row, key, route, body, signal) {
+export async function fetchUpstream(row, key, route, body, signal) {
   let result
   try {
     const url =

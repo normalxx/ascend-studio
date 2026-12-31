@@ -47,8 +47,8 @@ export async function capture(file, args, options = {}) {
   return stdout
 }
 
-export async function loopbackPort() {
-  const probe = createServer().listen(0, '127.0.0.1')
+export async function loopbackPort(requested=0) {
+  const probe = createServer().listen(requested, '127.0.0.1')
   await once(probe, 'listening')
   const { port } = probe.address()
   await new Promise((resolve, reject) =>

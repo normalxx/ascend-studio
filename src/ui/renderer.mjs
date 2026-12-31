@@ -1,3 +1,7 @@
+import {imageComposer} from './composer-image.mjs'
+import {photoTarget} from '../core/photo-target.mjs'
+import {deviceTest} from './device-comparison.mjs'
+import {backends as backendNames} from '../platform/backends.mjs'
 import {tr, initLocale, english, statusText} from './locale.mjs'
 import {cacheLines} from '../core/cache.mjs'
 import {githubIntent,projectCheck} from '../core/intent.mjs'
@@ -1008,6 +1012,17 @@ const boundModel = (s) =>
 const isLoaded = id => !!id && !!((state.engine && state.selectedModel === id) ||
   (state.helper && state.helperId === id))
 const localReady = session => isLoaded(boundModel(session)?.id)
+function pictureWorker(s){
+  const local=s?.provider==='local'&&localReady(s)?
+    (boundModel(s).id===state.helperId?state.helper:state.engine):null
+  return photoTarget(s,local,state.localPhotoModel,!s?.offline&&s?.location!=='local'&&
+    (!!state.connections.length||!!connection('account-cloud')))
+}
+const pictures=imageComposer({$,tr,toast,
+  refresh:()=>{$('send').disabled=!canSend(current())},
+  validate:(id,picture)=>root.invoke('checkPicture',{id,picture}),
+  worker:pictureWorker,
+})
 const partnerFor = (s) =>
   s?.provider === 'local' &&
   s.localId &&
@@ -1036,7 +1051,9 @@ async function switchChoice(id, provider, localId) {
   }
 }
 let editingLimits
+const deviceComparison=deviceTest(invoke)
 function refreshLimits() {
+  deviceComparison.refresh()
   const {local,active}=editingLimits
   const size=$('window-size').valueAsNumber
   const output=$('output-limit')
@@ -1049,10 +1066,34 @@ function refreshLimits() {
     btn.setAttribute('aria-pressed',String(btn.value===output.value))
   }
   const restart=active && valid && (active.context!==size ||
-    $('backend-choice').value !== editingLimits.placement)
+    $('backend-choice').value !== editingLimits.placement ||
+    $('projector-choice').value !== editingLimits.visionId)
   $('limits-warning').textContent=restart ? tr('将重新加载模型。增大上下文会占用更多内存。')
     : local ? tr('应用于使用此模型的所有对话。') : tr('应用于使用此连接的所有对话。请按服务端实际容量填写。')
   $('limits-save').textContent=restart ? tr('保存并重载') : tr('保存')
+}
+function projectors(rows,id){
+  const options=Object.fromEntries([['',tr('仅文字')],...rows.map(row=>[row.id,displayText(row.label)])])
+  if(id&&!Object.hasOwn(options,id))options[id]=tr('已不可用，请重新选择')
+  opts($('projector-choice'),options)
+  $('projector-choice').value=id||''
+}
+$('import-vision').onclick=async()=>{
+  const current=editingLimits
+  if(!current?.local || deviceComparison.running)return
+  const result=await invoke('importVision',{id:current.id},$('import-vision'))
+  if(result && editingLimits===current){
+    projectors(result.choices,result.selected)
+    refreshLimits()
+  }
+}
+function runningDevice(active,brief=false) {
+  const label=backendNames[active.backend]?.label || active.backend.toUpperCase()
+  const path=[label,active.tuning?.hipProfile,active.selection?.fallback && tr('已回退')]
+  if(!brief)path.push(active.tuning?.gpu || active.gpu,
+    active.selection?.withoutDraft && tr('未使用草稿头'),
+    active.context && tr('上下文窗口')+' '+active.context.toLocaleString())
+  return path.filter(Boolean).join(' · ')
 }
 async function editLimits(id, local) {
   closePicker()
@@ -1070,19 +1111,26 @@ async function editLimits(id, local) {
   const packed = profile?.family === 'qwen4-dflash2'
   if (local && !packed) {
     for (const d of await deviceQuery) {
-      if (!d.names.length || !['vulkan','metal','cuda'].includes(d.backend)) continue
-      const label = d.backend==='metal' ? 'Metal' : d.backend==='cuda' ? 'CUDA' : 'Vulkan'
-      if (d.adapters?.length)
-        for(const gpu of d.adapters) choices[d.backend+'/'+gpu.name]=label+' · '+gpu.description
-      else choices[d.backend]=label+' · '+d.names[0]
+      if (!d.names.length || !Object.hasOwn(backendNames,d.backend)) continue
+      const label=backendNames[d.backend].label
+      if (d.specialized || !d.adapters?.length)
+        choices[d.backend]=label+' · '+(d.adapters?.length ? tr('自动') : d.names[0])
+      for(const gpu of d.adapters??[])
+        choices[d.backend+'/'+gpu.name]=label+' · '+gpu.description
     }
   }
   if (!Object.hasOwn(choices,placement)) choices[placement]=tr('设备已不可用，请重新选择')
   $('backend-field').hidden=!local || Object.keys(choices).length<2
   opts($('backend-choice'),choices)
   $('backend-choice').value=placement
-  editingLimits={id,local,active,initial,placement}
+  $('backend-status').hidden=!active
+  $('backend-status').textContent=active ? tr('当前运行')+' · '+runningDevice(active) : ''
+  const visionId=local&&row.visionId||''
+  $('vision-field').hidden=!profile?.projectors&&!visionId
+  projectors(profile?.projectors??[],visionId)
+  editingLimits={id,local,active,initial,placement,visionId}
   $('limits-model').textContent=diagnostic(row.label)
+  $('continuation-help').textContent=local||row.local ? tr('有正文且预算充足时最多续写两次。简短模式不自动续写。') : tr('有正文且预算充足时最多续写两次，可能产生额外费用。简短模式不自动续写。')
   $('window-size').max=maxWindow(local,profile?.limit)
   $('window-size').value=active?.context ?? values?.context ?? initial
   const output=$('output-limit')
@@ -1101,6 +1149,8 @@ async function editLimits(id, local) {
   }))
   const modal=$('limits-dialog')
   modal.querySelector('.modal-status')?.remove()
+  deviceComparison.open(id,local && !state.engine && !state.helper && profile.family==='auto' &&
+    !profile.experts && Object.keys(choices).filter(k=>k.includes('/')).length>=2,row.calibration)
   refreshLimits()
   modal.showModal()
   output.focus()
@@ -1109,7 +1159,9 @@ async function editLimits(id, local) {
 const limitsButton=(id,local)=>ico('Settings2',tr('模型参数'),()=>editLimits(id,local))
 $('limits-form').oninput=refreshLimits
 $('limits-reset').onclick=()=>{
+  deviceComparison.reset()
   $('backend-choice').value='auto'
+  $('projector-choice').value=''
   $('window-size').value=editingLimits.initial
   $('output-limit').value=''
   $('auto-continue').checked=true
@@ -1118,9 +1170,10 @@ $('limits-reset').onclick=()=>{
 }
 $('limits-form').onsubmit=async e=>{
   e.preventDefault()
+  if(deviceComparison.running)return
   const {id,local}=editingLimits
   const field=$('output-limit')
-  const ok=await invoke('saveLimits',{id,local,placement:local ? $('backend-choice').value : undefined,
+  const ok=await invoke('saveLimits',{id,local,calibration:deviceComparison.selection(),visionId:local?$('projector-choice').value:undefined,placement:local ? $('backend-choice').value : undefined,
     context:$('window-size').valueAsNumber,
     max:field.value==='' ? null : field.valueAsNumber,
     autoContinue:$('auto-continue').checked,
@@ -1222,7 +1275,7 @@ function drawPicker() {
   }
   for (const model of state.models) {
     const loaded = state.selectedModel===model.id && state.engine || state.helperId===model.id && state.helper
-    add(model.label, loaded ? loaded.backend.toUpperCase() : tr('点击加载'), 'ModelStack', 'local', model.id)
+    add(model.label, loaded ? runningDevice(loaded,true) : tr('点击加载'), 'ModelStack', 'local', model.id)
   }
   for (const c of state.connections) {
     add(
@@ -1731,6 +1784,7 @@ function go(next) {
 const current = () => state?.sessions.find((s) => s.id === selected)
 function render() {
   const now = current()
+  pictures.sync(now)
   const pill = $('engine-pill')
   const chat = view === 'workspace' && now
   const target = state.preferred
@@ -1790,6 +1844,7 @@ function coloredPatch(text) {
   return pre
 }
 function canSend(session) {
+  if(pictures.attached)return !!session&&!state.loading&&pictures.ready(session,state.running)
   const remember =
     /^(?:\/remember\s+|(?:请)?(?:帮我)?记住(?:这条|这个)?(?:项目)?(?:偏好|约定)?[：:，,\s]+|remember[ :]+)/i.test(
       $('prompt').value.trim(),
@@ -1797,6 +1852,7 @@ function canSend(session) {
   return (
     !!session &&
     !!$('prompt').value.trim() &&
+    pictures.ready(session,state.running) &&
     (!state.running || session.id===state.running) &&
     !state.loading &&
     (remember || !!(session.policy!=='chat' && (projectCheck($('prompt').value) || githubIntent($('prompt').value,session.github))) ||
@@ -1902,7 +1958,7 @@ function renderWork(session) {
   $('stop').hidden = state.running !== selected
   $('prompt').readOnly = false
   $('send').disabled = !canSend(session)
-  $('prompt').placeholder = (
+  $('prompt').placeholder = $('prompt').dataset.picture?tr('想了解这张图片的哪些内容？') : (
     session?.provider === 'local'
       ? localReady(session)
       : connection(session?.provider)
@@ -2233,11 +2289,12 @@ function renderModels() {
       )
       remove.disabled = active || helping || state.loading
       const { row } = item(
-        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') + (helping ? tr(' · 协作中') : ''),
+        diagnostic(model.label) + (active && state.engine.directGGUF ? ' · CUDA GGUF' : '') + (active && state.engine.tuning?.drafter === 'dflash2' ? ' · INT8 KV' : '') + (active && state.engine.mtp ? ' · MTP' : '') +
+          (model.visionId ? ' · '+tr('视觉') : '') + (helping ? tr(' · 协作中') : ''),
         model.size == null ? tr('分片不可用') :
           (model.size / 1024 ** 3).toFixed(2) + ' GiB' +
           (model.shards>1 ? ' · '+model.shards+' '+tr('分片') : '') +
-          (active||helping ? ' · '+(active ? state.engine : state.helper).backend.toUpperCase() : ''),
+          (active||helping ? ' · '+runningDevice(active ? state.engine : state.helper,true) : ''),
         '',
         [limitsButton(model.id,true), remove, ...(active ? [] : [helper]), ...(helping ? [] : [run])],
       )
@@ -2780,9 +2837,13 @@ $('export').onclick = async () => {
 $('fork').onclick = () => newSession(current())
 $('skill').onclick = () => go('library')
 $('attach').onclick = async () => {
-  const content = await invoke('attachment', { id: selected })
-  if (content) insert(content)
+  const id=selected
+  const content=await invoke('attachment',{id},$('attach'))
+  if(!content||selected!==id)return
+  if(typeof content==='string')insert(content)
+  else await pictures.stage(current(),()=>content)
 }
+$('prompt').addEventListener('paste',e=>pictures.paste(e,current()))
 $('import-skill').onclick = async () => {
   const result = await invoke('importSkill')
   if (result) toast(tr('已保存在技能库'))
@@ -2883,9 +2944,11 @@ $('prompt').oninput = () => {
 }
 $('chat-form').onsubmit = async (e) => {
   e.preventDefault()
-  const text = $('prompt').value.trim(),
+  const text = $('prompt').value.trim() || (pictures.attached ?
+    (english?'Describe this image and transcribe the legible text.':'请描述这张图片，并提取其中清晰可见的文字。'):''),
     id = selected
-  if (!text || $('send').disabled) return
+  if (!text || $('send').disabled || !canSend(current())) return
+  const picture=pictures.take(current())
   $('prompt').value = ''
   localStorage.removeItem('draft:' + id)
   $('send').disabled = true
@@ -2893,7 +2956,7 @@ $('chat-form').onsubmit = async (e) => {
   const priorMessages=current()?.messages.length ?? 0
   const result = enqueue
     ? await invoke('queuePrompt',{id,text,action:'add',turn:current()?.messages.at(-1)?.id})
-    : await invoke('run',{id,text,english})
+    : await invoke('run',{id,text,english,picture})
   if (
     !result &&
     !localStorage.getItem('draft:' + id) &&
@@ -2902,7 +2965,10 @@ $('chat-form').onsubmit = async (e) => {
       ?.messages.slice(priorMessages).some((m) => m.role==='user' && m.text === text))
   ) {
     localStorage.setItem('draft:' + id, text)
-    if (selected === id) $('prompt').value = text
+    if (selected === id) {
+      $('prompt').value = text
+      if(picture)await pictures.stage(current(),()=>picture)
+    }
   }
   render()
 }
@@ -3047,6 +3113,7 @@ const dock=createDock({md,el,button,ico,icon,invoke,insert,toast,openPage,colore
 setupCatalog({$, root, el, button, toast, invoke})
 const pendingAnswers = new WeakSet()
 root.onEvent((event) => {
+  if(event.type==='engine:compare')return deviceComparison.step(event)
   if (event.type === 'studio:state') {
     state = event.data
     render()

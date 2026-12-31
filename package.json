@@ -1,7 +1,7 @@
 {
   "name": "ascend-studio",
   "productName": "Ascend Studio",
-  "version": "0.13.0-fly.6",
+  "version": "0.14.0-fly.1",
   "type": "module",
   "main": "src/desktop/main.mjs",
   "private": true,
@@ -12,6 +12,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "electron .",
+    "serve": "node scripts/serve.mjs",
     "test": "node scripts/test.mjs",
     "test:unit": "node scripts/test.mjs unit",
     "test:integration": "node scripts/test.mjs integration",

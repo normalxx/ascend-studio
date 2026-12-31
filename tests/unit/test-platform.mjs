@@ -7,22 +7,22 @@ import { platform, platformFor } from '../../src/platform/index.mjs'
 const runtime = 'runtime'
 const windows = platformFor('win32', 'x64')
 const mac = platformFor('darwin', 'arm64')
-assert.equal(platform, process.platform === 'darwin' ? mac : windows)
+assert.equal(platform,platformFor(process.platform,process.arch))
 assert.throws(() => platformFor('darwin', 'x64'), /Unsupported platform/)
 assert.equal(mac.defaultBrowser, 'chrome')
 assert.equal(mac.nodePath(runtime), join(runtime, 'node/bin/node'))
 assert.equal(mac.pythonPath(runtime), join(runtime, 'python/bin/python'))
 assert.equal(mac.managedInference,true)
-assert.deepEqual(mac.backends,['metal'])
+assert.deepEqual(mac.backends,['metal','cpu'])
 assert.deepEqual((await mac.devices(join(runtime,'missing-runtime'))).map(d=>[d.backend,d.installed,d.names]),
-  [['metal',false,[]]])
+  [['metal',false,[]],['cpu',false,[]]])
 assert.notEqual(mac.modelPathKey('A.gguf'), mac.modelPathKey('a.gguf'))
 assert.equal(mac.dataDirectory('dev', {isPackaged:false}), join('dev', 'Ascend-data'))
 assert.equal(mac.dataDirectory('app', {isPackaged:true, getPath:()=> 'support'}), join('support','Ascend Studio'))
 assert.equal(windows.managedInference, true)
 assert.throws(() => platformFor('win32', 'arm64'), /Unsupported platform/)
-assert.deepEqual(windows.backends, ['cuda', 'vulkan'])
-for (const backend of windows.backends) {
+assert.deepEqual(windows.backends,['cuda','hip','sycl','vulkan','opencl','openvino','cpu'])
+for (const backend of ['cuda','vulkan']) {
   assert.equal(windows.serverPath(runtime, backend), join(runtime, 'ascend', backend, 'ascend-server.exe'))
 }
 assert.throws(() => windows.serverPath(runtime, '../other'), /Unsupported GPU backend/)

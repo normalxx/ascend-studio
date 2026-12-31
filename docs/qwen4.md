@@ -4,6 +4,13 @@ The [Vulkan and Metal worker](local-inference.md) reads the main GGUF shards dir
 
 [Vulkan 和 Metal 模块](local-inference.md)直接读取 GGUF 主模型分片。下文的 NVFP4 转换、MTP 和 DFlash2 需要专用 CUDA 组件，各平台状态见[验证记录](verification.md)。
 
+**Graph CUDA experiment.** A compatible two-shard GGUF can also use its
+[embedded head](local-inference.md#qwen4-built-in-draft-on-the-graph-worker).
+It is off by default. This mode is independent of the external draft below.
+
+通用 CUDA 可以直接试用原始 GGUF 分片中的草稿层，默认关闭。下文的独立草稿、
+转换缓存和 DFlash2 仍走各自的专用运行时。详见[同条件实测](gguf-verification.md)。
+
 ## Choose a download / 选择下载
 
 | Qwen4-35B-A3B | Files | Download | Use |

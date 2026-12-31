@@ -2,6 +2,7 @@ import { freemem, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, stat, statfs } from 'node:fs/promises'
 import {packBudget,ggufContext} from './vram.mjs'
+import {expertSpace} from './qwen4-device.mjs'
 import {graphRoom} from '../platform/graph.mjs'
 import { platform } from '../platform/index.mjs'
 import { inventory } from './download.mjs'
@@ -64,12 +65,23 @@ export const catalog = [
 ]
 
 // Packed and draft formats require the Windows CUDA runtime.
+// Keep auxiliary weights out of the list of executable models. A shared
+// pinned repository and revision ensure each projector matches its base.
+export const projectors=[
+  [4,2560,672423616,'cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864'],
+  [9,4096,918166080,'f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f'],
+].map(([size,vision,bytes,sha256])=>{
+  const {name,repository,revision}=catalog.find(m=>m.id==='qwen35-'+size+'b-q4km')
+  return {id:'qwen35-'+size+'b-vision',name,repository,revision,graph:true,vision,quant:'mmproj F16',
+    parts:[{name:'mmproj-F16.gguf',size:bytes,sha256}]}
+})
+
 export function downloadable(model, cuda = platform.backends.includes('cuda')) {
   return cuda || (!model.draft && !model.packed)
 }
 
 export function resolveDownload(id, source) {
-  const model = catalog.find(m => m.id === id)
+  const model = [...catalog,...projectors].find(m => m.id === id)
   if (!model || !Object.hasOwn(sources, source)) throw Error('Unknown model or source')
   if (model.packed) {
     const url = sources[source]+'/jesdga/Qwen4-35B-A3B-Basalt/resolve/'+
@@ -92,17 +104,29 @@ export function suitability(model, hw) {
     if (!Number.isFinite(hw.gpu?.capability)) return 'unknown'
     if (hw.gpu.capability < 12 || hw.gpu.capability >= 13) return 'device'
   }
-  if (!model.packed && !hw.cuda && !hw.vulkan && !hw.metal) return 'runtime'
+  if (!model.packed && !hw.cuda && !hw.vulkan && !hw.metal && !hw.graph && !hw.cpu) return 'runtime'
+  if(!model.draft && !model.packed && hw.cpu && !hw.graph && !hw.cuda && !hw.vulkan && !hw.metal){
+    const bytes=model.parts.reduce((n,p)=>n+p.size,0)+2*GiB
+    return hw.ram<bytes?'memory':hw.available<bytes?'busy':'partial'
+  }
   if (!model.draft && !model.packed && (hw.metal || hw.shared)) {
-    // On unified memory, system RAM and "VRAM" are not separate budgets.
-    const bytes = model.parts.reduce((n,p)=>n+p.size,0) + 4*GiB
+    // Firmware can reserve a device heap larger than all OS-visible RAM.
+    // Use just the one device budget in that case, never their sum.
+    const weights=model.parts.reduce((n,p)=>n+p.size,0)
+    if (!hw.metal && hw.shared && hw.graphGpu?.total>hw.ram) {
+      const {total,free}=hw.graphGpu
+      if(!Number.isSafeInteger(free)||free<0||free>total)return 'unknown'
+      if(graphRoom(total,8192)<weights)return 'memory'
+      return hw.available>=2*GiB && graphRoom(free,8192)>=weights ? 'recommended' : 'busy'
+    }
+    const bytes = weights + 4*GiB
     if (hw.ram < bytes) return 'memory'
     return hw.available >= bytes ? 'recommended' : 'busy'
   }
   if (hw.ram < model.ram * GiB) return 'memory'
   if (!hw.gpu || !Number.isFinite(hw.gpu.total) || !Number.isFinite(hw.gpu.free) ||
       hw.gpu.total<=0 || hw.gpu.free<0 || hw.gpu.free>hw.gpu.total) return 'unknown'
-  if (model.graph && hw.vulkan && hw.graphGpu && !hw.graphGpu.integrated) {
+  if (model.graph && (hw.vulkan || hw.graph) && hw.graphGpu && !hw.graphGpu.integrated) {
     const weights=model.parts.reduce((n,p)=>n+p.size,0)
     const {free,total}=hw.graphGpu
     if (!Number.isFinite(free) || !Number.isFinite(total) || total<=0 || free<0 || free>total) return 'unknown'
@@ -131,7 +155,7 @@ export function suitability(model, hw) {
 
 // Prefer models that fit now. A partial GPU offload is a fallback only.
 export function suggestedModel(rows) {
-  const good=rows.filter(m=>!m.draft && m.enough && m.room && !m.conflict)
+  const good=rows.filter(m=>!m.draft && !m.vision && m.enough && m.room && !m.conflict)
   const fits=good.filter(m=>m.fit==='recommended')
   return fits.find(m=>m.packed) ?? fits[0] ??
     good.filter(m=>m.fit==='partial').sort((a,b)=>a.size-b.size)[0]
@@ -142,21 +166,27 @@ export async function describeCatalog(directory, devices, cacheRoot = directory,
   const ready = name => devices.some(d => d.backend === name && d.names.length)
   const [disk, cache, target, root, cudaGpu] = await Promise.all([
     statfs(directory), statfs(cacheRoot), stat(directory), stat(cacheRoot),
-    ready('cuda') || packed ? platform.cudaMemory() : null,
+    ready('cuda') || packed ? platform.cudaMemory?.() : null,
   ])
-  const adapter=devices.find(d=>d.backend==='vulkan')?.adapters?.[0]
-  const hw = {packed, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
+  const adapter=devices.filter(d=>!['cpu','openvino'].includes(d.backend))
+    .flatMap(d=>d.adapters??[])
+    .sort((a,b)=>Number(!!a.integrated)-Number(!!b.integrated) || b.free-a.free)[0]
+  const hw = {packed,cpu:ready('cpu'),graph:!!adapter, metal:ready('metal'), shared:!cudaGpu && !!adapter?.integrated, ram: totalmem(), available: freemem(), cuda: ready('cuda'),
     vulkan: ready('vulkan'), gpu:cudaGpu ?? adapter ?? null, disk: disk.bavail * disk.bsize,
     cache: cache.bavail * cache.bsize}
-  const models = await Promise.all(catalog.filter(m=>downloadable(m)).map(async model => {
+  const assets=[...catalog,...projectors].filter(m=>downloadable(m))
+  const models = await Promise.all(assets.map(async model => {
     const {id, name, quant, parts} = model
     const status = await inventory(join(directory,id), parts)
     // Cache estimates include room to convert the draft before publication.
-    const extra = model.packed || model.graph || !hw.cuda || !(cudaGpu?.capability>=12 && cudaGpu.capability<13) ? 0 : model.draft ? 2 : 17
+    const extra = model.packed || model.graph || !hw.cuda || !(cudaGpu?.capability>=12 && cudaGpu.capability<13)
+      ? 0 : model.draft ? 2*GiB : expertSpace
     const shared = target.dev === root.dev
-    const room = hw.cache >= extra * GiB + (shared ? status.required : 0)
-    return {id, name, quant, graph:!!model.graph, packed:!!model.packed, draft: !!model.draft, count: parts.length, room,
-      fit: model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
+    const reserved=extra+(shared ? status.required : 0)
+    const direct = extra===expertSpace && hw.cache<reserved
+    const room = direct || hw.cache>=reserved
+    return {id, name, quant, vision:model.vision, graph:!!model.graph, packed:!!model.packed, draft: !!model.draft, count: parts.length, room, direct,
+      fit: model.vision ? 'vision' : model.draft && !hw.cuda ? 'runtime' : suitability(model, {...hw,graphGpu:adapter}),
       ...status, enough: status.required <= hw.disk}
   }))
   return {hw, models, suggested:suggestedModel(models)?.id}

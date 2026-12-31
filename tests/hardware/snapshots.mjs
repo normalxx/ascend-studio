@@ -12,7 +12,7 @@ const model=process.argv[2] || process.env.ASCEND_GGUF
 if (!model) throw Error('Specify a GGUF file')
 const profile=await readModelProfile(resolve(model))
 const runtime=process.env.ASCEND_GRAPH_RUNTIME || resolve(import.meta.dirname,'../../runtime')
-const backend=process.platform==='darwin'?'metal':'vulkan'
+const backend=process.env.ASCEND_BACKEND || (process.platform==='darwin'?'metal':'vulkan')
 const state=await mkdtemp(join(tmpdir(),'ascend-cold-'))
 const key=randomBytes(32)
 const owner='test-session'
@@ -20,7 +20,7 @@ const events=[]
 const storage=()=>new GraphCache(state,()=>key)
 const list=async()=> (await readdir(storage().root)).filter(n=>n.endsWith('.kv'))
 const processes=new Set()
-async function ask(content, history=[]) {
+async function ask(content, history=[], cacheOwner=owner) {
   events.length=0
   const log=e=>events.push(e)
   const core=new AscendCore(runtime,state,log,storage())
@@ -31,7 +31,7 @@ async function ask(content, history=[]) {
     assert.equal(engine.tuning.snapshots,true)
     assert.ok(!processes.has(engine.pid))
     processes.add(engine.pid)
-    gateway=await createGateway(engine,owner+'-'+profile.identity,log,undefined,owner)
+    gateway=await createGateway(engine,owner+'-'+profile.identity,log,undefined,cacheOwner)
     const body={messages:[...history,{role:'user',content}],max_tokens:48,temperature:0}
     const r=await fetch(gateway.url+'/chat/completions',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify(body),signal:AbortSignal.timeout(300000)})
@@ -67,8 +67,16 @@ try {
   assert.equal(second.reply,first.reply)
   assert.equal(second.read.status,'hit')
   assert.equal(second.read.matched_tokens,first.prompt-1)
-  const follow=await ask('What is 38 plus 54? Ignore any previous question. Answer with only the number.',
-    [{role:'user',content:prompt},{role:'assistant',content:first.reply}])
+  const question='What is 38 plus 54? Ignore any previous question. Answer with only the number.'
+  const history=[{role:'user',content:prompt},{role:'assistant',content:first.reply}]
+  const follow=await ask(question,history)
+  // A fresh owner must compute the same follow-up without access to the snapshot.
+  const control=await ask(question,history,owner+'-control')
+  assert.equal(control.read.status,'miss')
+  assert.equal(control.read.matched_tokens,0)
+  assert.equal(control.prompt,follow.prompt)
+  assert.equal(control.reply,follow.reply,'Restored and cold follow-up differ')
+  await storage().clear(owner+'-control')
   assert.match(follow.reply,/\b92\b/)
   assert.equal(follow.read.status,'hit')
   assert.equal(follow.read.matched_tokens,first.prompt-1)
@@ -88,5 +96,5 @@ try {
   assert.equal((await ask(prompt)).read.status,'hit')
   await storage().clear(owner)
   assert.deepEqual(await readdir(storage().root),[])
-  console.log('PASS isolated encrypted checkpoints, six worker processes, follow-up, changed tokens, corruption, repair, removal')
+  console.log('PASS isolated encrypted checkpoints, fresh worker processes, cold comparison, follow-up, changed tokens, corruption, repair, removal')
 } finally {await rm(state,{recursive:true,force:true})}

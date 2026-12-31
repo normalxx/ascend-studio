@@ -20,11 +20,25 @@ The native CUDA implementation and benchmark files are separate dependencies.
 
 ## Native GGUF graph worker
 
-The Vulkan and Metal worker builds link [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp/tree/3cf03257f219afbe7334045ff7c6a06ac68c627d)
+The standard graph workers link [llama.cpp and ggml v1.2.0](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf)
 and include [JSON for Modern C++](https://github.com/nlohmann/json). The build
 stages the upstream MIT notices in `llama.cpp-LICENSE.txt` and `json-LICENSE.txt`
-beside the executable. Preserve both in any binary distribution. Studio generates
-adapted vocabulary and GGUF loader sources in the build directory for Qwen4.
+beside the executable. Preserve both in any binary distribution.
+
+The optional HIP companion links the MIT-licensed
+[Strix fork of llama.cpp and ggml](https://github.com/asf0/strix-llama.cpp/tree/d4a417b26cbfbeaf2226d70b63f2c8adef98a7b4)
+with an additional Studio greedy selection kernel. Distribute its upstream
+notices in `strix-LICENSE.txt` and `strix-json-LICENSE.txt` with the companion.
+The [HIP build instructions](docs/hip.md) use the developer's ROCm SDK.
+The unified Windows distribution includes selected runtime DLLs and gfx1151
+BLAS data. Their notices are in `licenses/ROCm` in the installation folder.
+The component sources are [TheRock](https://github.com/ROCm/TheRock/tree/4230b2b515f3cd055f19e41da06cdf0b3b24b2de),
+[ROCm Systems](https://github.com/ROCm/rocm-systems/tree/1b2a555677ae5ed2e859d22db97b12ff69b343bd),
+[ROCm Libraries](https://github.com/ROCm/rocm-libraries/tree/9811f2ea52356e8b66fd5694a9d2ded76d0d0349),
+[LLVM](https://github.com/ROCm/llvm-project/tree/52226beb248fcdd136d084307a12207d2fc00220)
+and [ROCm Kpack](https://github.com/ROCm/rocm-kpack).
+The NVIDIA runtime and cuBLAS terms accompany those libraries in
+`resources/runtime/ascend/cuda/runtime`. Upstream licenses apply to each component.
 
 The optional Qwen3.5 downloads point to [Unsloth 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
 and [Unsloth 9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF). Refer to each
