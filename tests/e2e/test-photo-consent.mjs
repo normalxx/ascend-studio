@@ -45,6 +45,8 @@ try {
   const provider=await invoke('saveApi',{base,protocol:'chat',auth:'none',model:'reader-test',label:'Local test',forChat:true})
   await invoke('selectModel',{id,provider})
   await w.waitForFunction(async id=>(await window.studio.invoke('state')).sessions[0].provider===id,provider)
+  // Paste only after the renderer has switched the draft's model binding.
+  await $('#quick-model span').filter({hasText:'Local test'}).first().waitFor({state:'attached'})
   const attach=async()=>{
     await w.evaluate(bytes=>{
       const data=new DataTransfer()
@@ -60,7 +62,9 @@ try {
   }
   await attach()
   const prompt=$('#prompt')
-  for(const text of ['请分析图片，禁止联网。','Please describe this picture. Do not upload it.']){
+  for(const text of ['请分析图片，禁止联网。','Please describe this picture. Do not upload it.',
+    '请识别这张图，不要把这张照片上传到云端。','请勿上传图片，只做文字识别。',
+    '请描述图片，请不要将照片发送到云端。','Describe the picture without uploading it.']){
     await prompt.fill(text)
     assert.equal(await $('#send').isDisabled(),true)
     assert.match(await $('#picture-label').innerText(),/本机识别/)
