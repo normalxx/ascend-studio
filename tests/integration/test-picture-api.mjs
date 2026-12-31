@@ -62,8 +62,18 @@ try{
   assert.deepEqual(photoOptions({...session,location:'local'},rows,runtime),[])
   assert.throws(()=>resolvePhoto(session,rows,runtime,key,'请仅在本机处理，不要上传'))
   assert.throws(()=>resolvePhoto({...session,offline:true},rows,runtime,key,'Describe'))
-  for(const prompt of ["Don't share this image.",'Do not send this photo.','不要发送图片','禁止上传图片','只用本地模型']) {
+  for(const prompt of ["Don't share this image.",'Do not send this photo.','不要发送图片','禁止上传图片','只用本地模型',
+    '请识别这张图，不要把这张照片上传到云端。','请勿上传图片，只做文字识别。','请描述图片，请不要将照片发送到云端。',
+    '不要将这张截图发给第三方','禁止把我的图片传到服务器','别把它传到云端','请勿联网识别',
+    'Describe the picture without uploading it.', 'No uploads please.', 'Don’t send it to a server.',
+    'Never share the image.', 'Please do not transmit this screenshot.']) {
+    assert.match(externalPhotoIssue(session,prompt),/本轮禁止外发/)
     assert.throws(()=>resolvePhoto(session,rows,runtime,key,prompt),/本轮禁止外发/)
+  }
+  for(const prompt of ['请上传图片分析，不要修改原图。','请识别图中文字，不要翻译。','Describe it without translating.',
+    'Send the uploaded image for analysis.', 'Do not include the upload date.']) {
+    assert.equal(externalPhotoIssue(session,prompt),undefined)
+    assert.equal(resolvePhoto(session,rows,runtime,key,prompt).key,key)
   }
   assert.match(externalPhotoIssue(session,'Read both.',true),/分开发送/)
   assert.equal(externalPhotoIssue(session,'Describe this image.'),undefined)
