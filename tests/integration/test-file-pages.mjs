@@ -7,7 +7,7 @@ import {member,openUnified} from '../../src/agents/unified.mjs'
 
 const workspace=await mkdtemp(join(tmpdir(),'ascend-pages-'))
 const file='audit.txt'
-const source=Array.from({length:760},(_,i)=>'Shipment '+(3000+i)+' returned goods').join('\r\n')
+const source=Array.from({length:40000},(_,i)=>'Shipment '+(3000+i)+' returned goods').join('\r\n')
 const call=(path,cursor)=>'<tool_call><function=read_file><parameter=path>'+path+'</parameter>'+
   (cursor?'<parameter=cursor>'+cursor+'</parameter>':'')+'</function></tool_call>'
 const prompts=[]

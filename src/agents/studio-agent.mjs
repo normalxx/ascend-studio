@@ -147,7 +147,7 @@ export async function openStudio(options) {
     }, []),
     tool(
       'read_file',
-      'Read a UTF-8 file (256 KiB max). For the whole file, give only path. Use start/end only for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
+      'Read UTF-8 text up to 100 MiB (edits limited to 256 KiB). Give only path or use start/end for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
       {
         path,
         start: { type: 'integer', minimum: 1 },
@@ -302,7 +302,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a, review,budget,info) {
+  async function call(name, a, review,budget,info,reads) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name) && !(name==='replace_text' && target)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -328,7 +328,9 @@ export async function openStudio(options) {
         return listDirectory(a,budget,info)
       case 'read_file': {
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
-        const source=await readProject(workspace, a.path)
+        const source=await reads.load(workspace,a,signal)
+        // A window of a large file cannot authorize a whole-file edit.
+        if(typeof source!=='string')return {source,lead:''}
         if (target) inspected={path:a.path,source}
         const checks=await focus?.inspect(source)
         return {source,lead:checks?checks+'\nOriginal file\n':''}
@@ -927,7 +929,7 @@ export async function openStudio(options) {
           isError = false
         try {
           if(used.some(version=>version.aborted))throw Error(staleCatalog)
-          let value = await call(t.name, t.arguments ?? {}, review,maxResult,info)
+          let value = await call(t.name, t.arguments ?? {}, review,maxResult,info,reads)
           if(checked && t.name==='replace_text' && value?.discardedCandidate){
             discardedCandidate=isError=true
             value=value.discardedCandidate

@@ -114,8 +114,9 @@ export function fileReferences({input, el, ico, button, invoke, toast, onChange}
       label.append(el('span','file-stem',suffix ? base.slice(0,dot) : base))
       if (suffix) label.append(el('span', 'file-suffix', suffix))
       open.append(symbol, label)
-      if (file.pages) {
-        const range = (english ? 'Section ' : '片段 ') + file.page + '/' + file.pages
+      if (file.pages || file.excerpt) {
+        const range = file.pages ? (english ? 'Section ' : '片段 ') + file.page + '/' + file.pages :
+          file.excerpt==='selection' ? (english ? 'Selection' : '选中片段') : file.excerpt
         open.append(el('span', 'file-range', range))
         open.title += ' · ' + range
         open.ariaLabel += ' · ' + range

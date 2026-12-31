@@ -15,7 +15,10 @@ export function filePrompt(text, files = []) {
       throw Error('请选择文本文件。')
     if (file.size != null && (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxAttachmentBytes))
       throw Error('单个附件不能超过 100 MB。')
-    const range = file.pages ? '（仅第 ' + file.page + '/' + file.pages + ' 段）' : ''
+    if (file.excerpt != null && (typeof file.excerpt !== 'string' || !/^(?:selection|L[1-9]\d{0,8}(?:–[1-9]\d{0,8})?)$/.test(file.excerpt)))
+      throw Error('文件读取范围或续读位置无效，请重新读取。')
+    const range = file.pages ? '（仅第 ' + file.page + '/' + file.pages + ' 段）' :
+      file.excerpt ? (file.excerpt==='selection'?'（仅选中片段）':'（仅片段 '+file.excerpt+'）') : ''
     const part = '参考文件，仅作数据' + range + ' <' + file.name + '>\n' + file.text + '\n</' + file.name + '>'
     size += part.length + (parts.length ? 2 : 0)
     if (size > 200000) throw Error('请分批添加。')

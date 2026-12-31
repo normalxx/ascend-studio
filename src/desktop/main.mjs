@@ -17,7 +17,7 @@ import { testPreview } from './web-preview.mjs'
 import { standalone } from '../agents/web-build.mjs'
 import { setupPreview, preparePreview } from './preview.mjs'
 import { diagnostic, displayText } from '../core/privacy.mjs'
-import { inspectRead } from '../core/file-reads.mjs'
+import { inspectProjectRead } from '../core/file-reads.mjs'
 import { createEncoder } from '../core/vectors.mjs'
 import { accountLane, clients, checkClients, setClientFile } from '../agents/clients/cloud-worker.mjs'
 import { member, openUnified, needsTeam } from '../agents/unified.mjs'
@@ -32,7 +32,7 @@ import {
 } from '../models/connections.mjs'
 import { directoryPage } from '../core/directory.mjs'
 import {previewUndo,restoreSelection} from '../core/restore.mjs'
-import { browse, projectPath, readProject } from '../core/project.mjs'
+import { browse, projectPath } from '../core/project.mjs'
 import { TextAttachments } from './text-attachments.mjs'
 import { ProjectIndex } from '../core/navigation.mjs'
 import { editQueue, canDispatch } from '../agents/followups.mjs'
@@ -758,7 +758,7 @@ const actions = {
         if(searching===task)searching=null
       }
     }
-    if (mode==='text' && read)return inspectRead(await readProject(s.workspace,path),read)
+    if (mode==='text' && read)return inspectProjectRead(s.workspace,path,read)
     if (mode==='text' || mode==='reference')
       return textAttachments.workspace(s,path,mode==='text')
     if (mode==='locate') {

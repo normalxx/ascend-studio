@@ -847,6 +847,7 @@ const labels = {
   "请先选择可用模型并等待当前任务结束。": "Select a model and wait for the active task to finish.",
   "这条消息已不在队列中。": "This item has left the queue.",
   "仅支持 256 KiB 内的 UTF-8 文本。": "Only UTF-8 text up to 256 KiB is supported.",
+  "仅支持 100 MiB 内的 UTF-8 文本。": "Only UTF-8 text up to 100 MiB is supported.",
   "单个附件不能超过 100 MB。": "Each attachment must be 100 MB or smaller.",
   "原文件已更改或引用已失效，请重新添加。": "The file changed or the reference expired. Attach it again.",
   "请选择 UTF-8 文本文件。": "Choose a UTF-8 text file.",
