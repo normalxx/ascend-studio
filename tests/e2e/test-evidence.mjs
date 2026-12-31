@@ -10,7 +10,7 @@ import {_electron} from '../../runtime/browser/node_modules/playwright/index.mjs
 const root=await mkdtemp(join(tmpdir(),'ascend-evidence-'))
 const path='purchase orders.txt',turns=[]
 const source=['January','item 42   ·   returned 3','item 57   ·   returned 9','February',
-  ...Array.from({length:1500},(_,i)=>'Order '+(i+500)+'    pending shipment')].join('\r\n')
+  ...Array.from({length:12000},(_,i)=>'Order '+(i+500)+'    pending shipment')].join('\r\n')
 const local=createServer(async(req,res)=>{
   if(req.url!=='/v1/chat/completions')return res.writeHead(404).end()
   let body=''
@@ -28,8 +28,8 @@ const local=createServer(async(req,res)=>{
 await once(local,'listening')
 local.unref()
 const {ELECTRON_RUN_AS_NODE,ASCEND_RUNTIME_ROOT,...env}=process.env
-const app=await _electron.launch({executablePath:createRequire(import.meta.url)('electron'),
-  args:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:root},timeout:45000})
+const app=await _electron.launch({executablePath:resolve(process.argv[2]??createRequire(import.meta.url)('electron')),
+  args:process.argv[2]?[]:[resolve('.')],env:{...env,ASCEND_STUDIO_STATE:root},timeout:45000})
 try {
   const w=await app.firstWindow(),$=s=>w.locator(s)
   const errors=[]
@@ -80,9 +80,22 @@ try {
   await mark.waitFor()
   assert.equal((await mark.textContent()).replaceAll('\r\n','\n'),excerpt)
   await capture('read-zh')
+  await $('#prompt').fill('Keep this draft')
   await $('#dock-content').getByText('引用片段',{exact:true}).click()
-  const draft=await $('#prompt').inputValue()
-  assert.ok(draft.includes(path)&&draft.endsWith(excerpt)&&!draft.includes('February'))
+  assert.equal(await $('#prompt').inputValue(),'Keep this draft')
+  const files=$('#draft-files .file-ref')
+  assert.equal(await files.count(),1)
+  assert.equal(await files.locator('.file-name').textContent(),path)
+  assert.equal(await files.locator('.file-range').textContent(),'L2–3')
+  await capture('excerpt-zh')
+  await files.locator('.file-open').click()
+  assert.equal((await $('.file-preview pre').textContent()).replaceAll('\r\n','\n'),excerpt)
+  await w.keyboard.press('Escape')
+  await $('#dock-content').getByText('引用片段',{exact:true}).click()
+  assert.equal(await files.count(),2)
+  await files.last().hover()
+  await files.last().locator('.file-remove').click()
+  assert.equal(await files.count(),1)
   assert.equal(turns.length,4)
   await $('#prompt').fill('')
   await $('#dock-close').click()
@@ -95,6 +108,8 @@ try {
   await mark.waitFor()
   assert.match(await $('#dock-content').innerText(),/Lines 2–3/)
   await capture('read-en')
+  assert.equal(await files.count(),1)
+  await capture('excerpt-en')
   await writeFile(join(workspace,path),'Replacement file with different positions')
   await $('#dock-content .desk-back').click()
   if(!await step.locator('.read-source').isVisible())await step.locator('summary').click()
@@ -108,6 +123,20 @@ try {
   await $('.desk-source').waitFor()
   assert.match(await $('.desk-source').innerText(),/Replacement file/)
   assert.equal(turns.length,4)
+  await $('#prompt').fill('Summarize only the attached excerpt.')
+  await $('#send').click()
+  await w.waitForFunction(async()=> {
+    const s=await window.studio.invoke('state')
+    return !s.running&&s.sessions[0]?.messages.length>=4
+  })
+  assert.equal(turns.length,5)
+  const sent=JSON.stringify(turns.at(-1))
+  assert.match(sent,/item 42/)
+  assert.match(sent,/item 57/)
+  assert.doesNotMatch(sent,/February|Replacement file/)
+  assert.equal(await files.count(),0)
+  assert.equal(await $('#transcript .user .file-ref').count(),1)
+  assert.doesNotMatch(await $('#transcript .user').last().innerText(),/item 42/)
   assert.deepEqual(errors,[])
   console.log('PASS real file reads over loopback, chat and activity links, draft excerpts, stale evidence and both UI languages')
 }finally{

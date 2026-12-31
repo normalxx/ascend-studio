@@ -129,7 +129,7 @@ export async function openStudio(options) {
     tool('list_files', 'List directory names.', { path }, []),
     tool(
       'read_file',
-      'Read a UTF-8 file (256 KiB max). For the whole file, give only path. Use start/end only for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
+      'Read UTF-8 text up to 100 MiB (edits limited to 256 KiB). Give only path or use start/end for specific lines (1-based, inclusive). For each partial page give only path and its new cursor.',
       {
         path,
         start: { type: 'integer', minimum: 1 },
@@ -306,7 +306,7 @@ export async function openStudio(options) {
         ' 项，模型可继续按需检索。',
     })
   }
-  async function call(name, a) {
+  async function call(name, a, reads) {
     signal.throwIfAborted()
     if ((options.restricted && ['write_file','replace_text','verify_project'].includes(name)) ||
         (options.offline && ['get_weather','verify_project'].includes(name)) ||
@@ -330,7 +330,7 @@ export async function openStudio(options) {
         return browse(workspace, a.path || '.')
       case 'read_file':
         if (!validReadRange(a)) throw Error('文件行号必须为正整数，结束行不能早于起始行。')
-        return {source:await readProject(workspace, a.path)}
+        return {source:await reads.load(workspace,a,signal)}
       case 'search_text':
         return search(workspace, a.query, signal)
       case 'update_plan': {
@@ -854,7 +854,7 @@ export async function openStudio(options) {
         let output,
           isError = false
         try {
-          const value = await call(t.name, t.arguments ?? {})
+          const value = await call(t.name, t.arguments ?? {}, reads)
           output = limitText(
             t.name==='read_file'?fileResult(t.arguments,value,maxResult,info):
               typeof value === 'string' ? value : JSON.stringify(value),

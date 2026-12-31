@@ -460,8 +460,11 @@ export function createDock(ui) {
       const value=selected()
       if(!value.trim())return
       if(value.length>16000)return toast(t('请先选中要引用的片段，最多 16,000 字符。','Select up to 16,000 characters first.'),true)
-      const source=read&&value===text.slice(reply.from,reply.to)?readLabel(read):diagnostic(path)
-      insert(t('参考文件 ','Reference file ')+source+'\n'+value)
+      if(read){
+        const excerpt=value===text.slice(reply.from,reply.to)
+          ? 'L'+read.start+(read.last===read.start?'':'–'+read.last) : 'selection'
+        if(!ui.references.add([{name:path,text:value,excerpt}]))return
+      }else insert(t('参考文件 ','Reference file ')+diagnostic(path)+'\n'+value)
       if(innerWidth<1200)close()
     })
     const copy=action('Copy',t('复制','Copy'),async()=>{

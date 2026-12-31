@@ -749,6 +749,7 @@ const labels = {
   "请先选择可用模型并等待当前任务结束。": "Select a model and wait for the active task to finish.",
   "这条消息已不在队列中。": "This item has left the queue.",
   "仅支持 256 KiB 内的 UTF-8 文本。": "Only UTF-8 text up to 256 KiB is supported.",
+  "仅支持 100 MiB 内的 UTF-8 文本。": "Only UTF-8 text up to 100 MiB is supported.",
   "跳过二进制文件。": "Binary file skipped.",
   "请输入 160 字以内的搜索内容。": "Use up to 160 characters for search.",
   "仅支持工作区文件。": "Choose a file in this workspace."
